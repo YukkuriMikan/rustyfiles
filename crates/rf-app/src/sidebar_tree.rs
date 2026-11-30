@@ -126,7 +126,7 @@ pub enum TreeEvent {
     /// Ctrl+click, middle click: open it in a new tab.
     OpenTab(PathBuf),
     /// Right click: the same menu a sidebar folder gets (Shift held: Windows' own menu, as on the sidebar's rows).
-    Menu(PathBuf),
+    RightPress(PathBuf, Point<Pixels>),
     /// The menu key, Shift+F10: the sidebar's folder menu next to the row (the point), never Windows' classic menu.
     KeyMenu(PathBuf, Point<Pixels>),
     /// Escape, Tab: give the focus back to the file list.
@@ -909,12 +909,12 @@ impl SidebarTree {
             }))
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
                     window.focus(&this.focus, cx);
                     this.model.set_cursor(id);
                     if let Some(path) = this.model.path_of(id).map(Path::to_path_buf) {
-                        cx.emit(TreeEvent::Menu(path));
+                        cx.emit(TreeEvent::RightPress(path, ev.position));
                     }
                     cx.notify();
                 }),
@@ -1081,7 +1081,7 @@ impl Workspace {
                 self.open_tab(Location::Path(path.clone()), window, cx);
                 self.activate(keep, window, cx);
             }
-            TreeEvent::Menu(path) => self.sidebar_menu(path.clone(), window, cx),
+            TreeEvent::RightPress(path, at) => self.place_press.begin(*at, path.clone()),
             // from the keyboard: not the physical Shift key's classic menu, and next to the row, not at the mouse
             TreeEvent::KeyMenu(path, at) => self.sidebar_menu_at(path.clone(), false, *at, window, cx),
             TreeEvent::Leave => {

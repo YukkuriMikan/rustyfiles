@@ -13,7 +13,7 @@ use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentProcessId, 
 use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetClassNameW, GetWindowThreadProcessId, IsWindowVisible, SW_HIDE, ShowWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
-use windows::Win32::UI::Shell::{ILFindLastID, SHCreateDataObject, SHDoDragDrop, SHParseDisplayName};
+use windows::Win32::UI::Shell::{BHID_DataObject, SHCreateShellItemArrayFromIDLists, SHDoDragDrop, SHParseDisplayName};
 use windows::core::PCWSTR;
 
 use std::sync::Mutex;
@@ -37,16 +37,12 @@ pub(crate) fn parse(path: &Path) -> anyhow::Result<Pidl> {
     Ok(Pidl(pidl))
 }
 
-/// Shell data object for items that share one parent folder.
+/// Shell data object for the whole selection, including drive roots and search results from different folders.
 pub fn data_object(items: &[PathBuf]) -> anyhow::Result<IDataObject> {
     anyhow::ensure!(!items.is_empty(), "no items");
-    let parent = items[0].parent().ok_or_else(|| anyhow::anyhow!("no parent"))?;
-    let folder = parse(parent)?;
-    // Same-folder items only (child pidls are relative to `folder`).
-    let items: Vec<&PathBuf> = items.iter().filter(|p| p.parent() == Some(parent)).collect();
     let abs: Vec<Pidl> = items.iter().map(|p| parse(p)).collect::<anyhow::Result<_>>()?;
-    let children: Vec<*const ITEMIDLIST> = abs.iter().map(|p| unsafe { ILFindLastID(p.0) as *const _ }).collect();
-    Ok(unsafe { SHCreateDataObject(Some(folder.0), Some(&children), None)? })
+    let ids: Vec<*const ITEMIDLIST> = abs.iter().map(|p| p.0.cast_const()).collect();
+    Ok(unsafe { SHCreateShellItemArrayFromIDLists(&ids)?.BindToHandler(None, &BHID_DataObject)? })
 }
 
 /// Runs a modal OLE drag on the calling thread (must be the drag thread, see `sta::run_drag`).

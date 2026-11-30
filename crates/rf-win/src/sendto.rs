@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::{HWND, POINTL};
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM};
-use windows::Win32::System::Com::CoTaskMemFree;
-use windows::Win32::System::Ole::{DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_NONE, IDropTarget};
-use windows::Win32::System::SystemServices::MK_LBUTTON;
+use windows::Win32::System::Com::{CoTaskMemFree, IDataObject};
+use windows::Win32::System::Ole::{DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_NONE, IDropTarget};
+use windows::Win32::System::SystemServices::{MK_LBUTTON, MK_RBUTTON, MODIFIERKEYS_FLAGS};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
     FOLDERID_SendTo, IShellFolder, IShellItem, KF_FLAG_DEFAULT, SHBindToParent, SHCreateItemFromParsingName, SHGetKnownFolderPath,
@@ -103,9 +103,66 @@ fn drop_target(owner: HWND, path: &Path) -> anyhow::Result<IDropTarget> {
     Ok(unsafe { folder.GetUIObjectOf(owner, &children, None)? })
 }
 
+/// Let the destination's Shell handler show the right-drag menu, including installed drag/drop extensions.
+pub fn right_drop(owner: HWND, path: &Path, data: &IDataObject, keys: MODIFIERKEYS_FLAGS, pt: POINTL, allowed: DROPEFFECT) -> anyhow::Result<DROPEFFECT> {
+    let target = drop_target(owner, path)?;
+    let mut effect = allowed;
+    unsafe {
+        target.DragEnter(data, keys | MK_RBUTTON, pt, &mut effect)?;
+        if effect == DROPEFFECT_NONE {
+            target.DragLeave()?;
+        } else {
+            effect = allowed;
+            target.Drop(data, keys, pt, &mut effect)?;
+        }
+    }
+    Ok(effect)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Requires a Windows desktop. Only the test thread's own Shell popup is dismissed.
+    #[test]
+    #[ignore]
+    fn right_drop_cancel_leaves_the_source_and_destination_untouched() {
+        use std::{cell::Cell, time::Duration};
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        thread_local! { static SAW_MENU: Cell<bool> = const { Cell::new(false) }; }
+        unsafe extern "system" fn dismiss(_: HWND, _: u32, _: usize, _: u32) {
+            let mut gui = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+            if unsafe { GetGUIThreadInfo(windows::Win32::System::Threading::GetCurrentThreadId(), &mut gui) }.is_ok()
+                && gui.flags.contains(GUI_INMENUMODE)
+            {
+                SAW_MENU.set(true);
+                let _ = unsafe { EndMenu() };
+            }
+        }
+        let base = std::env::temp_dir().join(format!("rf-right-drop-{}", std::process::id()));
+        let dest = base.join("dest");
+        std::fs::create_dir_all(&dest).unwrap();
+        let source = base.join("source.txt");
+        std::fs::write(&source, b"right drag").unwrap();
+        let (file, folder) = (source.clone(), dest.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        crate::sta::run(move |owner| {
+            let data = crate::dnd::data_object(&[file]).unwrap();
+            let timer = unsafe { SetTimer(Some(owner), 0, 50, Some(dismiss)) };
+            let result = right_drop(owner, &folder, &data, MODIFIERKEYS_FLAGS(0), POINTL { x: 50, y: 50 },
+                DROPEFFECT_COPY | windows::Win32::System::Ole::DROPEFFECT_MOVE | DROPEFFECT_LINK);
+            unsafe { let _ = KillTimer(Some(owner), timer); }
+            let _ = tx.send((result, SAW_MENU.get()));
+        });
+        let (effect, saw_menu) = rx.recv_timeout(Duration::from_secs(20)).expect("Shell menu did not finish");
+        assert!(saw_menu, "the destination did not open a menu");
+        assert_eq!(effect.unwrap(), DROPEFFECT_NONE);
+        assert_eq!(std::fs::read(&source).unwrap(), b"right drag");
+        assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0);
+        std::fs::remove_file(source).unwrap();
+        std::fs::remove_dir(dest).unwrap();
+        std::fs::remove_dir(base).unwrap();
+    }
 
     #[test]
     fn a_name_without_the_shell_drops_the_extension() {

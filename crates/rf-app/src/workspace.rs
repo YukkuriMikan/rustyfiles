@@ -12,7 +12,7 @@ use gpui_kit::*;
 use rf_core::{Location, format};
 
 use crate::actions::*;
-use crate::folder_view::{FolderEvent, FolderView, ViewMode};
+use crate::folder_view::{FolderEvent, FolderView, RightPress, ViewMode};
 use crate::image_cache::ImageCache;
 use crate::preview::Preview;
 use crate::places::{self, Places};
@@ -117,6 +117,7 @@ impl Tab {
 }
 
 pub struct Workspace {
+    pub(super) place_press: RightPress<PathBuf>,
     tabs: Vec<Tab>,
     /// Compact overlay (small, always-on-top window): the placement to restore on exit.
     compact: Option<CompactRestore>,
@@ -1051,6 +1052,7 @@ impl Workspace {
             tab_scroll: ScrollHandle::new(),
             sidebar_scroll_hovered: false,
             sidebar_edge: 0,
+            place_press: RightPress(None),
             _sidebar_edge_task: None,
             tab_scrolled_to: None,
             tab_anim: None,
@@ -4107,9 +4109,9 @@ impl Workspace {
                     .when_some(target.path().map(Path::to_path_buf), |d, dir| {
                         d.on_mouse_down(
                             MouseButton::Right,
-                            cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                 cx.stop_propagation();
-                                this.sidebar_menu(dir.clone(), window, cx);
+                                this.place_press.begin(ev.position, dir.clone());
                             }),
                         )
                     })
@@ -4399,9 +4401,9 @@ impl Workspace {
             .when_some(target3.path().map(Path::to_path_buf), |d, path| {
                 d.on_mouse_down(
                     MouseButton::Right,
-                    cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                         cx.stop_propagation();
-                        this.sidebar_menu(path.clone(), window, cx);
+                        this.place_press.begin(ev.position, path.clone());
                     }),
                 )
             })
@@ -4434,6 +4436,10 @@ impl Workspace {
                         }
                     })
                     .on_drop(|paths: &ExternalPaths, _, cx| {
+                        if gpui_windows::dnd_hint::is_right_drop() {
+                            drop_files(paths, PathBuf::from("::{645FF040-5081-101B-9F08-00AA002F954E}"), cx);
+                            return;
+                        }
                         let items: Vec<PathBuf> = paths.paths().iter().filter(|p| !rf_win::ftp::is_ftp(p)).cloned().collect();
                         if !items.is_empty() {
                             crate::status_center::delete(cx, items, false);
@@ -5258,6 +5264,28 @@ pub(crate) fn drop_files(paths: &ExternalPaths, dest: PathBuf, cx: &mut App) {
 
 /// [`drop_files`], then `after` once the transfer is over (a phone's folder is read again: nothing watches it).
 pub(crate) fn drop_files_then(paths: &ExternalPaths, dest: PathBuf, cx: &mut App, after: impl FnOnce(&mut App) + 'static) {
+    if gpui_windows::dnd_hint::is_right_drop() {
+        if paths.paths().is_empty()
+            || rf_win::dnd::is_invalid_drop_as(paths.paths(), &dest, rf_win::fileops::Transfer::Copy)
+            || paths.paths().iter().any(|p| p.as_os_str().eq_ignore_ascii_case(dest.as_os_str()))
+        {
+            gpui_windows::dnd_hint::route_right_drop(|_, _, _, _, _| Ok(windows::Win32::System::Ole::DROPEFFECT_NONE));
+            return;
+        }
+        let (tx, rx) = futures::channel::oneshot::channel();
+        gpui_windows::dnd_hint::route_right_drop(move |owner, data, keys, pt, allowed| {
+            let effect = rf_win::sendto::right_drop(owner, &dest, data, keys, pt, allowed)?;
+            // Explorer can complete an optimized move and report NONE to the source.
+            let _ = tx.send(());
+            Ok(effect)
+        });
+        cx.spawn(async move |cx| {
+            if rx.await.is_ok() {
+                cx.update(after);
+            }
+        }).detach();
+        return;
+    }
     let sources: Vec<PathBuf> = paths.paths().to_vec();
     if sources.is_empty() {
         return;
@@ -6223,8 +6251,22 @@ impl Render for Workspace {
 
         v_flex()
             .id("workspace")
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, _| {
+                if let Some(path) = this.place_press.moved(ev.position, ev.pressed_button) {
+                    crate::ops::drag_paths_out(vec![path]);
+                }
+            }))
+            .on_mouse_up(MouseButton::Right, cx.listener(|this, ev: &MouseUpEvent, window, cx| {
+                if let Some(path) = this.place_press.released(ev.position) {
+                    this.sidebar_menu(path, window, cx);
+                }
+            }))
+            .on_mouse_up_out(MouseButton::Right, cx.listener(|this, _, _, _| this.place_press.clear()))
             // (and on any click in the window: issue 80)
-            .capture_any_mouse_down(|_, _, _| rf_win::dnd::sweep_drag_images())
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| {
+                this.place_press.clear();
+                rf_win::dnd::sweep_drag_images();
+            }))
             // a tab let go of outside the window goes into the window under the pointer, or into a new one (issue 305; the capture
             // phase's listeners run only for a pointer over the element, this one for a pointer outside it)
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, ev: &MouseUpEvent, window, cx| this.tab_released_outside(ev, window, cx)))

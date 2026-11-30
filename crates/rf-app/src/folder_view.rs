@@ -820,10 +820,7 @@ pub struct FolderView {
     picking: bool,
     /// A recent item of the Home page pressed with the left button, and where: moved far enough, it is dragged out (`drag_paths_out`).
     home_press: Option<(PathBuf, Point<Pixels>)>,
-    /// Where the right button went down on an item of the details or grid list: a move from there starts a drag with the right button
-    /// (dropped on Explorer or the desktop, Windows asks Copy here / Move here), a release without one opens the menu (issue 557: the
-    /// menu opened on the press, so a right-button drag never started). The columns layout still opens it on the press.
-    right_press: Option<Point<Pixels>>,
+    right_press: RightPress<RightPressTarget>,
     /// The item of Home's recent list that a click selected: shown in the preview pane, given to the menu (issue 440).
     home_selected: Option<PathBuf>,
     /// Ctrl and the wheel turned so far toward the next size step (a touchpad turns in small pixel steps).
@@ -1079,7 +1076,7 @@ impl FolderView {
             pending_rename: false,
             picking: false,
             home_press: None,
-            right_press: None,
+            right_press: RightPress(None),
             home_selected: None,
             zoom_acc: 0.0,
             name_hit: false,
@@ -1435,7 +1432,7 @@ impl FolderView {
                     .on_mouse_up(MouseButton::Left, cx.listener(move |this, ev: &MouseUpEvent, _, cx| this.on_row_mouse_up(vi, ev, cx)))
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(move |this, _: &MouseDownEvent, window, cx| this.on_row_right_down(vi, None, window, cx)),
+                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.on_row_right_down(vi, ev.position, window, cx)),
                     )
                     .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _: &MouseDownEvent, _, cx| this.middle_open(vi, cx)))
                     .when_some(self.path_of(ei), |d, path| file_drop_target(d, path, is_dir, &p))
@@ -1720,6 +1717,7 @@ impl FolderView {
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
+        self.right_press.clear();
         // (another listing: a click made before it is not the first click of a double click in it)
         self.load_serial += 1;
         // every folder landed on (navigating, Back/Forward, a refresh) is remembered for the palette's folder search
@@ -3814,7 +3812,7 @@ impl FolderView {
             .on_mouse_up(MouseButton::Left, cx.listener(move |this, ev: &MouseUpEvent, _, cx| this.on_row_mouse_up(vi, ev, cx)))
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.on_row_right_down(vi, Some(ev.position), window, cx)),
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.on_row_right_down(vi, ev.position, window, cx)),
             )
             .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _: &MouseDownEvent, _, cx| this.middle_open(vi, cx)))
             .when_some(self.path_of(ei), |d, path| file_drop_target(d, path, e.is_dir(), &p))
@@ -4851,8 +4849,7 @@ impl FolderView {
         }
     }
 
-    /// `at`: where the press was, when the list follows the button (a drag, or the menu on the release); `None` opens the menu now.
-    fn on_row_right_down(&mut self, vi: usize, at: Option<Point<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_row_right_down(&mut self, vi: usize, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
         // The row being renamed: a right click is the name box's own (its Cut, Copy, Paste menu). The row took it, gave the list
         // the keyboard and so ended the rename (Discord: "right-click inside the text field to paste ... causes rf to exit the
@@ -4867,9 +4864,40 @@ impl FolderView {
             }
         }
         cx.notify();
-        match at {
-            Some(at) => self.right_press = Some(at),
-            None => self.show_context_menu(false, window, cx),
+        self.right_press.begin(at, RightPressTarget::Selection);
+    }
+
+    fn right_motion(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = self.right_press.moved(ev.position, ev.pressed_button) {
+            match target {
+                RightPressTarget::Selection => self.start_drag_out(window, cx),
+                RightPressTarget::Column(path) | RightPressTarget::Recent(path) | RightPressTarget::Place(path) => crate::ops::drag_paths_out(vec![path]),
+                RightPressTarget::Background => {}
+            }
+        }
+    }
+
+    fn right_release(&mut self, ev: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.right_press.released(ev.position) else { return };
+        match target {
+            RightPressTarget::Selection => self.show_context_menu(false, window, cx),
+            RightPressTarget::Background => self.show_context_menu(true, window, cx),
+            RightPressTarget::Place(path) => cx.emit(FolderEvent::SidebarMenu(path)),
+            RightPressTarget::Column(path) => {
+                if let (Some(dir), Some(name)) = (path.parent(), path.file_name()) {
+                    self.menu_in_column(dir.to_owned(), name.to_string_lossy().into_owned(), window, cx);
+                }
+            }
+            RightPressTarget::Recent(path) => {
+                let shift = ev.modifiers.shift;
+                rf_win::sta::run(move |owner| {
+                    let mut pt = windows::Win32::Foundation::POINT::default();
+                    unsafe { let _ = windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt); }
+                    if let Err(e) = rf_win::ctxmenu::show_for_one(owner, &path, (pt.x, pt.y), shift, &[]) {
+                        log::warn!("recent item menu: {e:#}");
+                    }
+                });
+            }
         }
     }
 
@@ -5772,7 +5800,7 @@ impl FolderView {
                 .on_mouse_up(MouseButton::Left, cx.listener(move |this, ev: &MouseUpEvent, _, cx| this.on_row_mouse_up(vi, ev, cx)))
                 .on_mouse_down(
                     MouseButton::Right,
-                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.on_row_right_down(vi, Some(ev.position), window, cx)),
+                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.on_row_right_down(vi, ev.position, window, cx)),
                 )
                 .when_some(self.path_of(ei), |d, path| file_drop_target(d, path, e.is_dir(), &p))
                 .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _: &MouseDownEvent, _, cx| this.middle_open(vi, cx)))
@@ -6050,24 +6078,14 @@ impl FolderView {
                     )
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                        cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                             window.focus(&this.focus, cx);
                             this.selected.clear();
+                            this.right_press.begin(ev.position, RightPressTarget::Background);
                             cx.notify();
-                            this.show_context_menu(true, window, cx);
                         }),
                     )
                     .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
-                        if let Some(at) = this.right_press {
-                            if ev.pressed_button != Some(MouseButton::Right) {
-                                this.right_press = None;
-                            } else if (ev.position - at).x.abs() + (ev.position - at).y.abs() > px(8.) {
-                                // (Windows' drag follows the button that is down: the right one, so the drop asks what to do)
-                                this.right_press = None;
-                                this.start_drag_out(window, cx);
-                            }
-                            return;
-                        }
                         if this.marquee.is_some() {
                             if ev.pressed_button == Some(MouseButton::Left) {
                                 this.update_marquee(ev.position, cx);
@@ -6079,14 +6097,6 @@ impl FolderView {
                         }
                         this.on_drag_motion(ev, window, cx)
                     }))
-                    .on_mouse_up(
-                        MouseButton::Right,
-                        cx.listener(|this, _: &MouseUpEvent, window, cx| {
-                            if this.right_press.take().is_some() {
-                                this.show_context_menu(false, window, cx);
-                            }
-                        }),
-                    )
                     .on_mouse_up(
                         MouseButton::Left,
                         cx.listener(|this, _: &MouseUpEvent, _, cx| {
@@ -6352,6 +6362,13 @@ impl FolderView {
             let picture = item_icon(cx, &f.path, &names, Category::Folder, "", true, 28.);
             pinned_grid = pinned_grid.child(
                 card(("pin", i).into())
+                    .on_mouse_down(MouseButton::Right, {
+                        let path = path.clone();
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.right_press.begin(ev.position, RightPressTarget::Place(path.clone()));
+                        })
+                    })
                     .child(home_icon(picture.or(shell_icon), f.icon, 28., (!windows_file_explorer_theme).then_some(p.accent)))
                     .child(div().text_sm().child(crate::i18n::td(&f.title)))
                     .on_click(cx.listener(move |this, _, _, cx| this.navigate(Location::Path(path.clone()), cx))),
@@ -6419,9 +6436,9 @@ impl FolderView {
                     .on_click(cx.listener(move |this, _, _, cx| this.navigate(Location::Path(root.clone()), cx)))
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(move |_, _: &MouseDownEvent, _, cx| {
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                             cx.stop_propagation();
-                            cx.emit(FolderEvent::SidebarMenu(menu_root.clone()));
+                            this.right_press.begin(ev.position, RightPressTarget::Place(menu_root.clone()));
                         }),
                     ),
             );
@@ -6582,23 +6599,11 @@ impl FolderView {
                     // a right click: the item selected and Windows' menu for it (copy, delete, Open with, Properties…), issue 440
                     .on_mouse_down(MouseButton::Right, {
                         let target = target.clone();
-                        cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                             cx.stop_propagation();
                             this.home_selected = Some(target.clone());
+                            this.right_press.begin(ev.position, RightPressTarget::Recent(target.clone()));
                             cx.notify();
-                            let path = target.clone();
-                            let shift = unsafe {
-                                windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT.0 as i32) < 0
-                            };
-                            rf_win::sta::run(move |owner| {
-                                let mut pt = windows::Win32::Foundation::POINT::default();
-                                unsafe {
-                                    let _ = windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt);
-                                }
-                                if let Err(e) = rf_win::ctxmenu::show_for_one(owner, &path, (pt.x, pt.y), shift, &[]) {
-                                    log::warn!("recent item menu: {e:#}");
-                                }
-                            });
                         })
                     })
                     .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
@@ -7012,6 +7017,7 @@ fn static_column(
     view: Entity<FolderView>,
 ) -> impl IntoElement {
     let empty_view = view.clone();
+    let column_dir = dir.clone();
     let body: AnyElement = match list {
         None => div().p_3().text_xs().text_color(p.text_tertiary).child(t!("Yükleniyor…")).into_any_element(),
         Some(list) if list.is_empty() => div().p_3().text_xs().text_color(p.text_tertiary).child(t!("Boş")).into_any_element(),
@@ -7054,10 +7060,10 @@ fn static_column(
                             // (issue 57: "If I click on one of the folders in the second column, it disappears")
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_mouse_down(MouseButton::Right, {
-                                let (view, dir, name) = (view.clone(), dir.clone(), e.name.to_string());
-                                move |_, window, cx| {
+                                let (view, path) = (view.clone(), target.clone());
+                                move |ev, _, cx| {
                                     cx.stop_propagation();
-                                    view.update(cx, |v, cx| v.menu_in_column(dir.clone(), name.clone(), window, cx));
+                                    view.update(cx, |v, _| v.right_press.begin(ev.position, RightPressTarget::Column(path.clone())));
                                 }
                             })
                             // a middle click on a folder opens it in a new tab, as in the list's own column (issue 318)
@@ -7101,6 +7107,9 @@ fn static_column(
             empty_view.update(cx, |v, cx| v.column_empty_press(ev, cx));
         })
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .id(id)
+        .on_drag_move::<ExternalPaths>(drop_effect_over(column_dir.clone()))
+        .on_drop(move |paths: &ExternalPaths, _, cx| crate::workspace::drop_files(paths, column_dir.clone(), cx))
         .child(body)
 }
 
@@ -7380,6 +7389,10 @@ impl Render for FolderView {
         };
         div()
             .id("folder-view")
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.right_press.clear()))
+            .on_mouse_move(cx.listener(Self::right_motion))
+            .on_mouse_up(MouseButton::Right, cx.listener(Self::right_release))
+            .on_mouse_up_out(MouseButton::Right, cx.listener(|this, _, _, _| this.right_press.clear()))
             .key_context(FOLDER_CTX)
             .track_focus(&self.focus)
             .size_full()
@@ -7577,6 +7590,76 @@ struct RowPress {
     /// selection box instead of dragging the item, as in Explorer (issue 239: a list of long rows had nowhere to start a box from).
     /// With Ctrl or Shift the box adds to the selection.
     band: Option<bool>,
+}
+
+enum RightPressTarget {
+    Selection,
+    Background,
+    Column(PathBuf),
+    Recent(PathBuf),
+    Place(PathBuf),
+}
+
+pub(crate) struct RightPress<T>(pub(crate) Option<(Point<Pixels>, T)>);
+
+impl<T> RightPress<T> {
+    pub(crate) fn begin(&mut self, position: Point<Pixels>, target: T) {
+        self.0 = Some((position, target));
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.0 = None;
+    }
+
+    fn past_threshold(&self, position: Point<Pixels>) -> bool {
+        self.0.as_ref().is_some_and(|(at, _)| {
+            let d = position - *at;
+            d.x.abs() + d.y.abs() > px(8.)
+        })
+    }
+
+    pub(crate) fn moved(&mut self, position: Point<Pixels>, button: Option<MouseButton>) -> Option<T> {
+        if button != Some(MouseButton::Right) {
+            self.clear();
+        } else if self.past_threshold(position) {
+            return self.0.take().map(|(_, target)| target);
+        }
+        None
+    }
+
+    pub(crate) fn released(&mut self, position: Point<Pixels>) -> Option<T> {
+        if self.past_threshold(position) {
+            self.clear();
+        }
+        self.0.take().map(|(_, target)| target)
+    }
+}
+
+#[cfg(test)]
+mod right_press_tests {
+    use super::RightPress;
+    use crate::gpui::{MouseButton, point, px};
+
+    #[test]
+    fn right_press_opens_one_menu_on_release_or_starts_one_drag() {
+        let start = point(px(10.), px(10.));
+        let near = point(px(12.), px(10.));
+        let far = point(px(30.), px(10.));
+        let mut press = RightPress(None);
+        press.begin(start, "selected");
+        assert_eq!(press.moved(near, Some(MouseButton::Right)), None);
+        assert_eq!(press.released(near), Some("selected"));
+        assert_eq!(press.released(near), None);
+
+        press.begin(start, "dragged");
+        assert_eq!(press.moved(far, Some(MouseButton::Right)), Some("dragged"));
+        assert_eq!(press.moved(far, Some(MouseButton::Right)), None);
+        assert_eq!(press.released(start), None);
+
+        press.begin(start, "cancelled");
+        assert_eq!(press.moved(near, None), None);
+        assert_eq!(press.released(near), None);
+    }
 }
 
 /// What the release of a press on an item does when the press did not become a drag.
@@ -8063,6 +8146,10 @@ fn file_drop_target(row: Stateful<Div>, target: PathBuf, is_dir: bool, p: &Palet
         }
     })
     .on_drop(move |paths: &ExternalPaths, window, cx| {
+        if gpui_windows::dnd_hint::is_right_drop() {
+            crate::workspace::drop_files(paths, target.clone(), cx);
+            return;
+        }
         if !valid_item_drop(paths.paths(), &target, is_dir) {
             return;
         }
