@@ -12,15 +12,32 @@ use crate::wide::wide;
 const MAX_PREFERRED_LENGTH: u32 = u32::MAX;
 const ERROR_MORE_DATA: u32 = 234;
 
-/// `\\server` or `\\server\` (no share part) → `Some("server")`.
-pub fn server_root(path: &Path) -> Option<String> {
+/// The computer and first share component of a UNC location, including extended-length UNC paths.
+pub fn unc_location(path: &Path) -> Option<(&str, Option<&str>)> {
     let s = path.to_str()?;
-    let rest = s.strip_prefix(r"\\")?;
-    if rest.starts_with('?') || rest.starts_with('.') {
+    let mut rest = s.strip_prefix(r"\\").or_else(|| s.strip_prefix("//"))?;
+    if let Some(extended) = rest.strip_prefix(r"?\") {
+        if !extended.get(..4)?.eq_ignore_ascii_case(r"UNC\") {
+            return None;
+        }
+        rest = &extended[4..];
+    }
+    let mut parts = rest.split(['\\', '/']);
+    let server = parts.next()?;
+    if server.is_empty() || server.starts_with(['?', '.']) {
         return None;
     }
-    let rest = rest.trim_end_matches('\\');
-    (!rest.is_empty() && !rest.contains('\\')).then(|| rest.to_string())
+    let share = parts.find(|p| !p.is_empty());
+    if share.is_some_and(|s| s.eq_ignore_ascii_case("pipe") || s.eq_ignore_ascii_case("mailslot")) {
+        return None;
+    }
+    Some((server, share))
+}
+
+/// A UNC computer with no share component.
+pub fn server_root(path: &Path) -> Option<String> {
+    let (server, share) = unc_location(path)?;
+    share.is_none().then(|| server.to_owned())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,6 +120,16 @@ mod tests {
         assert_eq!(server_root(Path::new(r"\\nas\share")), None);
         assert_eq!(server_root(Path::new(r"\\?\C:\x")), None);
         assert_eq!(server_root(Path::new(r"C:\x")), None);
+    }
+
+    #[test]
+    fn unc_locations_only_register_network_computers_and_shares() {
+        assert_eq!(unc_location(Path::new(r"\\サーバー\資料\写真")), Some(("サーバー", Some("資料"))));
+        assert_eq!(unc_location(Path::new(r"\\?\UNC\NAS\Data$\x")), Some(("NAS", Some("Data$"))));
+        assert_eq!(unc_location(Path::new("//nas/share/x")), Some(("nas", Some("share"))));
+        for unrelated in [r"C:\local", r"\\?\C:\local", r"\\.\pipe\test", r"\\nas\PIPE\test", "ftp://nas/share"] {
+            assert_eq!(unc_location(Path::new(unrelated)), None);
+        }
     }
 
     #[test]

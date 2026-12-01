@@ -7,7 +7,7 @@
 //! This is a child module of `workspace` (see the `#[path]` line there), so the few hooks the window needs are written here as
 //! methods of `Workspace` and the window file stays small.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -163,6 +163,7 @@ struct Goal {
 pub struct SidebarTree {
     model: NavTree,
     places: Entity<Places>,
+    opened_servers: Rc<RefCell<Vec<OpenedServer>>>,
     /// The window's icons: a customised folder's own icon on its row.
     images: Entity<crate::image_cache::ImageCache>,
     /// The sidebar's scroll area: the tree is part of its content and scrolls with it.
@@ -212,6 +213,8 @@ impl EventEmitter<TreeEvent> for SidebarTree {}
 #[derive(Default)]
 pub struct Holder {
     view: Option<Entity<SidebarTree>>,
+    // Keep visited locations for this window even when the tree is hidden or switched off.
+    opened_servers: Rc<RefCell<Vec<OpenedServer>>>,
     scroll: ScrollHandle,
     /// The rail's hover peek draws a second sidebar; the rail itself shows no tree and neither does its peek.
     in_peek: bool,
@@ -226,6 +229,50 @@ pub struct Holder {
 #[derive(Clone)]
 struct TreeBarDrag;
 
+struct OpenedServer {
+    path: PathBuf,
+    name: String,
+    shares: Vec<String>,
+}
+
+impl OpenedServer {
+    fn include_opened(&self, result: Result<Vec<DirItem>, ListFailure>) -> Result<Vec<DirItem>, ListFailure> {
+        if self.shares.is_empty() {
+            return result;
+        }
+        // NavTree merges by name. The listing supplies the spelling when a share occurs in both.
+        let mut items = result.unwrap_or_default();
+        items.extend(self.shares.iter().cloned().map(share_item));
+        Ok(items)
+    }
+}
+
+fn same_name(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b) || (!a.is_ascii() && a.to_lowercase() == b.to_lowercase())
+}
+
+fn remember_network(servers: &mut Vec<OpenedServer>, path: &Path) -> bool {
+    let Some((name, share)) = rf_win::network::unc_location(path) else { return false };
+    let mut changed = false;
+    let server = match servers.iter().position(|s| same_name(&s.name, name)) {
+        Some(i) => &mut servers[i],
+        None => {
+            changed = true;
+            servers.push(OpenedServer { path: PathBuf::from(format!(r"\\{name}")), name: name.to_owned(), shares: Vec::new() });
+            servers.last_mut().unwrap()
+        }
+    };
+    if let Some(share) = share && !server.shares.iter().any(|s| same_name(s, share)) {
+        server.shares.push(share.to_owned());
+        changed = true;
+    }
+    changed
+}
+
+fn share_item(name: String) -> DirItem {
+    DirItem { name, label: None, hidden: false, system: false, own_icon: false }
+}
+
 impl Holder {
     pub(super) fn scroll_handle(&self) -> &ScrollHandle {
         &self.scroll
@@ -234,6 +281,11 @@ impl Holder {
 
 /// The folders of a folder, on a worker thread.
 fn list_folders(path: &Path) -> Result<Vec<DirItem>, ListFailure> {
+    if let Some(server) = rf_win::network::server_root(path) {
+        return rf_win::network::shares(&server)
+            .map(|shares| shares.into_iter().map(|s| share_item(s.name)).collect())
+            .map_err(|e| ListFailure::Other(e.to_string()));
+    }
     let mut out = Vec::new();
     let r = rf_win::list_dir(path, 4096, &|| false, &mut |batch| {
         out.extend(batch.iter().filter(|e| e.is_dir()).map(dir_item));
@@ -284,13 +336,13 @@ fn root_icon_names(kind: RootKind) -> &'static [&'static str] {
         RootKind::Profile => &["user-home", "folder-home"],
         RootKind::Fixed => &["drive-harddisk", "drive-harddisk-system"],
         RootKind::Removable => &["drive-removable-media", "drive-harddisk-usb", "drive-harddisk"],
-        RootKind::Network => &["network-server", "folder-remote"],
+        RootKind::Network | RootKind::Server => &["network-server", "folder-remote"],
         RootKind::Optical => &["drive-optical", "drive-cdrom"],
     }
 }
 
 impl SidebarTree {
-    fn new(places: Entity<Places>, images: Entity<crate::image_cache::ImageCache>, scroll: ScrollHandle, cx: &mut Context<Self>) -> Self {
+    fn new(places: Entity<Places>, opened_servers: Rc<RefCell<Vec<OpenedServer>>>, images: Entity<crate::image_cache::ImageCache>, scroll: ScrollHandle, cx: &mut Context<Self>) -> Self {
         let (tx, mut rx) = mpsc::unbounded::<Msg>();
         let task = cx.spawn(async move |this, cx| {
             while let Some(msg) = rx.next().await {
@@ -300,12 +352,13 @@ impl SidebarTree {
             }
         });
         // drives come and go: the roots follow the sidebar's own list of places
-        let sub = cx.observe(&places, |t, _, cx| t.refresh_roots(cx));
+        let sub = cx.observe(&places, |t, _, cx| t.refresh_roots(false, cx));
         let tags_sub = cx.observe_global::<crate::tags::Tags>(|_, cx| cx.notify());
         let theme_sub = cx.observe_global::<crate::settings::Settings>(|_, cx| cx.notify());
         let mut this = Self {
             model: NavTree::new(),
             places,
+            opened_servers,
             images,
             scroll,
             focus: cx.focus_handle(),
@@ -331,7 +384,7 @@ impl SidebarTree {
             _rx_task: task,
             _subs: vec![sub, tags_sub, theme_sub],
         };
-        this.refresh_roots(cx);
+        this.refresh_roots(true, cx);
         this
     }
 
@@ -339,10 +392,11 @@ impl SidebarTree {
         self.epoch.elapsed().as_millis() as u64
     }
 
-    /// The profile folder first, then the drives, as the sidebar's places have them.
-    fn refresh_roots(&mut self, cx: &mut Context<Self>) {
+    /// The profile folder, drives, and computers visited in this window.
+    fn refresh_roots(&mut self, network_changed: bool, cx: &mut Context<Self>) {
         let places = self.places.read(cx);
-        if !places.loaded {
+        let servers = self.opened_servers.borrow();
+        if !places.loaded && servers.is_empty() {
             return;
         }
         let mut specs = Vec::new();
@@ -352,12 +406,23 @@ impl SidebarTree {
         for d in &places.drives {
             specs.push(RootSpec { path: d.root.clone(), label: crate::places::drive_name(d), kind: root_kind(d.kind) });
         }
+        specs.extend(servers.iter().map(|s| RootSpec { path: s.path.clone(), label: s.name.clone(), kind: RootKind::Server }));
         let key: Vec<(PathBuf, String, RootKind)> = specs.iter().map(|s| (s.path.clone(), s.label.clone(), s.kind)).collect();
-        if key == self.last_roots {
+        if key == self.last_roots && !network_changed {
             return;
         }
-        self.last_roots = key;
-        let reqs = self.model.set_roots(specs, self.now());
+        let reqs = if key != self.last_roots {
+            self.last_roots = key;
+            self.model.set_roots(specs, self.now())
+        } else {
+            Vec::new()
+        };
+        for server in servers.iter() {
+            for share in &server.shares {
+                self.model.remember_share(&server.path, share);
+            }
+        }
+        drop(servers);
         self.start_loads(reqs, cx);
         self.after_change(cx);
     }
@@ -417,7 +482,14 @@ impl SidebarTree {
         }
     }
 
-    fn finish_load(&mut self, req: LoadRequest, result: Result<Vec<DirItem>, ListFailure>, cx: &mut Context<Self>) {
+    fn finish_load(&mut self, req: LoadRequest, mut result: Result<Vec<DirItem>, ListFailure>, cx: &mut Context<Self>) {
+        if let Some(server) = rf_win::network::server_root(&req.path)
+            && let Some(opened) = self.opened_servers.borrow().iter().find(|s| same_name(&s.name, &server))
+        {
+            // Read the latest visited shares when the worker returns. A restricted server may omit
+            // individual shares or deny enumeration even when a share can be opened directly.
+            result = opened.include_opened(result);
+        }
         let more = self.model.apply_listing(&req, result, self.now());
         self.start_loads(more, cx);
         self.after_change(cx);
@@ -711,7 +783,7 @@ impl SidebarTree {
         match root {
             Some(RootKind::Profile) => L::House,
             Some(RootKind::Removable) => L::Usb,
-            Some(RootKind::Network) => L::Network,
+            Some(RootKind::Network | RootKind::Server) => L::Network,
             Some(RootKind::Optical) => L::Disc3,
             Some(RootKind::Fixed) => L::HardDrive,
             None if expanded => L::FolderOpen,
@@ -928,9 +1000,10 @@ impl SidebarTree {
                 }),
             )
             // files and folders dropped here go into this folder, exactly as on any other sidebar row
-            .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_bg).border_1().border_color(drop_border))
-            .on_drag_move::<ExternalPaths>(crate::folder_view::drop_effect_over(drop_dir.clone()))
-            .on_drop(move |paths: &ExternalPaths, _, cx| drop_files(paths, drop_dir.clone(), cx))
+            .when(root != Some(RootKind::Server), |row| row
+                .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_bg).border_1().border_color(drop_border))
+                .on_drag_move::<ExternalPaths>(crate::folder_view::drop_effect_over(drop_dir.clone()))
+                .on_drop(move |paths: &ExternalPaths, _, cx| drop_files(paths, drop_dir.clone(), cx)))
             .into_any_element()
     }
 }
@@ -1028,6 +1101,10 @@ impl Render for SidebarTree {
 impl Workspace {
     /// Makes the tree when the setting is on (and drops it when it goes off). Called once per frame before the sidebar is built.
     pub(super) fn ensure_side_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let network_changed = match self.active_tab().read(cx).location() {
+            Location::Path(p) => remember_network(&mut self.side_tree.opened_servers.borrow_mut(), p),
+            _ => false,
+        };
         let on = cx.global::<crate::settings::Settings>().sidebar_tree;
         if !on {
             if self.side_tree.view.is_some() {
@@ -1036,12 +1113,16 @@ impl Workspace {
             }
             return;
         }
-        if self.side_tree.view.is_some() {
+        if let Some(view) = &self.side_tree.view {
+            if network_changed {
+                view.update(cx, |t, cx| t.refresh_roots(true, cx));
+            }
             return;
         }
         let (places, scroll) = (self.places.clone(), self.side_tree.scroll.clone());
         let images = self.images.clone();
-        let view = cx.new(|cx| SidebarTree::new(places, images, scroll, cx));
+        let servers = self.side_tree.opened_servers.clone();
+        let view = cx.new(|cx| SidebarTree::new(places, servers, images, scroll, cx));
         let sub = cx.subscribe_in(&view, window, |this, _, ev: &TreeEvent, window, cx| this.on_tree_event(ev, window, cx));
         self.side_tree.view = Some(view);
         self.side_tree.sub = Some(sub);
@@ -1219,7 +1300,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     // (not `super::*`: the window module's glob imports bring GPUI's own `test` attribute along)
-    use super::{DriveKind, Duration, ListFailure, Msg, NavTree, PathBuf, RootKind, RootSpec, list_folders, read_changes, root_kind};
+    use super::{DriveKind, Duration, ListFailure, Msg, NavTree, Path, PathBuf, RootKind, RootSpec, list_folders, read_changes, remember_network, root_kind, share_item};
     use std::time::Instant;
 
     fn scratch(name: &str) -> PathBuf {
@@ -1227,6 +1308,42 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn a_visited_share_stays_navigable_during_and_after_server_enumeration() {
+        let mut servers = Vec::new();
+        assert!(remember_network(&mut servers, Path::new(r"\\NAS")));
+        assert!(!remember_network(&mut servers, Path::new(r"C:\local")));
+        let root = servers[0].path.clone();
+        let mut tree = NavTree::new();
+        tree.set_roots(vec![RootSpec { path: root.clone(), label: "NAS".into(), kind: RootKind::Server }], 0);
+        let listing = tree.toggle(tree.rows()[0].id, 1).remove(0);
+        let target = Path::new(r"\\?\UNC\nas\Team$\Docs");
+        assert!(remember_network(&mut servers, target));
+        assert!(!remember_network(&mut servers, Path::new(r"\\NAS\TEAM$\Docs\Next")));
+        assert!(remember_network(&mut servers, Path::new(r"\\NAS2")));
+        assert_eq!(servers.len(), 2);
+        let server = &servers[0];
+        tree.remember_share(&root, &server.shares[0]);
+        let share = tree.follow(Some(target), 2, true).remove(0);
+        assert_eq!(share.path, Path::new(r"\\NAS\Team$"));
+        tree.apply_listing(&share, Ok(vec![share_item("Docs".into())]), 3);
+        tree.apply_listing(&listing, server.include_opened(Err(ListFailure::Other("access denied".into()))), 4);
+        let (row, exact) = tree.marked_row().unwrap();
+        assert!(exact);
+        assert_eq!(tree.info(&tree.rows()[row], 4).path, Path::new(r"\\NAS\Team$\Docs"));
+        assert_eq!(tree.watch_set(), vec![share.path]);
+
+        let listing = tree.rescan(&root).remove(0);
+        let reported = vec![share_item("TEAM$".into()), share_item("Public".into())];
+        tree.apply_listing(&listing, server.include_opened(Ok(reported)), 5);
+        assert_eq!(tree.rows().len(), 4);
+        let (row, exact) = tree.marked_row().unwrap();
+        assert!(exact);
+        assert_eq!(tree.info(&tree.rows()[row], 5).path.as_os_str(), r"\\NAS\TEAM$\Docs");
+        tree.follow(Some(Path::new(r"C:\local")), 6, true);
+        assert_eq!(tree.rows().len(), 4);
     }
 
     /// A folder's children stand to the right of it at every depth a tree is opened to, by the same step.

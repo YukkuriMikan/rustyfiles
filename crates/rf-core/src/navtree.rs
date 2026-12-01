@@ -31,6 +31,8 @@ pub enum RootKind {
     Fixed,
     Removable,
     Network,
+    /// A UNC computer. Its children are shares and it has no directory handle to watch.
+    Server,
     Optical,
 }
 
@@ -244,9 +246,12 @@ pub struct NavTree {
 /// The key a path is compared by: lower case, backslashes, no verbatim prefix, no trailing
 /// separator (a drive root keeps one: `c:\`).
 pub fn norm(p: &Path) -> String {
-    let s = p.to_string_lossy();
-    let s = s.strip_prefix(r"\\?\").filter(|r| !r.starts_with("UNC\\")).unwrap_or(&s);
-    let t = s.replace('/', "\\").to_lowercase();
+    let mut t = p.to_string_lossy().replace('/', "\\").to_lowercase();
+    if t.starts_with(r"\\?\unc\") {
+        t.replace_range(..8, r"\\");
+    } else if t.starts_with(r"\\?\") {
+        t.drain(..4);
+    }
     let t = t.trim_end_matches('\\');
     if t.len() == 2 && t.ends_with(':') {
         format!("{t}\\")
@@ -431,6 +436,22 @@ impl NavTree {
 
     pub fn root_count(&self) -> usize {
         self.roots.len()
+    }
+
+    /// A directly opened share is usable even while the server's share listing is pending or denied.
+    pub fn remember_share(&mut self, server: &Path, share: &str) {
+        let Some(&id) = self.index.get(&norm(server)).and_then(|v| v.first()) else { return };
+        let parent = &self.nodes[id as usize];
+        if parent.root != Some(RootKind::Server) || self.index.contains_key(&child_key(&parent.key, share)) {
+            return;
+        }
+        let item = DirItem { name: share.to_owned(), label: None, hidden: false, system: false, own_icon: false };
+        let child = self.add_child(id, &item);
+        let parent = &mut self.nodes[id as usize];
+        parent.children.push(child);
+        parent.load = Load::Loaded;
+        self.sort_children(id);
+        self.rebuild();
     }
 
     fn visible(&self, id: NodeId) -> bool {
@@ -714,10 +735,13 @@ impl NavTree {
     }
 
     fn apply_item(&mut self, id: NodeId, it: &DirItem) {
-        let n = &mut self.nodes[id as usize];
-        if n.name != it.name {
+        if self.nodes[id as usize].name != it.name {
             // the disk spells the name differently now (case only): keep what the disk says
-            n.path.set_file_name(&it.name);
+            // A UNC share is part of the path prefix, so set_file_name cannot replace it.
+            let parent = self.nodes[id as usize].parent.expect("a listing item has a parent");
+            let path = self.nodes[parent as usize].path.join(&it.name);
+            let n = &mut self.nodes[id as usize];
+            n.path = path;
             n.name = it.name.clone();
             self.repath_below(id);
         }
@@ -908,7 +932,7 @@ impl NavTree {
             if !n.expanded {
                 continue;
             }
-            if matches!(n.load, Load::Loaded | Load::Loading(_)) {
+            if n.root != Some(RootKind::Server) && matches!(n.load, Load::Loaded | Load::Loading(_)) {
                 let on_branch = self.selected_key.as_deref().is_some_and(|k| is_under(&n.key, k));
                 found.push((on_branch, n.seq, id));
             }

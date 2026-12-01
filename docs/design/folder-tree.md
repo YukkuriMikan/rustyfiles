@@ -14,6 +14,9 @@ Code: the model is `crates/rf-core/src/navtree.rs` (pure, tested without a windo
   that have no menu of their own; rows that have one keep it) offers the two switches. With the tree off the sidebar has no
   such handler: a right click on those places does what it did before (nothing).
 * With the setting on, a "Klasörler" section sits right under the pinned folders, above the drives and the tags (moved there at the user's request). After a navigation the sidebar is scrolled to the open folder only when the pointer is not over the sidebar: a click on a pinned folder must not scroll the row away from under the pointer. Its roots are the user's profile folder first, then the drives (the same list the sidebar's "Sürücüler" section uses, so a USB stick appears and goes with it).
+* Opening a UNC location adds its computer after the drives for the rest of the window's session. Expanding the computer lists
+  its disk shares. A share opened directly also appears if the server hides it or restricts share enumeration.
+  Each share expands into its folders and follows the open folder like a drive.
 * Every folder row has a chevron (12 px, the size the rest of the app uses), a 16 px icon like the sidebar's rows, and the name
   (the localized name when Explorer has one: "İndirilenler"). Indent is 16 px a level, up to 6 levels; deeper rows stand at that
   indent (the name would have no room in a narrow sidebar) and show the whole name as a tooltip. The selected row is drawn as the sidebar
@@ -62,11 +65,11 @@ selected, opens the branch down to it, and scrolls the row into view. The rule, 
 5. The scroll happens once, after the walk is over, and only if the row is not comfortably in view already.
 6. With the follow setting off nothing is opened, listed or scrolled; the open folder is marked only when its row is already
    there.
-7. Places that are not folders (Home, Settings, tags…) and folders outside every root (network paths, FTP) select nothing.
+7. Places that are not folders (Home, Settings, tags…) and folders outside every root (such as FTP) select nothing.
 
 ## Expanded nodes follow the disk
 
-Every node that is open **and whose parents are all open** has a directory watcher (`rf_win::watch::watch_dir_changes`, the one
+Every filesystem folder that is open **and whose parents are all open** has a directory watcher (`rf_win::watch::watch_dir_changes`, the one
 the file list uses; it is created on a worker thread because opening a directory handle on an offline share can block). When a
 burst of changes arrives, the names are read off the UI thread (`stat_entry`, on the watcher's own thread) and the model applies
 them: a folder made appears, a folder removed goes (with everything below it, and its watchers), a rename is a removal plus an
