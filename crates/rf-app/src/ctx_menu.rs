@@ -14,7 +14,7 @@ use rf_win::fileops::Transfer;
 use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
-use crate::fluent_menu::{self, Item, Menu, MenuIcon, Pending, Quick, Sub};
+use crate::fluent_menu::{self, Item, Menu, MenuCommand, MenuIcon, Pending, Quick, Sub};
 use crate::folder_view::{FolderEvent, FolderView, GroupBy, ViewMode};
 use crate::t;
 
@@ -182,7 +182,7 @@ impl FolderView {
         if !with_items {
             return vec![
                 Quick::new(L::ClipboardPaste, t!("Yapıştır  (Ctrl+V)"), paste_ok, act(me, |v, w, cx| v.paste(w, cx))),
-                Quick::new(L::Wrench, t!("Özellikler  (Alt+Enter)"), true, act(me, |v, _, cx| v.folder_properties(cx))),
+                Quick::new(L::Wrench, t!("Özellikler  (Alt+Enter)"), true, act(me, |v, _, cx| v.folder_properties(cx))).bind(MenuCommand::Properties),
             ];
         }
         vec![
@@ -196,8 +196,8 @@ impl FolderView {
             ),
             Quick::new(L::TextCursorInput, t!("Yeniden adlandır  (F2)"), true, act(me, |v, w, cx| v.rename_selection(w, cx))),
             Quick::new(L::Share2, t!("Paylaş"), true, act(me, |v, w, cx| v.share(w, cx))),
-            Quick::new(L::Trash, t!("Sil  (Del)"), true, act(me, |v, w, cx| v.delete_selected(false, w, cx))),
-            Quick::new(L::Wrench, t!("Özellikler  (Alt+Enter)"), true, act(me, |v, _, cx| v.properties(cx))),
+            Quick::new(L::Trash, t!("Sil  (Del)"), true, act(me, |v, w, cx| v.delete_selected(false, w, cx))).bind(MenuCommand::Delete),
+            Quick::new(L::Wrench, t!("Özellikler  (Alt+Enter)"), true, act(me, |v, _, cx| v.properties(cx))).bind(MenuCommand::Properties),
         ]
     }
 
@@ -592,7 +592,7 @@ impl FolderView {
             click: None,
         });
         if explorer_theme && mp.properties {
-            v.push(Item::action(t!("Özellikler"), icon(L::Wrench), act(me, |v, _, cx| v.properties(cx))).hint("Alt+Enter"));
+            v.push(Item::action(t!("Özellikler"), icon(L::Wrench), act(me, |v, _, cx| v.properties(cx))).bind(MenuCommand::Properties).hint("Alt+Enter"));
         }
         let mut quick = self.quick_clipboard(me, true);
         if explorer_theme {
@@ -992,7 +992,7 @@ fn own_new_items(me: &Me) -> Vec<Item> {
 
 fn own_new_folder(me: &Me) -> Item {
     Item::action(t!("Klasör"), MenuIcon::Tinted(L::Folder, crate::theme::kind_color(crate::icons::Category::Folder, true)), act(me, |v, _, cx| v.create_new(true, cx)))
-        .hint("Ctrl+Shift+N")
+        .bind(MenuCommand::NewFolder).hint("Ctrl+Shift+N")
 }
 
 fn own_new_text(me: &Me) -> Item {
@@ -1685,6 +1685,9 @@ fn to_items(me: &Me, session: u64, items: &[ShellItem], cx: &mut App) -> Vec<Ite
             }
             let (id, me) = (it.id, me.clone());
             let mut item = Item::action(it.label.clone(), icon, move |_, cx| invoke_shell(&me, session, id, cx)).enabled(it.enabled);
+            if let Some(command) = MenuCommand::shell_verb(&it.verb) {
+                item = item.bind(command);
+            }
             if let Some(h) = &it.hint {
                 item = item.hint(h.clone());
             }

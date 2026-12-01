@@ -28,6 +28,49 @@ use crate::theme::{self, Palette};
 
 pub type Run = Rc<dyn Fn(&mut Window, &mut App)>;
 
+/// Explorer's context-menu access keys. Bind commands on the rows themselves so keyboard and
+/// mouse use the same target, enabled state and confirmation.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MenuCommand {
+    New,
+    NewFolder,
+    Properties,
+    Delete,
+}
+
+impl MenuCommand {
+    fn letter(self) -> &'static str {
+        match self {
+            Self::New => "W",
+            Self::NewFolder => "F",
+            Self::Properties => "R",
+            Self::Delete => "D",
+        }
+    }
+
+    fn from_key(key: &str, mods: Modifiers) -> Option<Self> {
+        if !mods.modified() {
+            if key == "delete" {
+                return Some(Self::Delete);
+            }
+            return [Self::New, Self::NewFolder, Self::Properties, Self::Delete]
+                .into_iter().find(|cmd| key.eq_ignore_ascii_case(cmd.letter()));
+        }
+        if key == "enter" && mods == (Modifiers { alt: true, ..Default::default() }) {
+            return Some(Self::Properties);
+        }
+        if key.eq_ignore_ascii_case("n") && mods == (Modifiers { control: true, shift: true, ..Default::default() }) {
+            return Some(Self::NewFolder);
+        }
+        None
+    }
+
+    pub fn shell_verb(verb: &str) -> Option<Self> {
+        [("properties", Self::Properties), ("delete", Self::Delete), ("NewFolder", Self::NewFolder)]
+            .into_iter().find(|(name, _)| verb.eq_ignore_ascii_case(name)).map(|(_, cmd)| cmd)
+    }
+}
+
 #[derive(Clone)]
 pub enum MenuIcon {
     None,
@@ -61,6 +104,7 @@ pub struct Side {
 pub enum Item {
     Action {
         label: SharedString,
+        command: Option<MenuCommand>,
         icon: MenuIcon,
         hint: Option<SharedString>,
         enabled: bool,
@@ -103,7 +147,7 @@ impl Half {
 
 impl Item {
     pub fn action(label: impl Into<SharedString>, icon: MenuIcon, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        Item::Action { label: label.into(), icon, hint: None, enabled: true, checked: false, run: Rc::new(run), side: None }
+        Item::Action { label: label.into(), command: None, icon, hint: None, enabled: true, checked: false, run: Rc::new(run), side: None }
     }
     /// The row gets a small button at its leading edge (see [`Side`]); the level makes room for it in every row.
     pub fn side(mut self, icon: L, tip: impl Into<SharedString>, magic: bool, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
@@ -124,6 +168,30 @@ impl Item {
             *hint = Some(h.into());
         }
         self
+    }
+    pub fn bind(mut self, binding: MenuCommand) -> Self {
+        if let Item::Action { command, .. } = &mut self {
+            *command = Some(binding);
+        }
+        self
+    }
+
+    fn command(&self) -> Option<MenuCommand> {
+        match self {
+            Item::Action { command, .. } => *command,
+            Item::Sub { items: Sub::Pending { key: "new", .. }, .. } => Some(MenuCommand::New),
+            _ => None,
+        }
+    }
+
+    fn display_label(&self, text: &SharedString) -> SharedString {
+        if let Some(cmd) = self.command() {
+            let suffix = format!("({})", cmd.letter());
+            if !text.ends_with(&suffix) {
+                return format!("{text} {suffix}").into();
+            }
+        }
+        text.clone()
     }
     pub fn enabled(mut self, on: bool) -> Self {
         if let Item::Action { enabled, .. } = &mut self {
@@ -158,11 +226,18 @@ pub struct Quick {
     pub tip: SharedString,
     pub enabled: bool,
     pub run: Run,
+    command: Option<MenuCommand>,
 }
 
 impl Quick {
     pub fn new(icon: L, tip: impl Into<SharedString>, enabled: bool, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        Self { icon, tip: tip.into(), enabled, run: Rc::new(run) }
+        Self { icon, tip: tip.into(), enabled, run: Rc::new(run), command: None }
+    }
+
+    pub fn bind(mut self, command: MenuCommand) -> Self {
+        self.tip = format!("{}  [{}]", self.tip, command.letter()).into();
+        self.command = Some(command);
+        self
     }
 }
 
@@ -756,6 +831,9 @@ impl MenuView {
     /// Replaces the lazy submenu `key` in the top level by its (loaded) items.
     pub fn inline_pending(&mut self, key: &'static str, cx: &mut Context<Self>) {
         let Some(Pending::Ready(items)) = self.pending.get(key) else { return };
+        if !self.root.iter().any(|row| matches!(row, Item::Sub { items: Sub::Pending { key: k, .. }, .. } if *k == key)) {
+            return;
+        }
         let items = items.clone();
         let mut root: Vec<Item> = Vec::with_capacity(self.root.len() + items.len());
         for it in self.root.iter() {
@@ -768,11 +846,30 @@ impl MenuView {
         while matches!(root.last(), Some(Item::Separator)) {
             root.pop();
         }
+        self.replace_pending_root(root);
+        cx.notify();
+    }
+
+    // Loading shell commands can replace the root between pressing W and F. Keep an unrelated
+    // open submenu by its stable key, even if rows ahead of it were inserted or removed.
+    fn replace_pending_root(&mut self, root: Vec<Item>) {
+        let old = self.open.first().and_then(|&ix| self.root.get(ix));
+        let new_ix = match old {
+            Some(Item::Sub { items: Sub::Pending { key, .. }, .. }) => root.iter().position(|r|
+                matches!(r, Item::Sub { items: Sub::Pending { key: k, .. }, .. } if k == key)),
+            _ => None,
+        };
+        if let Some(ix) = new_ix {
+            self.open[0] = ix;
+            if self.hl.is_some_and(|(lv, _)| lv == 0) { self.hl = Some((0, ix)); }
+        } else {
+            self.open.clear();
+            self.hl = None;
+        }
+        self.hover_gen += 1;
         self.root = Rc::new(root);
         self.root_gen += 1;
-        self.open.clear();
         self.glides.borrow_mut().clear();
-        cx.notify();
     }
 
     /// Takes the lazy submenu `key` out of the menu for now: it is added at the end (after a line) when its items arrive and are not
@@ -806,11 +903,7 @@ impl MenuView {
             if let Some(ix) = pos {
                 let mut root: Vec<Item> = self.root.iter().cloned().collect();
                 root.remove(ix);
-                self.root = Rc::new(without_stray_separators(root));
-                self.root_gen += 1;
-                self.open.clear();
-                self.hl = None;
-                self.glides.borrow_mut().clear();
+                self.replace_pending_root(without_stray_separators(root));
             }
         }
         cx.notify();
@@ -918,6 +1011,31 @@ impl MenuView {
 
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = ev.keystroke.key.as_str();
+        let mods = ev.keystroke.modifiers;
+        if let Some(command) = MenuCommand::from_key(key, mods) {
+            let levels = self.levels();
+            let lv = levels.len() - 1;
+            let items = &levels[lv];
+            // Ctrl+Shift+N can also reach Folder directly from the root of the background menu.
+            let run = if command == MenuCommand::NewFolder && mods.control && lv == 0 {
+                items.iter().find(|i| i.command() == Some(MenuCommand::New)).and_then(|new| self.sub_items(new))
+                    .and_then(|children| action_for(&children, command))
+            } else {
+                None
+            };
+            let run = run.or_else(|| action_for(items, command)).or_else(|| {
+                self.quick.iter().find(|q| lv == 0 && q.enabled && q.command == Some(command)).map(|q| q.run.clone())
+            });
+            self.hover_gen += 1;
+            if let Some(run) = run {
+                if !ev.is_held { run_in_main(run, window, cx); }
+            } else if command == MenuCommand::New && let Some(ix) = items.iter().position(|i| i.command() == Some(command)) {
+                self.activate_as(lv, ix, true, window, cx);
+            }
+            // A missing or disabled menu command must not fall through to the file list.
+            cx.stop_propagation();
+            return;
+        }
         match key {
             "escape" => close(window, cx),
             "down" | "up" => {
@@ -1065,6 +1183,7 @@ impl MenuView {
                 .child(div().h(px(1.)).flex_1().mx(px(m.sep_inset)).bg(p.divider))
                 .into_any_element(),
             Item::Action { label, icon, hint, enabled, checked, side, .. } => {
+                let label = item.display_label(label);
                 let enabled = *enabled;
                 let side = side_col.then(|| side.as_ref().filter(|_| enabled).map(|s| side_button(level, ix, s, p, cx)));
                 let content = if self.liquid {
@@ -1163,7 +1282,7 @@ impl MenuView {
                 }))
                 .on_click(cx.listener(move |m, _, window, cx| m.activate(level, ix, window, cx)))
                 .child(row_content(
-                    label.clone(),
+                    item.display_label(label),
                     icon.clone(),
                     hint.clone(),
                     true,
@@ -1197,7 +1316,14 @@ fn explorer_icon_color(icon: L, dark: bool) -> Option<Hsla> {
 }
 
 fn placeholder(text: &str) -> Item {
-    Item::Action { label: text.to_string().into(), icon: MenuIcon::None, hint: None, enabled: false, checked: false, run: Rc::new(|_, _| {}), side: None }
+    Item::action(text.to_owned(), MenuIcon::None, |_, _| {}).enabled(false)
+}
+
+fn action_for(items: &[Item], command: MenuCommand) -> Option<Run> {
+    items.iter().find_map(|it| match it {
+        Item::Action { command: Some(c), enabled: true, run, .. } if *c == command => Some(run.clone()),
+        _ => None,
+    })
 }
 
 /// Every side button as a row of its own, right under its row (Settings › General › "Variants as buttons beside their command" off), in
@@ -1206,14 +1332,14 @@ fn expand_sides(items: Vec<Item>) -> Vec<Item> {
     let mut out = Vec::with_capacity(items.len() + 2);
     for item in items {
         match item {
-            Item::Action { label, icon, hint, enabled, checked, run, side: Some(s) } => {
-                out.push(Item::Action { label, icon, hint, enabled, checked, run, side: None });
-                out.push(Item::Action { label: s.tip, icon: MenuIcon::Lucide(s.icon), hint: None, enabled, checked: false, run: s.run, side: None });
+            Item::Action { label, command, icon, hint, enabled, checked, run, side: Some(s) } => {
+                out.push(Item::Action { label, command, icon, hint, enabled, checked, run, side: None });
+                out.push(Item::Action { label: s.tip, command: None, icon: MenuIcon::Lucide(s.icon), hint: None, enabled, checked: false, run: s.run, side: None });
             }
             // (a pair row's halves are rows of their own too: the right one first, as they stood before)
             Item::Pair { left, right } => {
-                out.push(Item::Action { label: right.label, icon: MenuIcon::Lucide(right.icon), hint: None, enabled: true, checked: false, run: right.run, side: None });
-                out.push(Item::Action { label: left.label, icon: MenuIcon::Lucide(left.icon), hint: None, enabled: true, checked: false, run: left.run, side: None });
+                out.push(Item::Action { label: right.label, command: None, icon: MenuIcon::Lucide(right.icon), hint: None, enabled: true, checked: false, run: right.run, side: None });
+                out.push(Item::Action { label: left.label, command: None, icon: MenuIcon::Lucide(left.icon), hint: None, enabled: true, checked: false, run: left.run, side: None });
             }
             Item::Sub { hint, label, icon, items: Sub::Items(inner), click } => {
                 out.push(Item::Sub { hint, label, icon, items: Sub::Items(Rc::new(expand_sides((*inner).clone()))), click })
@@ -1517,6 +1643,23 @@ impl Render for MenuView {
 #[cfg(test)]
 mod tests {
     use super::{Capsule, Item, MenuIcon, capsule_target, level_height, without_stray_separators};
+
+    #[test]
+    fn explorer_menu_keys_respect_modifiers_and_disabled_rows() {
+        use super::{MenuCommand, Modifiers, action_for};
+        let plain = Modifiers::default();
+        for cmd in [MenuCommand::New, MenuCommand::NewFolder, MenuCommand::Delete, MenuCommand::Properties] {
+            assert_eq!(MenuCommand::from_key(&cmd.letter().to_lowercase(), plain), Some(cmd));
+        }
+        assert_eq!(MenuCommand::from_key("delete", plain), Some(MenuCommand::Delete));
+        assert_eq!(MenuCommand::from_key("delete", Modifiers { shift: true, ..plain }), None);
+        assert_eq!(MenuCommand::from_key("d", Modifiers { control: true, ..plain }), None);
+        assert_eq!(MenuCommand::from_key("enter", Modifiers { alt: true, ..plain }), Some(MenuCommand::Properties));
+        assert_eq!(MenuCommand::from_key("n", Modifiers { control: true, shift: true, ..plain }), Some(MenuCommand::NewFolder));
+        let row = Item::action("Delete", MenuIcon::None, |_, _| {}).bind(MenuCommand::Delete);
+        assert!(action_for(std::slice::from_ref(&row), MenuCommand::Delete).is_some());
+        assert!(action_for(&[row.enabled(false)], MenuCommand::Delete).is_none());
+    }
 
     /// Issue 368: when an empty "Show more options" row goes, the separators around it do not pile up.
     #[test]
