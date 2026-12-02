@@ -14867,5 +14867,41 @@
   "key": "Dock, ekranın altındaki üç yüzen adadır: Başlat ve arama, uygulamalar, sistem simgeleri ve saat. Tek anahtarla açılır ve gereken her şeyi birlikte getirir. Varsayılan olarak kapalıdır.",
   "tr": "Dock, ekranın altındaki üç yüzen adadır: Başlat ve arama, uygulamalar, sistem simgeleri ve saat. Tek anahtarla açılır ve gereken her şeyi birlikte getirir. Varsayılan olarak kapalıdır.",
   "en": "The dock is three floating islands at the bottom of the screen: Start and search, apps, system icons and the clock. One switch turns it on and brings everything it needs. It is off by default."
+ },
+ {
+  "id": "26d86c97",
+  "key": "Resmi sürümler GitHub üzerinden denetlenir.",
+  "tr": "Resmi sürümler GitHub üzerinden denetlenir.",
+  "en": "Check GitHub for official releases."
+ },
+ {
+  "id": "6afbe790",
+  "key": "Yeni resmi sürümleri bildir",
+  "tr": "Yeni resmi sürümleri bildir",
+  "en": "Notify me of new official releases"
+ },
+ {
+  "id": "19a98b23",
+  "key": "Yeni bir resmi sürüm bulunduğunda bildirim gösterilir. Güncelleme indirilmez veya kurulmaz.",
+  "tr": "Yeni bir resmi sürüm bulunduğunda bildirim gösterilir. Güncelleme indirilmez veya kurulmaz.",
+  "en": "Show a notification when an official release is available. Updates are never downloaded or installed."
+ },
+ {
+  "id": "119a48d8",
+  "key": "Beta sürümlerini de denetle",
+  "tr": "Beta sürümlerini de denetle",
+  "en": "Include beta releases in update checks"
+ },
+ {
+  "id": "05ef8eab",
+  "key": "Beta kopyaları sonraki betaları her zaman denetler.",
+  "tr": "Beta kopyaları sonraki betaları her zaman denetler.",
+  "en": "Beta builds always check for subsequent betas."
+ },
+ {
+  "id": "497bb10c",
+  "key": "Yeni resmi sürüm",
+  "tr": "Yeni resmi sürüm",
+  "en": "New official release"
  }
 ]

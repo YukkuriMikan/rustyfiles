@@ -1594,10 +1594,10 @@ pub fn render_button(ops: &Entity<Ops>, p: &Palette, cx: &App) -> AnyElement {
         .children(crate::transfer_view::ring_layer(&ring, ring_color, p.text, animate))
         .children(crate::transfer_view::pulse_layer(&ring, p.accent, animate))
         .child(Icon::new(if unseen { L::CircleAlert } else { L::ListChecks }).size(px(16.)))
-        .when(running == 0 && matches!(crate::installer::state(), crate::installer::State::Ready(_)), |d| {
+        .when(running == 0 && matches!(crate::installer::state(), crate::installer::State::Available(_)), |d| {
             let dot = div().absolute().top(px(5.)).right(px(5.)).size(px(7.)).rounded_full().bg(p.accent);
             // a few seconds of pulse when it becomes ready (an endless one would keep drawing frames)
-            let fresh = crate::installer::ready_since().is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(8));
+            let fresh = crate::installer::available_since().is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(8));
             if fresh {
                 let ring = p.accent;
                 d.child(dot).child(
@@ -2436,72 +2436,45 @@ fn panel(ops: &Entity<Ops>, p: &Palette, cx: &App) -> Div {
         .child(body)
 }
 
-/// The app's own update, pinned at the top of the Status Center while it downloads and once it
-/// is ready (`None` otherwise).
+/// An upstream release stays visible in the Status Center after its toast is dismissed.
 fn update_row(p: &Palette) -> Option<AnyElement> {
-    use crate::installer::State;
-    let (title, detail, pct, ready) = match crate::installer::state() {
-        State::Downloading(v, pct) => (t!("rustyfiles {v} indiriliyor").replace("{v}", &v), format!("%{pct}"), Some(pct), false),
-        State::Ready(v) => (t!("rustyfiles {v} hazır").replace("{v}", &v), t!("Yeniden başlatınca kurulur").to_string(), None, true),
-        _ => return None,
-    };
+    let crate::installer::State::Available(version) = crate::installer::state() else { return None };
     Some(
-        v_flex()
+        h_flex()
             .mx_1()
             .mb_1()
             .px_3()
             .py_2p5()
-            .gap_2()
+            .gap_3()
+            .items_center()
             .rounded(theme::RADIUS_SM)
             .bg(p.selection)
-            .border_1()
-            .border_color(p.accent)
+            .child(Icon::new(L::RefreshCw).size(px(16.)).text_color(p.accent))
+            .child(div().flex_1().text_sm().font_weight(FontWeight::SEMIBOLD).child(format!("{} {version}", t!("Yeni sürüm var:"))))
             .child(
-                h_flex()
-                    .gap_3()
-                    .items_center()
-                    .child(Icon::new(if ready { L::RefreshCw } else { L::Download }).size(px(16.)).text_color(p.accent))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(title))
-                            .child(div().text_xs().text_color(p.text_secondary).child(detail)),
-                    )
-                    .when(ready, |d| {
-                        d.child(
-                            div()
-                                .id("sc-update-restart")
-                                .px_3()
-                                .py_1()
-                                .rounded(theme::RADIUS_SM)
-                                .bg(p.accent)
-                                .text_color(p.accent_text)
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .cursor_pointer()
-                                .hover(|s| s.opacity(0.9))
-                                .child(t!("Yeniden başlat"))
-                                .on_click(|_, _, _| {
-                                    std::thread::spawn(crate::installer::restart_to_update);
-                                }),
-                        )
-                    }),
+                div()
+                    .id("sc-update-notes")
+                    .px_3()
+                    .py_1()
+                    .rounded(theme::RADIUS_SM)
+                    .bg(p.accent)
+                    .text_color(p.accent_text)
+                    .text_xs()
+                    .cursor_pointer()
+                    .hover(|s| s.opacity(0.9))
+                    .child(t!("Sürüm notları"))
+                    .on_click(|_, _, _| crate::installer::open_releases()),
             )
-            .children(pct.map(|pct| {
-                div().h(px(3.)).w_full().rounded_full().bg(p.pressed).child(div().h_full().rounded_full().bg(p.accent).w(relative((pct as f32 / 100.).clamp(0.02, 1.0))))
-            }))
             .into_any_element(),
     )
 }
 
-/// The version whose "update ready" toast was closed (it doesn't come back for that version).
+/// Suppress repeat toasts for the release the user dismissed.
 static TOAST_CLOSED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
-/// A small card at the bottom of the window once an update is downloaded: the version, Restart
-/// and Later. Slides in once; "Later" (or restarting) hides it for that version.
+/// Announces a new official release in file manager windows until dismissed.
 pub fn update_toast(p: &Palette, picker: bool) -> Option<AnyElement> {
-    let crate::installer::State::Ready(v) = crate::installer::state() else { return None };
+    let crate::installer::State::Available(v) = crate::installer::state() else { return None };
     // file dialogs of other apps don't get it
     if picker || TOAST_CLOSED.lock().unwrap().as_deref() == Some(v.as_str()) {
         return None;
@@ -2510,10 +2483,10 @@ pub fn update_toast(p: &Palette, picker: bool) -> Option<AnyElement> {
     // an important fix (see `installer::IMPORTANT_MARK`): said so, in the danger colour, with a warning sign
     let important = crate::installer::is_important(&v);
     let (edge, sign) = if important { (p.danger, L::TriangleAlert) } else { (p.accent, L::RefreshCw) };
-    let (title, line) = if important {
-        (t!("Önemli güncelleme: rustyfiles {v}").replace("{v}", &v), t!("Önemli düzeltmeler içeriyor. Şimdi yeniden başlatın.").to_string())
+    let title = if important {
+        t!("Önemli güncelleme: rustyfiles {v}").replace("{v}", &v)
     } else {
-        (t!("rustyfiles {v} hazır").replace("{v}", &v), t!("Yeniden başlatınca kurulur").to_string())
+        format!("{} {v}", t!("Yeni sürüm var:"))
     };
     Some(
         div()
@@ -2539,14 +2512,10 @@ pub fn update_toast(p: &Palette, picker: bool) -> Option<AnyElement> {
                     .shadow_lg()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(Icon::new(sign).size(px(16.)).text_color(edge))
-                    .child(
-                        v_flex()
-                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(title))
-                            .child(div().text_xs().text_color(p.text_secondary).child(line)),
-                    )
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(title))
                     .child(
                         div()
-                            .id("update-toast-restart")
+                            .id("update-toast-notes")
                             .ml_2()
                             .px_3()
                             .py_1p5()
@@ -2557,10 +2526,8 @@ pub fn update_toast(p: &Palette, picker: bool) -> Option<AnyElement> {
                             .font_weight(FontWeight::SEMIBOLD)
                             .cursor_pointer()
                             .hover(|s| s.opacity(0.9))
-                            .child(t!("Yeniden başlat"))
-                            .on_click(|_, _, _| {
-                                std::thread::spawn(crate::installer::restart_to_update);
-                            }),
+                            .child(t!("Sürüm notları"))
+                            .on_click(|_, _, _| crate::installer::open_releases()),
                     )
                     .child(
                         div()

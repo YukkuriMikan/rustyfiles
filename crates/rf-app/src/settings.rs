@@ -687,11 +687,9 @@ pub struct Settings {
     pub show_perf_info: bool,
     /// A notification when a long operation finishes while rustyfiles is not in front.
     pub notify_long_ops: bool,
-    /// Updates (GitHub Releases) are looked for and downloaded in the background.
+    /// Check official releases in the background and notify when a newer version is available.
     pub auto_update: bool,
-    /// Beta versions (GitHub pre-releases) are taken as updates too. Off by default: a copy never moves to a beta by itself. A copy
-    /// that IS a beta takes the next betas whatever this says (`installer::takes_betas`): whoever installed one by hand is in the
-    /// beta program until a release arrives, which is newer than its betas.
+    /// Include GitHub pre-releases in notifications. Beta builds always check for subsequent betas.
     pub beta_updates: bool,
     /// The one-time "star it on GitHub" strip: first start (Unix ms), starts so far, and
     /// whether it was answered (starred or dismissed).

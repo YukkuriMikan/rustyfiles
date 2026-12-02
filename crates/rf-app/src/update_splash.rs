@@ -3,10 +3,6 @@
 //! instead of Velopack's plain "Installing update" box (its updater shows a splash image only
 //! when installing, not when applying an update).
 //!
-//! `restart_to_update` copies this exe to a temporary folder (the installed one is being
-//! replaced) and starts the copy with [`ARG`]; the update is applied silently. The window
-//! closes when the new version's window is on the taskbar, or after two minutes at most.
-//!
 //! The frames are decoded one at a time on a helper thread, at their own pace: the window holds
 //! one or two of them (2.4 MB each), never the whole animation.
 
@@ -190,27 +186,6 @@ pub fn run() {
         })
         .detach();
     });
-}
-
-/// Starts a copy of this exe showing the window (the installed exe is about to be replaced).
-/// None when it could not be started: the update then shows Velopack's own progress box.
-pub fn launch() -> Option<std::process::Child> {
-    let me = std::env::current_exe().ok()?;
-    let dir = std::env::temp_dir().join("rustyfiles-update");
-    let _ = std::fs::create_dir_all(&dir);
-    let copy = dir.join("rustyfiles-update.exe");
-    std::fs::copy(&me, &copy).ok()?;
-    // The copy's working directory is the temporary folder, said here and not inherited: a copy that stood in the installed folder
-    // kept the updater from renaming it, and the update gave up after ten tries (`rf_win::ownfolder` has the whole story; the
-    // versions 0.7.0-beta.1 to 0.7.3 did exactly that whenever the program had been started from its shortcut).
-    std::process::Command::new(&copy)
-        .arg(ARG)
-        // (whose new window ends the splash: this exe's own place, which is not the installed one for a portable copy)
-        .arg(format!("--exe={}", me.display()))
-        .env("RUSTYFILES_MULTI_INSTANCE", "1")
-        .current_dir(std::env::temp_dir())
-        .spawn()
-        .ok()
 }
 
 #[cfg(test)]

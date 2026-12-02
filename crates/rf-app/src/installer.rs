@@ -1,41 +1,21 @@
-//! Installing and updating through Velopack (see notes/design/2026-11-08-install-update-design.md):
-//! the Setup.exe on GitHub Releases installs per user, updates come from the same Releases.
-//! A copy that wasn't installed by Velopack (a dev build, scripts/install.ps1) runs without
-//! updates.
+//! Windows installation hooks and metadata-only notifications for upstream releases.
 
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
 
 use velopack::sources::GithubSource;
-use velopack::{UpdateCheck, UpdateInfo, UpdateManager, VelopackApp};
+use velopack::{UpdateCheck, UpdateManager, VelopackApp};
 
 pub const REPO: &str = "https://github.com/gelenmedya/rustyfiles";
 /// AppUserModelID of the installed app (Velopack names shortcuts "velopack.<pack id>").
 pub const APP_ID: &str = "velopack.rustyfiles";
 
-/// Whether a process started with this first argument may apply a waiting update as it starts. Velopack does that before any code
-/// of ours runs, and it ends every running rustyfiles process to do it.
-///
-/// WHY NOT EVERY PROCESS (the updater's log: an update from 0.7.0 to 0.7.2 was applied by a process
-/// started with `--pick`, that is by another program's Open dialog; the dock, the picker, the quick search and the main app in the
-/// background are all started without the user asking for rustyfiles). Only a start the user means as "open rustyfiles" applies it:
-/// no argument, a folder or file to open, or a Settings page. Everything that begins with `--` otherwise is a side process (and
-/// the updater's own hooks, which never apply anything). The update is not lost: the next such start applies it, and so does the
-/// button in Settings and in the status bar.
-pub fn applies_update_at_start(first_arg: Option<&str>) -> bool {
-    match first_arg {
-        None => true,
-        Some(a) if a.starts_with("--settings=") => true,
-        Some(a) => !a.starts_with("--"),
-    }
-}
-
 /// First thing in `main`: Velopack's install / update / uninstall hooks run here and exit.
 pub fn startup() {
-    let first = std::env::args().nth(1);
     VelopackApp::build()
-        .set_auto_apply_on_startup(applies_update_at_start(first.as_deref()))
+        // Stock packages, including any left by an older build, would overwrite this fork.
+        .set_auto_apply_on_startup(false)
         .on_after_install_fast_callback(|_| {
             after_install_or_update();
             dialogs_on_by_default();
@@ -103,18 +83,13 @@ pub enum State {
     Idle,
     Checking,
     UpToDate,
-    /// Found by a check that was not to download it (auto-download is off): the About page offers to download it.
     Available(String),
-    /// Version and percent downloaded.
-    Downloading(String, u8),
-    /// Downloaded: applied on restart (or at the next start anyway).
-    Ready(String),
     Failed(String),
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
-/// The downloaded version, when a release between this one and it is marked important (see [`IMPORTANT_MARK`]).
+/// The available version, when a release between this one and it is marked important (see [`IMPORTANT_MARK`]).
 static IMPORTANT: Mutex<Option<String>> = Mutex::new(None);
 
 /// The mark that makes a release an important one: a line in its release notes on GitHub, an HTML comment, so nobody reading the
@@ -122,7 +97,7 @@ static IMPORTANT: Mutex<Option<String>> = Mutex::new(None);
 /// announced the same quiet way, "ready, restart", which a fix for a broken dock should not be.
 pub const IMPORTANT_MARK: &str = "<!-- rustyfiles: important -->";
 
-/// Whether the downloaded `version` brings an important fix.
+/// Whether the available `version` brings an important fix.
 pub fn is_important(version: &str) -> bool {
     IMPORTANT.lock().unwrap_or_else(|p| p.into_inner()).as_deref() == Some(version)
 }
@@ -142,7 +117,7 @@ fn any_important(releases: &[(String, String)], current: &str, target: &str) -> 
 }
 
 /// Reads the latest releases' notes from GitHub and remembers whether the update to `target` is an important one. One request, only
-/// when an update was downloaded; on any failure the update is an ordinary one. Blocking.
+/// when an update is found; on any failure the update is an ordinary one. Blocking.
 fn learn_importance(target: &str) {
     let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(8))).http_status_as_error(false).build().into();
     let api = REPO.replace("https://github.com/", "https://api.github.com/repos/") + "/releases?per_page=15";
@@ -167,57 +142,32 @@ fn learn_importance(target: &str) {
     }
     *IMPORTANT.lock().unwrap_or_else(|p| p.into_inner()) = important.then(|| target.to_string());
 }
-static PENDING: Mutex<Option<UpdateInfo>> = Mutex::new(None);
-/// The update a check found and did not download (`State::Available`), for the About page's Download button.
-static AVAILABLE: Mutex<Option<UpdateInfo>> = Mutex::new(None);
 
 pub fn state() -> State {
     STATE.lock().unwrap().clone().unwrap_or(State::Idle)
 }
 
 fn set(s: State) {
-    if matches!(s, State::Ready(_)) && !matches!(state(), State::Ready(_)) {
-        *READY_SINCE.lock().unwrap() = Some(std::time::Instant::now());
-    }
     *STATE.lock().unwrap() = Some(s);
 }
 
-static READY_SINCE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+static ANNOUNCED: Mutex<Option<(String, std::time::Instant)>> = Mutex::new(None);
 
-/// When the downloaded update became ready (the Status Center button pulses for a few seconds).
-pub fn ready_since() -> Option<std::time::Instant> {
-    *READY_SINCE.lock().unwrap()
+fn announce(version: String) {
+    let mut last = ANNOUNCED.lock().unwrap();
+    if last.as_ref().is_none_or(|(previous, _)| previous != &version) {
+        *last = Some((version.clone(), std::time::Instant::now()));
+        rf_win::tray::notify("RustyFiles", &format!("{} {version}", crate::i18n::t("Yeni sürüm var:")));
+    }
+    set(State::Available(version));
 }
 
-/// A check or download is running (the About page redraws while this is true).
+pub fn available_since() -> Option<std::time::Instant> {
+    ANNOUNCED.lock().unwrap().as_ref().map(|(_, when)| *when)
+}
+
 pub fn busy() -> bool {
-    matches!(state(), State::Checking | State::Downloading(..))
-}
-
-/// `RUSTYFILES_FAKE_UPDATE=1` (test copies): check, download 0→100 % and "ready" without a network,
-/// to see the About page's states.
-fn fake_check(download: bool) {
-    use std::thread::sleep;
-    set(State::Checking);
-    sleep(Duration::from_millis(1500));
-    if !download {
-        set(State::Available("9.9.9".into()));
-        return;
-    }
-    fake_download();
-}
-
-fn fake_download() {
-    use std::thread::sleep;
-    for pct in (0..=100).step_by(4) {
-        set(State::Downloading("9.9.9".into(), pct));
-        sleep(Duration::from_millis(120));
-    }
-    // (`RUSTYFILES_FAKE_UPDATE=important`: the look of an important one)
-    if std::env::var("RUSTYFILES_FAKE_UPDATE").is_ok_and(|v| v.trim() == "important") {
-        *IMPORTANT.lock().unwrap_or_else(|p| p.into_inner()) = Some("9.9.9".into());
-    }
-    set(State::Ready("9.9.9".into()));
+    matches!(state(), State::Checking)
 }
 
 /// The beta switch of the settings (About page), as the update checks read it: they run off the UI thread and cannot ask the
@@ -259,102 +209,45 @@ pub fn version() -> String {
     V.get_or_init(|| manager().map(|m| m.get_current_version_as_string()).unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())).clone()
 }
 
-/// Whether the difference packages between the installed version and the newest one are less to download than the full package.
-/// Pure.
-///
-/// WHY WE DECIDE IT: Velopack does not (read in 1.2.161 and 1.3.39: `MaximumDeltasBeforeFallback` is set and never used). It chains
-/// EVERY delta the feed lists between the two versions and turns to the full package only when patching fails. A copy updates
-/// straight to the newest version, so one that is several releases behind got one delta per release it skipped. Measured on our
-/// releases up to 0.8.0: a delta is about 10 MB whatever the release changed, the full package 39 MB, so three releases behind was
-/// 31 MB of deltas, four 41 MB (more than the full package), seven 79 MB. And the feed lists only the ten newest releases: a copy
-/// older than those would download the whole chain, fail to patch (the first delta is not made from its version) and then download
-/// the full package as well. With this rule nobody downloads more than the full package, and nobody more than before.
-pub fn deltas_are_the_smaller_download(deltas: &[u64], full: u64) -> bool {
-    let sum = deltas.iter().fold(0u64, |all, one| all.saturating_add(*one));
-    !deltas.is_empty() && sum < full
-}
-
-/// Looks for an update and, with `download`, downloads it; without, an update found is only told (`State::Available`) and waits
-/// for the About page's Download button ([`download_available`]).
-///
-/// WHY `download` (a user on Discord, 2026-11-28, on 1.0.2: "I set to NOT download updates automatically, but it did download an
-/// update. I don't want to update anything, until I do it myself."): the About page's "Check for updates" button downloaded what it
-/// found whatever "Download updates automatically" said. With that switch off a check now only looks. Blocking: call off the UI
-/// thread.
-pub fn check(download: bool) {
-    if std::env::var_os("RUSTYFILES_FAKE_UPDATE").is_some() {
-        return fake_check(download);
+/// Reads the official release feed. Both manual and background checks end at notification.
+pub fn check() {
+    {
+        let mut current = STATE.lock().unwrap();
+        if matches!(*current, Some(State::Checking)) {
+            return;
+        }
+        *current = Some(State::Checking);
+    }
+    if let Ok(fake) = std::env::var("RUSTYFILES_FAKE_UPDATE") {
+        std::thread::sleep(Duration::from_millis(1500));
+        if fake.trim() == "important" {
+            *IMPORTANT.lock().unwrap() = Some("9.9.9".into());
+        }
+        announce("9.9.9".into());
+        return;
     }
     let Some(um) = manager() else {
         set(State::NotInstalled);
         return;
     };
-    if let Some(ready) = um.get_update_pending_restart() {
-        learn_importance(&ready.Version);
-        set(State::Ready(ready.Version));
-        return;
-    }
-    set(State::Checking);
     match um.check_for_updates() {
-        Ok(UpdateCheck::UpdateAvailable(mut info)) => {
-            let deltas: Vec<u64> = info.DeltasToTarget.iter().map(|a| a.Size).collect();
-            if !deltas.is_empty() && !deltas_are_the_smaller_download(&deltas, info.TargetFullRelease.Size) {
-                log::info!("update: {} deltas ({:?} bytes) against a full package of {} bytes: taking the full one", deltas.len(), deltas, info.TargetFullRelease.Size);
-                info.DeltasToTarget.clear();
-                info.BaseRelease = None;
-            }
-            if !download {
-                let v = info.TargetFullRelease.Version.clone();
-                *AVAILABLE.lock().unwrap_or_else(|p| p.into_inner()) = Some(*info);
-                set(State::Available(v));
-                return;
-            }
-            fetch(&um, *info);
+        Ok(UpdateCheck::UpdateAvailable(info)) => {
+            let version = info.TargetFullRelease.Version;
+            learn_importance(&version);
+            announce(version);
         }
         Ok(_) => set(State::UpToDate),
         Err(e) => set(State::Failed(e.to_string())),
     }
 }
 
-/// Downloads the update a check found and left (`State::Available`), or looks again and downloads when there is none kept.
-/// Blocking: call off the UI thread.
-pub fn download_available() {
-    if std::env::var_os("RUSTYFILES_FAKE_UPDATE").is_some() {
-        return fake_download();
-    }
-    let kept = AVAILABLE.lock().unwrap_or_else(|p| p.into_inner()).take();
-    match (kept, manager()) {
-        (Some(info), Some(um)) => fetch(&um, info),
-        _ => check(true),
-    }
-}
-
-/// Downloads `info` and makes it the update applied at the next start.
-fn fetch(um: &UpdateManager, info: UpdateInfo) {
-    let v = info.TargetFullRelease.Version.clone();
-    set(State::Downloading(v.clone(), 0));
-    // Velopack reports 0–100 on a channel; mirror it into the state while it downloads
-    let (tx, rx) = std::sync::mpsc::channel::<i16>();
-    let pv = v.clone();
-    let progress = std::thread::spawn(move || {
-        for pct in rx {
-            set(State::Downloading(pv.clone(), pct.clamp(0, 100) as u8));
-        }
+pub fn open_releases() {
+    std::thread::spawn(|| {
+        let _ = rf_win::shell::open(Path::new(&format!("{REPO}/releases")));
     });
-    let result = um.download_updates(&info, Some(tx));
-    let _ = progress.join();
-    match result {
-        Ok(()) => {
-            *PENDING.lock().unwrap() = Some(info);
-            learn_importance(&v);
-            set(State::Ready(v));
-        }
-        Err(e) => set(State::Failed(e.to_string())),
-    }
 }
 
-/// Starts the background checks: soon after start, then every 2 hours (when auto-download is
-/// on; the Check button works either way). Calls `changed` on the UI thread after each.
+/// Checks after startup, then every two hours while notifications are enabled.
 pub fn spawn_checks(cx: &mut gpui_kit::App, changed: impl Fn(&mut gpui_kit::App) + 'static) {
     // test copies don't look for updates, unless they fake one (RUSTYFILES_FAKE_UPDATE)
     let fake = std::env::var_os("RUSTYFILES_FAKE_UPDATE").is_some();
@@ -376,7 +269,7 @@ pub fn spawn_checks(cx: &mut gpui_kit::App, changed: impl Fn(&mut gpui_kit::App)
             if !auto {
                 continue;
             }
-            let run = cx.background_executor().spawn(async { check(true) });
+            let run = cx.background_executor().spawn(async { check() });
             redraw_while_busy(cx).await;
             run.await;
             cx.update(|cx| changed(cx));
@@ -385,7 +278,7 @@ pub fn spawn_checks(cx: &mut gpui_kit::App, changed: impl Fn(&mut gpui_kit::App)
     .detach();
 }
 
-/// Redraws the windows a few times a second while a check or download runs (progress on About).
+/// Redraws the windows a few times a second while a release check runs.
 pub async fn redraw_while_busy(cx: &mut gpui_kit::AsyncApp) {
     cx.background_executor().timer(Duration::from_millis(50)).await;
     while busy() {
@@ -393,39 +286,6 @@ pub async fn redraw_while_busy(cx: &mut gpui_kit::AsyncApp) {
         cx.background_executor().timer(Duration::from_millis(150)).await;
     }
     cx.update(|cx| cx.refresh_windows());
-}
-
-/// Restarts into the downloaded update. DirectLook is asked to quit first (its exe is replaced).
-pub fn restart_to_update() {
-    let Some(um) = manager() else { return };
-    let pending = PENDING.lock().unwrap().clone();
-    rf_win::single_instance::send_to(&crate::look::ipc::app_name(), &crate::look::ipc::Msg::Quit.encode());
-    std::thread::sleep(Duration::from_millis(300));
-    // the dock is its own process and holds the exe open too; the new version's start brings it back
-    crate::dock::control::stop_for_update();
-    let asset = match pending {
-        Some(info) => info.TargetFullRelease.clone(),
-        None => match um.get_update_pending_restart() {
-            Some(asset) => asset,
-            None => return,
-        },
-    };
-    // our window with the installer's logo while Velopack applies the update silently (its own
-    // box is a plain progress dialog); Velopack's box when that window couldn't start
-    let splash = crate::update_splash::launch();
-    match um.wait_exit_then_apply_updates(&asset, splash.is_some(), true, Vec::<String>::new()) {
-        Ok(()) => {
-            // a launch in the next moments must not be forwarded to a process that ends now (see rf_win::handover)
-            rf_win::handover::GATE.leave_now();
-            std::process::exit(0)
-        }
-        Err(e) => {
-            if let Some(mut s) = splash {
-                let _ = s.kill();
-            }
-            set(State::Failed(e.to_string()));
-        }
-    }
 }
 
 /// The one-time "star it on GitHub" strip: after a week and 30 starts, until answered.
@@ -555,50 +415,6 @@ mod tests {
         s.first_start_ms = now - week - 1;
         s.star_asked = true;
         assert!(!star_due(&s));
-    }
-}
-
-#[cfg(test)]
-mod delta_tests {
-    use super::deltas_are_the_smaller_download;
-
-    const MB: u64 = 1024 * 1024;
-
-    /// With the sizes of our own releases (0.7.2 to 0.8.0: deltas of 10.0, 9.6, 9.7, 10.0 and 11.5 MB, a full package of 38.8 MB).
-    #[test]
-    fn deltas_are_taken_only_while_they_are_less_to_download() {
-        let full = 388 * MB / 10;
-        let chain = [115 * MB / 10, 100 * MB / 10, 97 * MB / 10, 96 * MB / 10, 100 * MB / 10];
-        assert!(deltas_are_the_smaller_download(&chain[..1], full), "one release behind: 11.5 MB");
-        assert!(deltas_are_the_smaller_download(&chain[..2], full), "two behind: 21.5 MB");
-        assert!(deltas_are_the_smaller_download(&chain[..3], full), "three behind: 31.2 MB");
-        assert!(!deltas_are_the_smaller_download(&chain[..4], full), "four behind: 40.8 MB is more than the full package");
-        assert!(!deltas_are_the_smaller_download(&chain, full));
-    }
-
-    #[test]
-    fn nothing_to_chain_or_an_unknown_size_means_the_full_package() {
-        assert!(!deltas_are_the_smaller_download(&[], 40 * MB));
-        assert!(!deltas_are_the_smaller_download(&[5 * MB], 0), "a feed that does not tell the full package's size");
-        assert!(deltas_are_the_smaller_download(&[0], 40 * MB), "a delta of unknown size is still tried: Velopack falls back by itself");
-        assert!(!deltas_are_the_smaller_download(&[u64::MAX, 1], u64::MAX), "no overflow");
-        assert!(!deltas_are_the_smaller_download(&[40 * MB], 40 * MB), "the same size: the full package, which needs no patching");
-    }
-}
-
-#[cfg(test)]
-mod start_apply_tests {
-    use super::applies_update_at_start;
-
-    /// A waiting update is applied when the user opens rustyfiles, and never by a process started behind the user's back.
-    #[test]
-    fn only_a_start_the_user_means_applies_a_waiting_update() {
-        for open in [None, Some(r"C:\Users\x\Documents"), Some("D:\\"), Some("report.pdf"), Some("--settings=dock"), Some("--settings=speed")] {
-            assert!(applies_update_at_start(open), "{open:?}");
-        }
-        for side in ["--pick", "--dock", "--shell", "--quick-search", "--no-window", "--update-splash", "--bar-preview", "--shell-probe", "--veloapp-updated", "--veloapp-obsolete", "--open-with-folder"] {
-            assert!(!applies_update_at_start(Some(side)), "{side}");
-        }
     }
 }
 

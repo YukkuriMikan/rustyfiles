@@ -1,6 +1,12 @@
 //! English translations: (Turkish source string, English). Generated table; keep keys unique.
 
 pub const EN: &[(&str, &str)] = &[
+    ("Yeni resmi sürüm", "New official release"),
+    ("Beta kopyaları sonraki betaları her zaman denetler.", "Beta builds always check for subsequent betas."),
+    ("Beta sürümlerini de denetle", "Include beta releases in update checks"),
+    ("Yeni bir resmi sürüm bulunduğunda bildirim gösterilir. Güncelleme indirilmez veya kurulmaz.", "Show a notification when an official release is available. Updates are never downloaded or installed."),
+    ("Yeni resmi sürümleri bildir", "Notify me of new official releases"),
+    ("Resmi sürümler GitHub üzerinden denetlenir.", "Check GitHub for official releases."),
     ("Aranacak metin", "Text to find"),
     ("Yerine yazılacak", "Replace with"),
     ("Tatil_{n:03}", "Holiday_{n:03}"),

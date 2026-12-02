@@ -5276,7 +5276,7 @@ impl Workspace {
                 busy,
                 git: git.is_some(),
                 ide: ide_button.is_some(),
-                update: matches!(crate::installer::state(), crate::installer::State::Ready(_)),
+                update: matches!(crate::installer::state(), crate::installer::State::Available(_)),
             };
             crate::transfer_view::strip(&self.ops, p, rf_core::transfer::strip_room(bar_w, held), cx)
         });
@@ -5341,10 +5341,10 @@ impl Workspace {
                             )
                     }))
                     .children(ide_button)
-                    // a downloaded update: one click restarts into it
-                    .children(matches!(crate::installer::state(), crate::installer::State::Ready(_)).then(|| {
+                    // Open the release notes for the upstream version.
+                    .children(matches!(crate::installer::state(), crate::installer::State::Available(_)).then(|| {
                         h_flex()
-                            .id("update-ready")
+                            .id("update-available")
                             .h(px(22.))
                             .px_2()
                             .gap_1()
@@ -5353,11 +5353,9 @@ impl Workspace {
                             .text_color(p.accent)
                             .hover(|s| s.bg(p.hover))
                             .child(Icon::new(L::RefreshCw).size(px(12.)))
-                            .child(t!("Güncelleme hazır"))
-                            .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new(t!("Yeniden başlat ve güncelle")).build(w, cx))
-                            .on_click(|_, _, _| {
-                                std::thread::spawn(crate::installer::restart_to_update);
-                            })
+                            .child(t!("Yeni resmi sürüm"))
+                            .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new(t!("Sürüm notları")).build(w, cx))
+                            .on_click(|_, _, _| crate::installer::open_releases())
                     }))
                     .children(ms.filter(|_| in_folder && perf).map(|ms| format!("{ms} ms")))
                     .children(perf.then(|| render_backend_badge(p))),
