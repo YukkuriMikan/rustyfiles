@@ -345,6 +345,13 @@ impl Controller {
         }
     }
 
+    /// `WM_DISPLAYCHANGE`: the screens were given new work areas. That is not Explorer taking ours back, so the sets it needs are
+    /// not refused for the ones before it (a monitor switched off and on would otherwise wait up to a minute for the strip).
+    pub fn screens_changed(&mut self, w: &mut dyn HideWorld) {
+        self.throttle.reset();
+        self.displays_changed(w);
+    }
+
     /// Monitors came or went, the work area changed: look again (a new monitor has a new secondary taskbar).
     pub fn displays_changed(&mut self, w: &mut dyn HideWorld) {
         self.reconcile(w);

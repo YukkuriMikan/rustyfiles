@@ -535,7 +535,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     }
                     TIMER_DISPLAYS => {
                         let _ = KillTimer(Some(hwnd), TIMER_DISPLAYS);
-                        ctx.guarded(|c, w| c.displays_changed(w));
+                        ctx.guarded(|c, w| c.screens_changed(w));
                         sync_timer(hwnd, ctx);
                     }
                     TIMER_WORK => {

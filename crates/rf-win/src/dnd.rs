@@ -38,11 +38,36 @@ pub(crate) fn parse(path: &Path) -> anyhow::Result<Pidl> {
 }
 
 /// Shell data object for the whole selection, including drive roots and search results from different folders.
+/// Bind the parent only once for same-folder selections.
 pub fn data_object(items: &[PathBuf]) -> anyhow::Result<IDataObject> {
+    use windows::Win32::UI::Shell::{ILFindLastID, IShellFolder, SHCreateDataObject, SHGetDesktopFolder};
     anyhow::ensure!(!items.is_empty(), "no items");
-    let abs: Vec<Pidl> = items.iter().map(|p| parse(p)).collect::<anyhow::Result<_>>()?;
-    let ids: Vec<*const ITEMIDLIST> = abs.iter().map(|p| p.0.cast_const()).collect();
-    Ok(unsafe { SHCreateShellItemArrayFromIDLists(&ids)?.BindToHandler(None, &BHID_DataObject)? })
+    let parent = items[0].parent();
+    if parent.is_none() || !items.iter().all(|p| p.parent() == parent) {
+        let abs: Vec<Pidl> = items.iter().map(|p| parse(p)).collect::<anyhow::Result<_>>()?;
+        let ids: Vec<*const ITEMIDLIST> = abs.iter().map(|p| p.0.cast_const()).collect();
+        return Ok(unsafe { SHCreateShellItemArrayFromIDLists(&ids)?.BindToHandler(None, &BHID_DataObject)? });
+    }
+    let parent = parent.expect("common parent checked above");
+    let folder = parse(parent)?;
+    // Same-folder items only (child pidls are relative to `folder`).
+    let shell_folder: Option<IShellFolder> = unsafe { SHGetDesktopFolder().and_then(|d| d.BindToObject(folder.0, None)).ok() };
+    // (each kept whole: relative ones are the child itself, full ones give their last part)
+    let mut kept: Vec<(Pidl, bool)> = Vec::with_capacity(items.len());
+    for p in items {
+        let by_name = shell_folder.as_ref().zip(p.file_name()).and_then(|(sf, name)| {
+            let w: Vec<u16> = name.to_string_lossy().encode_utf16().chain(Some(0)).collect();
+            let mut child: *mut ITEMIDLIST = std::ptr::null_mut();
+            unsafe { sf.ParseDisplayName(HWND::default(), None, PCWSTR(w.as_ptr()), None, &mut child, std::ptr::null_mut()) }.ok()?;
+            (!child.is_null()).then_some(Pidl(child))
+        });
+        kept.push(match by_name {
+            Some(c) => (c, true),
+            None => (parse(p)?, false),
+        });
+    }
+    let children: Vec<*const ITEMIDLIST> = kept.iter().map(|(p, relative)| if *relative { p.0 as *const _ } else { unsafe { ILFindLastID(p.0) as *const _ } }).collect();
+    Ok(unsafe { SHCreateDataObject(Some(folder.0), Some(&children), None)? })
 }
 
 /// Runs a modal OLE drag on the calling thread (must be the drag thread, see `sta::run_drag`).
@@ -120,6 +145,11 @@ fn drag_out_allowing(owner: HWND, ui_thread: u32, items: &[PathBuf], allowed: DR
 static DRAGS: AtomicU32 = AtomicU32::new(0);
 /// A drag of ours is running now (its picture belongs on the screen).
 static DRAGGING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a drag of ours is running now (a drop on our own window then comes from us).
+pub fn our_drag_running() -> bool {
+    DRAGGING.load(Ordering::SeqCst)
+}
 
 /// Hides a drag picture left on the screen when no drag of ours runs: the app calls it on a click in its windows and when one comes to
 /// the front. Issue 80: switching windows with Alt+Tab in the middle of a drag (into a browser) could leave the picture after every

@@ -68,15 +68,26 @@ fn folder(path: &Path) -> anyhow::Result<IShellFolder> {
 }
 
 fn menu_for_items(owner: HWND, items: &[PathBuf]) -> anyhow::Result<IContextMenu> {
+    ui_object_for_items(owner, items)
+}
+
+/// The shell's object (`IContextMenu`, `IDataObject`, …) for `items`. Items of one folder go through that folder, with their own
+/// names. Items of several folders (search and tag results) go through the desktop folder with their full ID lists, as File
+/// Explorer's own search results do: through the first item's folder, each was taken by its NAME there, so two files of the same
+/// name in two folders became that folder's one file twice, and the others were left out (issue 743: a PDF merge given two same-named
+/// PDFs from two folders got only one).
+fn ui_object_for_items<T: Interface>(owner: HWND, items: &[PathBuf]) -> anyhow::Result<T> {
     anyhow::ensure!(!items.is_empty(), "no items");
     let parent = items[0].parent().ok_or_else(|| anyhow::anyhow!("no parent"))?;
-    // Child pidls are resolved relative to ONE folder: items from other folders (search/tag
-    // results) would silently map to the wrong files, so leave them out.
-    let items: Vec<&PathBuf> = items.iter().filter(|p| p.parent() == Some(parent)).collect();
-    let sf = folder(parent)?;
     let abs: Vec<Pidl> = items.iter().map(|p| parse(p)).collect::<anyhow::Result<_>>()?;
-    let children: Vec<*const ITEMIDLIST> = abs.iter().map(|p| unsafe { ILFindLastID(p.0) as *const _ }).collect();
-    Ok(unsafe { sf.GetUIObjectOf(owner, &children, None)? })
+    if items.iter().all(|p| p.parent() == Some(parent)) {
+        let sf = folder(parent)?;
+        let children: Vec<*const ITEMIDLIST> = abs.iter().map(|p| unsafe { ILFindLastID(p.0) as *const _ }).collect();
+        return Ok(unsafe { sf.GetUIObjectOf(owner, &children, None)? });
+    }
+    let desktop = unsafe { windows::Win32::UI::Shell::SHGetDesktopFolder()? };
+    let full: Vec<*const ITEMIDLIST> = abs.iter().map(|p| p.0 as *const _).collect();
+    Ok(unsafe { desktop.GetUIObjectOf(owner, &full, None)? })
 }
 
 /// Bound through the item's real parent in the shell namespace, so drive roots (`C:\`,
@@ -145,11 +156,16 @@ pub enum ShellTarget {
 }
 
 /// A menu bitmap as top-down BGRA rows (premultiplied, as the shell hands them out).
+///
+/// When `monochrome` is true (a 1-bit check-mark bitmap such as 7-Zip's `MenuLogo.bmp`), the
+/// bitmap is returned as a mask: 0-bits (foreground ink) are opaque (`alpha = 255`) and 1-bits
+/// (background) are transparent (`alpha = 0`), so the menu can tint it in its text colour.
 #[derive(Debug, Clone)]
 pub struct ShellIcon {
     pub width: u32,
     pub height: u32,
     pub bgra: Vec<u8>,
+    pub monochrome: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -159,13 +175,21 @@ pub struct ShellItem {
     pub label: String,
     /// Text after a tab in the label (shortcut hint), if any.
     pub hint: Option<String>,
+    /// Lowercased access key from a single `&` in the raw label (issue 659).
+    pub mnemonic: Option<char>,
     /// Canonical verb ("open", "properties", "Windows.ModernShare"…), empty if the handler has none.
     pub verb: String,
     pub icon: Option<ShellIcon>,
     pub enabled: bool,
     pub separator: bool,
     pub children: Vec<ShellItem>,
+    /// A submenu [`build_deferring`] left unfilled (the shell fills it when it opens, and that is slow: "Open with" took 70–210 ms):
+    /// its items come from [`fill_deferred`] under this number.
+    pub deferred: Option<u8>,
 }
+
+/// At most this many submenus are left for later in one menu; any more are filled at once, as before.
+pub const MAX_DEFERRED: usize = 4;
 
 struct Session {
     id: u64,
@@ -173,6 +197,8 @@ struct Session {
     /// The folder a command runs in (see [`working_dir`]).
     dir: Option<PathBuf>,
     hmenu: windows::Win32::UI::WindowsAndMessaging::HMENU,
+    /// The submenus left unfilled, in [`ShellItem::deferred`]'s order: their position in the top level and their menu.
+    deferred: Vec<(u32, windows::Win32::UI::WindowsAndMessaging::HMENU)>,
 }
 
 impl Drop for Session {
@@ -184,8 +210,29 @@ impl Drop for Session {
 }
 
 thread_local! {
-    /// The one live shell menu (kept until invoked, released, or replaced by the next one).
-    static SESSION: std::cell::RefCell<Option<Session>> = const { std::cell::RefCell::new(None) };
+    /// The live shell menus, newest last (each kept until invoked or released; the oldest goes when there are more than
+    /// `MAX_SESSIONS`). More than one: a menu built ahead of a right click (rustyfiles prepares one while the pointer rests on a file)
+    /// must not be thrown away by the next one built.
+    static SESSIONS: std::cell::RefCell<Vec<Session>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+const MAX_SESSIONS: usize = 4;
+
+fn keep_session(s: Session) {
+    SESSIONS.with(|v| {
+        let mut v = v.borrow_mut();
+        v.push(s);
+        while v.len() > MAX_SESSIONS {
+            v.remove(0);
+        }
+    });
+}
+
+fn take_session(id: u64) -> Option<Session> {
+    SESSIONS.with(|v| {
+        let mut v = v.borrow_mut();
+        let i = v.iter().position(|s| s.id == id)?;
+        Some(v.remove(i))
+    })
 }
 static NEXT_SESSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
@@ -213,6 +260,66 @@ fn context_menu_for(owner: HWND, target: &ShellTarget) -> anyhow::Result<(IConte
 /// [`invoke`]. Submenus that fill themselves on demand (Send to, Open with…) are initialised
 /// here. Call on the shell STA thread.
 pub fn build(owner: HWND, target: &ShellTarget, extended: bool) -> anyhow::Result<(u64, Vec<ShellItem>)> {
+    build_ex(owner, target, extended, false)
+}
+
+/// [`build`], leaving for later the first-level submenus the shell fills only when they open ("Open with", "Cast to device"): they
+/// come back with [`ShellItem::deferred`] set and no items, and [`fill_deferred`] fills them. Call on the shell STA thread.
+pub fn build_deferring(owner: HWND, target: &ShellTarget) -> anyhow::Result<(u64, Vec<ShellItem>)> {
+    build_ex(owner, target, false, true)
+}
+
+/// Fills the submenus [`build_deferring`] left for later in session `session`: (their [`ShellItem::deferred`] number, their
+/// items). Call on the shell STA thread, after `build_deferring`.
+pub fn fill_deferred(session: u64) -> anyhow::Result<Vec<(u8, Vec<ShellItem>)>> {
+    SESSIONS.with(|v| {
+        let v = v.borrow();
+        let s = v.iter().find(|s| s.id == session).ok_or_else(|| anyhow::anyhow!("menu session expired"))?;
+        let cm3: Option<IContextMenu3> = s.cm.cast().ok();
+        let cm2: Option<IContextMenu2> = s.cm.cast().ok();
+        let mut out = Vec::new();
+        for (k, &(pos, sub)) in s.deferred.iter().enumerate() {
+            unsafe {
+                init_submenu(cm3.as_ref(), cm2.as_ref(), sub, pos);
+                let mut children = read_menu(&s.cm, cm3.as_ref(), cm2.as_ref(), sub, 1, None);
+                trim_separators(&mut children);
+                out.push((k as u8, children));
+            }
+        }
+        // a submenu filled now may have loaded handlers of its own: kept loaded as well (issue 605)
+        crate::extpin::pin_loaded();
+        Ok(out)
+    })
+}
+
+/// Lets a submenu that fills itself when it opens (Send to, Open with…) do so.
+unsafe fn init_submenu(
+    cm3: Option<&IContextMenu3>,
+    cm2: Option<&IContextMenu2>,
+    sub: windows::Win32::UI::WindowsAndMessaging::HMENU,
+    pos: u32,
+) {
+    let (wp, lp) = (WPARAM(sub.0 as usize), LPARAM(pos as isize));
+    unsafe {
+        if let Some(c3) = cm3 {
+            let mut res = LRESULT(0);
+            let _ = c3.HandleMenuMsg2(WM_INITMENUPOPUP, wp, lp, Some(&mut res));
+        } else if let Some(c2) = cm2 {
+            let _ = c2.HandleMenuMsg(WM_INITMENUPOPUP, wp, lp);
+        }
+    }
+}
+
+fn trim_separators(items: &mut Vec<ShellItem>) {
+    while items.first().is_some_and(|c| c.separator) {
+        items.remove(0);
+    }
+    while items.last().is_some_and(|c| c.separator) {
+        items.pop();
+    }
+}
+
+fn build_ex(owner: HWND, target: &ShellTarget, extended: bool, defer: bool) -> anyhow::Result<(u64, Vec<ShellItem>)> {
     let (cm, can_rename) = context_menu_for(owner, target)?;
     unsafe {
         let hmenu = CreatePopupMenu()?;
@@ -229,11 +336,12 @@ pub fn build(owner: HWND, target: &ShellTarget, extended: bool) -> anyhow::Resul
         }
         let cm3: Option<IContextMenu3> = cm.cast().ok();
         let cm2: Option<IContextMenu2> = cm.cast().ok();
-        let items = read_menu(&cm, cm3.as_ref(), cm2.as_ref(), hmenu, 0);
+        let mut deferred = Vec::new();
+        let items = read_menu(&cm, cm3.as_ref(), cm2.as_ref(), hmenu, 0, defer.then_some(&mut deferred));
         // the handlers are loaded now: keep them loaded (a handler unloaded under its own objects ends the process, issue 605)
         crate::extpin::pin_loaded();
         let id = NEXT_SESSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        SESSION.with(|s| *s.borrow_mut() = Some(Session { id, cm, dir: working_dir(target), hmenu }));
+        keep_session(Session { id, cm, dir: working_dir(target), hmenu, deferred });
         Ok((id, items))
     }
 }
@@ -241,8 +349,7 @@ pub fn build(owner: HWND, target: &ShellTarget, extended: bool) -> anyhow::Resul
 /// Runs command `id` of session `session` (from [`build`]). `screen` is where the menu was
 /// opened (some handlers place their UI there). Call on the shell STA thread.
 pub fn invoke(owner: HWND, session: u64, id: u32, screen: (i32, i32)) -> anyhow::Result<MenuOutcome> {
-    let s = SESSION.with(|s| s.borrow_mut().take());
-    let Some(s) = s.filter(|s| s.id == session) else {
+    let Some(s) = take_session(session) else {
         anyhow::bail!("menu session expired");
     };
     let r = invoke_offset(owner, &s.cm, s.dir.as_deref(), id - 1, screen);
@@ -251,14 +358,9 @@ pub fn invoke(owner: HWND, session: u64, id: u32, screen: (i32, i32)) -> anyhow:
     r
 }
 
-/// Drops the live session if it is `session` (menu closed without choosing a shell command).
+/// Drops the live session `session` (menu closed without choosing a shell command).
 pub fn release(session: u64) {
-    SESSION.with(|s| {
-        let mut s = s.borrow_mut();
-        if s.as_ref().is_some_and(|x| x.id == session) {
-            *s = None;
-        }
-    });
+    drop(take_session(session));
 }
 
 /// Invokes a canonical verb ("properties", "Windows.ModernShare", "openas"…) on `target`
@@ -328,25 +430,38 @@ fn invoke_offset(owner: HWND, cm: &IContextMenu, dir: Option<&Path>, offset: u32
         .map_err(Into::into)
 }
 
-/// "&Open\tCtrl+O" → ("Open", Some("Ctrl+O")); "&&" stays a literal ampersand.
-pub fn clean_label(raw: &str) -> (String, Option<String>) {
+/// Parses a Win32 menu item label such as `"&Open\tCtrl+O"` or `"반디집(&G)"` into
+/// `(cleaned_label, shortcut_hint, access_key)`. `"&&"` stays a literal ampersand.
+pub fn parse_label(raw: &str) -> (String, Option<String>, Option<char>) {
     let (text, hint) = match raw.split_once('\t') {
         Some((t, h)) => (t, Some(h.trim().to_string()).filter(|h| !h.is_empty())),
         None => (raw, None),
     };
     let mut out = String::with_capacity(text.len());
+    let mut mnemonic = None;
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
         if c == '&' {
             if chars.peek() == Some(&'&') {
                 chars.next();
                 out.push('&');
+            } else if mnemonic.is_none()
+                && let Some(&next) = chars.peek()
+                && next.is_alphanumeric()
+            {
+                mnemonic = next.to_lowercase().next();
             }
             continue;
         }
         out.push(c);
     }
-    (out.trim().to_string(), hint)
+    (out.trim().to_string(), hint, mnemonic)
+}
+
+/// "&Open\tCtrl+O" → ("Open", Some("Ctrl+O")); "&&" stays a literal ampersand.
+pub fn clean_label(raw: &str) -> (String, Option<String>) {
+    let (label, hint, _) = parse_label(raw);
+    (label, hint)
 }
 
 unsafe fn read_menu(
@@ -355,6 +470,8 @@ unsafe fn read_menu(
     cm2: Option<&IContextMenu2>,
     hmenu: windows::Win32::UI::WindowsAndMessaging::HMENU,
     depth: u32,
+    // (the top level only) where to leave for later the submenus the shell fills when they open: see `build_deferring`
+    mut defer: Option<&mut Vec<(u32, windows::Win32::UI::WindowsAndMessaging::HMENU)>>,
 ) -> Vec<ShellItem> {
     use windows::Win32::UI::WindowsAndMessaging::{
         GetMenuItemCount, GetMenuItemInfoW, MENUITEMINFOW, MFS_DISABLED, MFT_OWNERDRAW, MFT_SEPARATOR, MIIM_BITMAP,
@@ -380,16 +497,18 @@ unsafe fn read_menu(
                 id: 0,
                 label: String::new(),
                 hint: None,
+                mnemonic: None,
                 verb: String::new(),
                 icon: None,
                 enabled: false,
                 separator: true,
                 children: Vec::new(),
+                deferred: None,
             });
             continue;
         }
         let raw = String::from_utf16_lossy(&buf[..(mii.cch as usize).min(buf.len())]);
-        let (label, hint) = clean_label(&raw);
+        let (label, hint, mnemonic) = parse_label(&raw);
         if label.is_empty() || mii.fType.contains(MFT_OWNERDRAW) && label.is_empty() {
             continue;
         }
@@ -398,24 +517,34 @@ unsafe fn read_menu(
             if depth >= 3 {
                 continue;
             }
+            // A submenu the shell fills only when it opens holds, until then, one item that repeats its own name ("Open with",
+            // "Cast to device"). Filling it is what is slow: left for later (`fill_deferred`).
+            if let Some(list) = defer.as_deref_mut()
+                && list.len() < MAX_DEFERRED
+                && unsafe { is_placeholder_submenu(mii.hSubMenu, &raw) }
+            {
+                let k = list.len() as u8;
+                list.push((i as u32, mii.hSubMenu));
+                let verb = if (1..=0x7FFF).contains(&mii.wID) { verb_of(cm, (mii.wID - 1) as usize) } else { String::new() };
+                out.push(ShellItem {
+                    id: 0,
+                    label,
+                    hint,
+                    mnemonic,
+                    verb,
+                    icon: unsafe { item_icon(&mii) },
+                    enabled: !mii.fState.contains(MFS_DISABLED),
+                    separator: false,
+                    children: Vec::new(),
+                    deferred: Some(k),
+                });
+                continue;
+            }
             // let lazily filled submenus (Send to, Open with…) populate themselves
-            let (wp, lp) = (WPARAM(mii.hSubMenu.0 as usize), LPARAM(i as isize));
-            unsafe {
-                if let Some(c3) = cm3 {
-                    let mut res = LRESULT(0);
-                    let _ = c3.HandleMenuMsg2(WM_INITMENUPOPUP, wp, lp, Some(&mut res));
-                } else if let Some(c2) = cm2 {
-                    let _ = c2.HandleMenuMsg(WM_INITMENUPOPUP, wp, lp);
-                }
-            }
-            children = unsafe { read_menu(cm, cm3, cm2, mii.hSubMenu, depth + 1) };
+            unsafe { init_submenu(cm3, cm2, mii.hSubMenu, i as u32) };
+            children = unsafe { read_menu(cm, cm3, cm2, mii.hSubMenu, depth + 1, None) };
             // trim separators at the ends / empty submenus
-            while children.first().is_some_and(|c| c.separator) {
-                children.remove(0);
-            }
-            while children.last().is_some_and(|c| c.separator) {
-                children.pop();
-            }
+            trim_separators(&mut children);
             if children.is_empty() {
                 continue;
             }
@@ -429,26 +558,55 @@ unsafe fn read_menu(
             id,
             label,
             hint,
+            mnemonic,
             verb,
             icon: unsafe { item_icon(&mii) },
             enabled: !mii.fState.contains(MFS_DISABLED),
             separator: false,
             children,
+            deferred: None,
         });
     }
     out
 }
 
-/// An item's picture: its item bitmap, or else the check-mark bitmap that some handlers
-/// (7-Zip, issue 397) set as their icon, which Explorer shows the same way. One-bit
-/// check marks are real check marks, not icons.
-unsafe fn item_icon(mii: &windows::Win32::UI::WindowsAndMessaging::MENUITEMINFOW) -> Option<ShellIcon> {
-    unsafe { bitmap_bgra(mii.hbmpItem, 1).or_else(|| bitmap_bgra(mii.hbmpUnchecked, 2)) }
+/// Whether `sub`, not yet opened, holds only the one item the shell puts in a submenu it fills when it opens: an item with the
+/// submenu's own name (`parent_raw`, the parent item's text as the menu has it).
+unsafe fn is_placeholder_submenu(sub: windows::Win32::UI::WindowsAndMessaging::HMENU, parent_raw: &str) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetMenuItemCount, GetMenuItemInfoW, MENUITEMINFOW, MIIM_STRING};
+    unsafe {
+        if GetMenuItemCount(Some(sub)) != 1 {
+            return false;
+        }
+        let mut buf = [0u16; 512];
+        let mut mii = MENUITEMINFOW {
+            cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32,
+            fMask: MIIM_STRING,
+            dwTypeData: windows::core::PWSTR(buf.as_mut_ptr()),
+            cch: (buf.len() - 1) as u32,
+            ..Default::default()
+        };
+        if GetMenuItemInfoW(sub, 0, true, &mut mii).is_err() {
+            return false;
+        }
+        let text = String::from_utf16_lossy(&buf[..(mii.cch as usize).min(buf.len())]);
+        !text.is_empty() && text == parent_raw
+    }
 }
 
-/// Reads a menu item bitmap as BGRA; `None` below `min_bits` bits a pixel. Special `HBMMENU_*` values (owner-drawn callbacks,
+/// An item's picture: its item bitmap, or else the check-mark bitmap that some handlers
+/// (7-Zip, issue 397) set as their icon, which Explorer shows the same way. Standard Windows
+/// check marks leave `hbmpChecked` and `hbmpUnchecked` null; a real bitmap placed there —
+/// including 7-Zip's 1-bit `MenuLogo.bmp` — is an icon supplied by the handler.
+unsafe fn item_icon(mii: &windows::Win32::UI::WindowsAndMessaging::MENUITEMINFOW) -> Option<ShellIcon> {
+    use windows::Win32::UI::WindowsAndMessaging::MFS_CHECKED;
+    let mark = if mii.fState.contains(MFS_CHECKED) { mii.hbmpChecked } else { mii.hbmpUnchecked };
+    unsafe { bitmap_bgra(mii.hbmpItem).or_else(|| bitmap_bgra(mark)) }
+}
+
+/// Reads a menu item bitmap as BGRA. Special `HBMMENU_*` values (owner-drawn callbacks,
 /// system glyphs) yield `None`.
-unsafe fn bitmap_bgra(hbm: windows::Win32::Graphics::Gdi::HBITMAP, min_bits: u16) -> Option<ShellIcon> {
+unsafe fn bitmap_bgra(hbm: windows::Win32::Graphics::Gdi::HBITMAP) -> Option<ShellIcon> {
     use windows::Win32::Graphics::Gdi::{
         BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, GetDC, GetDIBits, GetObjectW, HGDIOBJ, ReleaseDC,
     };
@@ -461,10 +619,7 @@ unsafe fn bitmap_bgra(hbm: windows::Win32::Graphics::Gdi::HBITMAP, min_bits: u16
         return None;
     }
     let (w, h) = (bm.bmWidth, bm.bmHeight.abs());
-    if bm.bmBitsPixel < min_bits {
-        return None;
-    }
-    if w <= 0 || h <= 0 || w > 256 || h > 256 {
+    if bm.bmBitsPixel == 0 || w <= 0 || h <= 0 || w > 256 || h > 256 {
         return None;
     }
     let mut bi = BITMAPINFO {
@@ -488,13 +643,26 @@ unsafe fn bitmap_bgra(hbm: windows::Win32::Graphics::Gdi::HBITMAP, min_bits: u16
     if lines == 0 {
         return None;
     }
-    // bitmaps without an alpha channel come back with alpha 0 everywhere
-    if bm.bmBitsPixel < 32 || buf.chunks_exact(4).all(|p| p[3] == 0) {
+    let monochrome = bm.bmBitsPixel == 1;
+    if monochrome {
+        // Windows draws 1-bit check-mark bitmaps (7-Zip's MenuLogo.bmp) using the menu's own
+        // colours: 0-bits (black) in the text colour and 1-bits (white) as the background.
+        // Return a mask with transparent white pixels and opaque black pixels so both light and
+        // dark menus can tint it cleanly in their text colour (issue 397).
+        for p in buf.chunks_exact_mut(4) {
+            if p[0] > 127 {
+                p.copy_from_slice(&[0, 0, 0, 0]);
+            } else {
+                p.copy_from_slice(&[0, 0, 0, 255]);
+            }
+        }
+    } else if bm.bmBitsPixel < 32 || buf.chunks_exact(4).all(|p| p[3] == 0) {
+        // bitmaps without an alpha channel come back with alpha 0 everywhere
         for p in buf.chunks_exact_mut(4) {
             p[3] = 255;
         }
     }
-    Some(ShellIcon { width: w as u32, height: h as u32, bgra: buf })
+    Some(ShellIcon { width: w as u32, height: h as u32, bgra: buf, monochrome })
 }
 
 fn run_menu(
@@ -698,6 +866,13 @@ mod tests {
         assert_eq!(clean_label("&Open"), ("Open".to_string(), None));
         assert_eq!(clean_label("Save && Close\tCtrl+S"), ("Save & Close".to_string(), Some("Ctrl+S".to_string())));
         assert_eq!(clean_label("  Gönder  "), ("Gönder".to_string(), None));
+        assert_eq!(parse_label("반디집(&G)"), ("반디집(G)".to_string(), None, Some('g')));
+        assert_eq!(parse_label("반디뷰로 보기(&1)"), ("반디뷰로 보기(1)".to_string(), None, Some('1')));
+        assert_eq!(parse_label("새 폴더.7z로 압축(&7)"), ("새 폴더.7z로 압축(7)".to_string(), None, Some('7')));
+        assert_eq!(parse_label("Save && &Close\tCtrl+S"), ("Save & Close".to_string(), Some("Ctrl+S".to_string()), Some('c')));
+        assert_eq!(parse_label("Save && Close"), ("Save & Close".to_string(), None, None));
+        assert_eq!(parse_label("Rock & Roll"), ("Rock  Roll".to_string(), None, None));
+        assert_eq!(parse_label("Trailing&"), ("Trailing".to_string(), None, None));
     }
 
     #[test]
@@ -741,35 +916,65 @@ mod tests {
 
     #[test]
     fn an_icon_set_as_the_check_mark_bitmap_is_read() {
-        use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject, HGDIOBJ};
-        use windows::Win32::UI::WindowsAndMessaging::{GetMenuItemInfoW, InsertMenuItemW, MENUITEMINFOW, MIIM_BITMAP, MIIM_CHECKMARKS, MIIM_ID, MIIM_STRING};
+        use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject, HBITMAP, HGDIOBJ};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetMenuItemInfoW, InsertMenuItemW, MENUITEMINFOW, MFS_CHECKED, MIIM_BITMAP, MIIM_CHECKMARKS, MIIM_ID, MIIM_STATE, MIIM_STRING,
+        };
         unsafe {
-            // a 16x16 colour picture, as 7-Zip passes it, and a one-bit check mark
+            // 1) a 16x16 colour picture in hbmpUnchecked
             let px = vec![0x80u8; 16 * 16 * 4];
             let colour = CreateBitmap(16, 16, 1, 32, Some(px.as_ptr() as *const _));
-            let mono = CreateBitmap(16, 16, 1, 1, None);
+            // 2) a 13x13 1-bit monochrome bitmap, as 7-Zip loads MenuLogo.bmp (issue 397), with alternating black/white bits
+            let mono_bits: Vec<u16> = (0..13).map(|row| if row % 2 == 0 { 0xAAAA } else { 0x5555 }).collect();
+            let mono = CreateBitmap(13, 13, 1, 1, Some(mono_bits.as_ptr() as *const _));
             let hmenu = CreatePopupMenu().unwrap();
-            for (i, hbm) in [colour, mono].into_iter().enumerate() {
+            let insert = |pos: u32, checked: bool, unchecked_bm: HBITMAP, checked_bm: HBITMAP| {
                 let mut label = crate::wide::wide("7-Zip");
                 let mii = MENUITEMINFOW {
                     cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32,
-                    fMask: MIIM_ID | MIIM_STRING | MIIM_CHECKMARKS,
-                    wID: i as u32 + 1,
+                    fMask: MIIM_ID | MIIM_STRING | MIIM_STATE | MIIM_CHECKMARKS,
+                    fState: if checked { MFS_CHECKED } else { Default::default() },
+                    wID: pos + 1,
                     dwTypeData: windows::core::PWSTR(label.as_mut_ptr()),
-                    hbmpUnchecked: hbm,
-                    hbmpChecked: hbm,
+                    hbmpUnchecked: unchecked_bm,
+                    hbmpChecked: checked_bm,
                     ..Default::default()
                 };
-                InsertMenuItemW(hmenu, i as u32, true, &mii).unwrap();
-            }
+                InsertMenuItemW(hmenu, pos, true, &mii).unwrap();
+            };
+            insert(0, false, colour, HBITMAP::default());
+            insert(1, false, mono, HBITMAP::default());
+            // 3) a standard Windows checked item leaves both checkmark handles null -> no icon
+            insert(2, true, HBITMAP::default(), HBITMAP::default());
+            // 4) a checked item with an explicit checked bitmap uses hbmpChecked
+            insert(3, true, HBITMAP::default(), colour);
+
             let read = |i: u32| {
-                let mut mii = MENUITEMINFOW { cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32, fMask: MIIM_BITMAP | MIIM_CHECKMARKS, ..Default::default() };
+                let mut mii = MENUITEMINFOW {
+                    cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32,
+                    fMask: MIIM_STATE | MIIM_BITMAP | MIIM_CHECKMARKS,
+                    ..Default::default()
+                };
                 GetMenuItemInfoW(hmenu, i, true, &mut mii).unwrap();
                 item_icon(&mii)
             };
             let icon = read(0).expect("the colour picture is the icon");
             assert_eq!((icon.width, icon.height), (16, 16));
-            assert!(read(1).is_none(), "a one-bit check mark is not an icon");
+            assert!(!icon.monochrome);
+
+            let zip_icon = read(1).expect("7-Zip's 1-bit MenuLogo bitmap is read as an icon");
+            assert_eq!((zip_icon.width, zip_icon.height), (13, 13));
+            assert!(zip_icon.monochrome, "1-bit bitmap is flagged as monochrome mask");
+            // Row 0 is 0xAAAA (MSB-first 1,0,1,0...): white (1-bit) pixels are transparent, black (0-bit) pixels are opaque
+            assert_eq!(&zip_icon.bgra[0..4], &[0, 0, 0, 0], "1-bit white pixel is transparent");
+            assert_eq!(&zip_icon.bgra[4..8], &[0, 0, 0, 255], "1-bit black pixel is opaque");
+            assert!(zip_icon.bgra.chunks_exact(4).all(|p| p == [0, 0, 0, 0] || p == [0, 0, 0, 255]));
+
+            assert!(read(2).is_none(), "a standard Windows check mark has null handles and yields no icon");
+            let checked_icon = read(3).expect("checked item reads hbmpChecked");
+            assert_eq!((checked_icon.width, checked_icon.height), (16, 16));
+            assert!(!checked_icon.monochrome);
+
             let _ = DestroyMenu(hmenu);
             let _ = DeleteObject(HGDIOBJ(colour.0));
             let _ = DeleteObject(HGDIOBJ(mono.0));
@@ -815,3 +1020,37 @@ mod tests {
         dump(&bg.unwrap(), 0);
     }
 }
+
+#[cfg(test)]
+mod items_of_several_folders {
+    /// Issue 743: two files of the same name in two folders reach the shell as two files, each with its own folder.
+    #[test]
+    fn same_names_in_two_folders_stay_two_files() {
+        use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, TYMED_HGLOBAL};
+        use windows::Win32::System::Ole::{CF_HDROP, ReleaseStgMedium};
+        use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
+        crate::shell::ensure_com();
+        let root = std::env::temp_dir().join(format!("rf-743-{}", std::process::id()));
+        let (a, b) = (root.join("test1").join("same.pdf"), root.join("test2").join("same.pdf"));
+        for p in [&a, &b] {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, b"x").unwrap();
+        }
+        let obj: IDataObject = super::ui_object_for_items(windows::Win32::Foundation::HWND::default(), &[a.clone(), b.clone()]).unwrap();
+        let fmt = FORMATETC { cfFormat: CF_HDROP.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+        let mut medium = unsafe { obj.GetData(&fmt) }.unwrap();
+        let drop = HDROP(unsafe { medium.u.hGlobal.0 });
+        let n = unsafe { DragQueryFileW(drop, u32::MAX, None) };
+        let mut got = Vec::new();
+        for i in 0..n {
+            let mut buf = [0u16; 520];
+            let len = unsafe { DragQueryFileW(drop, i, Some(&mut buf)) } as usize;
+            got.push(std::path::PathBuf::from(String::from_utf16_lossy(&buf[..len])));
+        }
+        unsafe { ReleaseStgMedium(&mut medium) };
+        let _ = std::fs::remove_dir_all(&root);
+        let canon = |p: &std::path::Path| p.to_string_lossy().to_lowercase();
+        assert_eq!(got.iter().map(|p| canon(p)).collect::<Vec<_>>(), vec![canon(&a), canon(&b)], "{got:?}");
+    }
+}
+

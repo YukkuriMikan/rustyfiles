@@ -1,7 +1,8 @@
 //! Quick search (Alt+Space by default): a small window over whatever app is in front that finds
 //! installed apps, files and folders (rustyfiles' name index), Chrome / Edge bookmarks, and
-//! offers a web search. Enter opens, Ctrl+Enter shows the item in its folder, Shift+Enter
-//! previews it with DirectLook, Esc closes. What is opened often comes first, and what was chosen
+//! offers a web search. A typed calculation is answered first (`calc.rs`; Enter copies). Enter
+//! opens, Ctrl+Enter shows the item in its folder, Shift+Enter previews it with DirectLook, Esc
+//! closes. What is opened often comes first, and what was chosen
 //! for the same typed letters before comes first of all ("En iyi eşleşme": see `Picks`).
 //!
 //! The hotkey is registered by the running rustyfiles (`rf_win::hotkey`); with "keep running in
@@ -14,7 +15,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use gpui_kit::assets::IconName as L;
 use gpui_kit::component::{Icon, h_flex, v_flex};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
@@ -389,8 +390,8 @@ pub(crate) fn remember_for(query: &str, item: &Item) {
 }
 
 pub(crate) fn remember(item: &Item) {
-    // a typed web search is not something to offer again (and stays off the disk)
-    if matches!(item.target, Target::Web { .. }) {
+    // a typed web search or calculation is not something to offer again (and stays off the disk)
+    if matches!(item.target, Target::Web { .. } | Target::Calc { .. }) {
         return;
     }
     let key = item.target.key();
@@ -551,7 +552,7 @@ pub(crate) fn best_is_a_file(query: &str) -> bool {
 /// Keeps the choice of `target` for the typed `query` (not a web search, not without a query). The use count is another matter
 /// ([`remember`]).
 pub(crate) fn remember_pick(query: &str, target: &Target) {
-    if matches!(target, Target::Web { .. }) {
+    if matches!(target, Target::Web { .. } | Target::Calc { .. }) {
         return;
     }
     let key = target.key();
@@ -644,6 +645,8 @@ pub enum Target {
     /// A page of Windows' Settings, a setting on one, or a Control Panel task or tool (`settings_rows.rs`): how it is opened, as
     /// `rf_win::settingscat::Launch` writes it, and its name.
     Setting { launch: String, name: String },
+    /// The answer to a typed calculation (`calc.rs`): copied, never opened or remembered.
+    Calc { result: String },
 }
 
 impl Target {
@@ -654,6 +657,7 @@ impl Target {
             Target::Url { url } => format!("url:{url}"),
             Target::Web { query } => format!("web:{query}"),
             Target::Setting { launch, name } => format!("setting:{launch}:{}", name.to_lowercase()),
+            Target::Calc { result } => format!("calc:{result}"),
         }
     }
 }
@@ -661,6 +665,8 @@ impl Target {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Section {
     Recent,
+    /// The answer to a typed calculation: above everything else, without a header.
+    Calc,
     /// The one item the picks speak for most for this query (`merge_with`): first, whatever its kind.
     Best,
     Apps,
@@ -727,8 +733,17 @@ fn search(query: &str, engine: WebSearch, with_bookmarks: bool, index_on: bool, 
         return Found { items: if show_recent { recent() } else { Vec::new() }, index_building: false, index_off: false };
     }
     let local = search_local(query, engine, with_bookmarks);
-    let files = search_files(query, index_on);
-    Found { items: merge(query, local, files.items), index_building: files.index_building, index_off: files.index_off }
+    let mut files = search_files(query, index_on);
+    let answer = crate::calc::answer(query);
+    // the "*" of a multiplication is not a wildcard: what the index matched with it is noise
+    if answer.is_some() && query.contains('*') {
+        files.items.clear();
+    }
+    let mut items = merge(query, local, files.items);
+    if let Some(result) = answer {
+        items.insert(0, Item { title: result.clone(), detail: t!("Panoya kopyala").to_string(), target: Target::Calc { result }, section: Section::Calc, score: 0 });
+    }
+    Found { items, index_building: files.index_building, index_off: files.index_off }
 }
 
 /// Whether the app `id` is among the installed apps. An empty list (not read yet, or the read failed) keeps everything: nothing is
@@ -742,8 +757,7 @@ pub(crate) fn recent() -> Vec<Item> {
     let used: HashMap<String, Use> = with_usage(|m| m.clone());
     let mut v: Vec<&Use> = used.values().filter(|u| !matches!(u.target, Target::Web { .. })).collect();
     v.sort_by_key(|u| std::cmp::Reverse(boost(u)));
-    // a file deleted since is left out, and so is an app that is no longer installed (the owner, 2026-11-17: "kaldırılan uygulamalar
-    // görünmeye devam ediyor ... fl studio 2025 mesela": the usage memory kept FL Studio 2025 after it was replaced by 2026)
+    // a file deleted since is left out, and so is an app that is no longer installed (the usage memory kept FL Studio 2025 after it was replaced by 2026)
     let installed = apps();
     v.into_iter()
         .filter(|u| !matches!(&u.target, Target::Path { path, .. } if !path.exists()))
@@ -988,7 +1002,7 @@ pub fn toggle(cx: &mut App) {
         .map(|d| d.id());
     // automated UI tests: shown without taking the foreground from the user
     let test = std::env::var_os("RUSTYFILES_QUICK_SEARCH_NOACTIVATE").is_some();
-    // with HyperGlass as the app's backdrop the search is on the same glass (the user asked); else Windows' acrylic as before
+    // with HyperGlass as the app's backdrop the search is on the same glass; else Windows' acrylic as before
     // (not on a Windows without materials: there only the main window takes HyperGlass, issue 78)
     let glassy = crate::settings::materials_available()
         && cx.try_global::<Settings>().is_some_and(|s| s.backdrop_in_use() == crate::settings::BackdropPref::Glass);
@@ -1002,12 +1016,16 @@ pub fn toggle(cx: &mut App) {
         is_movable: false,
         is_resizable: false,
         is_minimizable: false,
-        window_background: crate::theme::popup_material(glassy),
+        // (opaque with "ClearType text" while the material is Solid; Windows rounds its corners)
+        window_background: if !glassy && crate::theme::cleartype_solid() { WindowBackgroundAppearance::Opaque } else { crate::theme::popup_material(glassy) },
         ..Default::default()
     };
     match cx.open_window(opts, move |window, cx| {
         let hwnd = crate::look::window::hwnd_of(window);
         rf_win::window::set_dark_mode(hwnd, Palette::for_window(window).dark);
+        if !glassy && crate::theme::cleartype_solid() {
+            rf_win::window::set_rounded_no_border(hwnd);
+        }
         crate::glass::keep_out_of_capture(hwnd);
         // summoned from another app: take the keyboard (the hotkey press allows it)
         if !test {
@@ -1159,8 +1177,10 @@ impl QuickSearch {
                     }
                 });
             }
+            (Target::Calc { result }, _) => cx.write_to_clipboard(ClipboardItem::new_string(result.clone())),
         }
-        if !matches!(how, How::Preview) {
+        // (an answer has nothing to preview: every way of choosing it copies and closes)
+        if !matches!(how, How::Preview) || matches!(item.target, Target::Calc { .. }) {
             let query = self.input.read(cx).value().to_string();
             remember_for(&query, &item);
             close_later(cx);
@@ -1196,6 +1216,8 @@ pub(crate) fn section_title(s: Section) -> &'static str {
         Section::Settings => t!("Ayarlar"),
         Section::Bookmarks => t!("Yer imleri"),
         Section::Web => t!("Web"),
+        // (no header: see `render`)
+        Section::Calc => "",
     }
 }
 
@@ -1221,6 +1243,7 @@ impl QuickSearch {
             Target::Url { .. } => L::Globe,
             Target::Web { .. } => L::Search,
             Target::Setting { .. } => L::Settings,
+            Target::Calc { .. } => L::Copy,
         };
         div()
             .size(px(28.))
@@ -1252,8 +1275,10 @@ impl Render for QuickSearch {
         for (ix, item) in items.iter().enumerate() {
             if last != Some(item.section) {
                 last = Some(item.section);
-                list = list.child(div().px_2().pt_2().pb_1().text_xs().text_color(p.text_tertiary).child(section_title(item.section)));
-                child += 1;
+                if item.section != Section::Calc {
+                    list = list.child(div().px_2().pt_2().pb_1().text_xs().text_color(p.text_tertiary).child(section_title(item.section)));
+                    child += 1;
+                }
             }
             if ix == self.selected {
                 selected_child = child;
@@ -1300,6 +1325,7 @@ impl Render for QuickSearch {
                     })),
             );
         }
+        let on_answer = matches!(self.items.get(self.selected), Some(Item { target: Target::Calc { .. }, .. }));
         let width = WIDTH;
         let vh = window.viewport_size().height;
         let max_h = self.max_h;
@@ -1310,7 +1336,7 @@ impl Render for QuickSearch {
             self.scroll.scroll_to_item(selected_child);
         }
         // over glass a wash, or the plain fill until the glass runs (never a see-through window with nothing behind it)
-        let fill = self.glass.as_ref().map(|g| crate::glass_watch::panel_fill(p.dark, g.fallback())).or_else(|| crate::theme::popup_fill(&p));
+        let fill = self.glass.as_ref().map(|g| crate::glass_watch::panel_fill(p.dark, g.fallback())).or_else(|| crate::theme::popup_fill(&p)).or_else(|| crate::theme::cleartype_popup_fill(&p));
         v_flex()
             .size_full()
             .when_some(fill, |d, f| d.bg(f))
@@ -1352,7 +1378,7 @@ impl Render for QuickSearch {
                                 .gap_3()
                                 .items_center()
                                 .child(Icon::new(L::Search).size(px(20.)).text_color(p.text_secondary))
-                                .child(div().flex_1().text_lg().child(Input::new(&self.input).appearance(false))),
+                                .child(div().flex_1().text_lg().child(crate::text_menu::input(&self.input).appearance(false))),
                         )
                         .when(n > 0 || self.index_building, |d| d.child(div().h(px(1.)).w_full().bg(p.divider)))
                         .when(self.index_building, |d| {
@@ -1373,9 +1399,8 @@ impl Render for QuickSearch {
                                     .border_color(p.divider)
                                     .text_xs()
                                     .text_color(p.text_tertiary)
-                                    .child(t!("Enter: aç"))
-                                    .child(t!("Ctrl+Enter: klasörde göster"))
-                                    .child(t!("Shift+Enter: önizle"))
+                                    .when(!on_answer, |d| d.child(t!("Enter: aç")).child(t!("Ctrl+Enter: klasörde göster")).child(t!("Shift+Enter: önizle")))
+                                    .when(on_answer, |d| d.child(format!("Enter: {}", t!("Panoya kopyala"))))
                                     .child(t!("Esc: kapat")),
                             )
                         }),

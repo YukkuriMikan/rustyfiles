@@ -5,7 +5,7 @@ use crate::t;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::assets::IconName as L;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{Icon, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -27,6 +27,9 @@ mod preview_dock;
 // commands typed into the address field (setting `address_commands`): what the Enter handler does with text that is not a place
 #[path = "address_cmd.rs"]
 mod address_cmd;
+// the bookmarks bar under the address bar (setting `bookmarks_bar`, issue 694)
+#[path = "bookmarks_bar.rs"]
+mod bookmarks_bar;
 
 /// Payload while a pinned sidebar entry is dragged (reordering).
 #[derive(Clone)]
@@ -216,8 +219,14 @@ pub struct Workspace {
     drag_hover_tab: Option<(usize, u64)>,
     /// Files are being dragged over the window: the sidebar shows its "drop here to pin" row.
     sidebar_ext_drag: bool,
+    /// The bookmark whose name is being edited on the bookmarks bar, its text field and the field's events.
+    bookmark_rename: Option<(usize, Entity<InputState>, Subscription)>,
+    /// With "live" dragging on the bookmarks bar, where what is dragged over it would land (the others make room).
+    bookmark_drop: Option<bookmarks_bar::DropPreview>,
     /// The sidebar's folder tree (empty unless the setting is on).
     side_tree: sidebar_tree::Holder,
+    /// The libraries opened in the sidebar to their folders (Discussion 710), by their `.library-ms` file.
+    open_libraries: std::collections::HashSet<PathBuf>,
     /// This window answers another app's Open/Save dialog (see `picker`).
     picker: Option<std::rc::Rc<crate::picker::PickSession>>,
     /// Counts the dialog's size changes: only the last one is kept (`set_picker`).
@@ -404,6 +413,53 @@ pub fn release_drive(letter: char, cx: &mut App) {
     }
 }
 
+/// Something was recycled: every pane showing the Recycle Bin (any tab, any window) reads it again (issue 609).
+pub(crate) fn reload_bins(cx: &mut App) {
+    let list = cx.try_global::<OpenWorkspaces>().map(|g| g.0.clone()).unwrap_or_default();
+    for (_, ws) in list {
+        let Some(ws) = ws.upgrade() else { continue };
+        let views: Vec<Entity<FolderView>> = ws.read(cx).tabs.iter().flat_map(|t| std::iter::once(t.left.clone()).chain(t.right.clone())).collect();
+        for v in views {
+            v.update(cx, |v, cx| v.reload_bin(cx));
+        }
+    }
+}
+
+/// A transfer or a deletion is over: every pane (of any tab, of any window) that shows a folder it changed reads it again where the system's change
+/// notices can't be relied on, and so does the folder tree.
+pub(crate) fn reread_touched(touched: &rf_core::touched::Touched, cx: &mut App) {
+    let list = cx.try_global::<OpenWorkspaces>().map(|g| g.0.clone()).unwrap_or_default();
+    let dirs = touched.remote_dirs();
+    for (_, ws) in list {
+        let Some(ws) = ws.upgrade() else { continue };
+        let (views, tree) = {
+            let w = ws.read(cx);
+            let views: Vec<Entity<FolderView>> = w.tabs.iter().flat_map(|t| std::iter::once(t.left.clone()).chain(t.right.clone())).collect();
+            (views, w.side_tree.view())
+        };
+        for v in views {
+            v.update(cx, |v, cx| v.reread_touched(touched, cx));
+        }
+        if let Some(tree) = tree.filter(|_| !dirs.is_empty()) {
+            tree.update(cx, |t, cx| t.reread(&dirs, cx));
+        }
+    }
+}
+
+/// An operation of ours rewrote `archive` (a paste, a deletion, a rename, a new folder): every pane (of any tab, of any window) on the
+/// archive or on a folder in it reads it again. No change notice can be waited for there — a pane's path inside an archive is not a
+/// folder on the disk — and the archive's date may not even move.
+pub(crate) fn reread_archive(archive: &Path, cx: &mut App) {
+    let list = cx.try_global::<OpenWorkspaces>().map(|g| g.0.clone()).unwrap_or_default();
+    for (_, ws) in list {
+        let Some(ws) = ws.upgrade() else { continue };
+        let views: Vec<Entity<FolderView>> = ws.read(cx).tabs.iter().flat_map(|t| std::iter::once(t.left.clone()).chain(t.right.clone())).collect();
+        for v in views {
+            v.update(cx, |v, cx| v.reread_archive(archive, cx));
+        }
+    }
+}
+
 /// Whether any app window (not a menu / flyout popup) is still open.
 /// The open main windows (not Settings, DirectLook or popups).
 pub fn main_windows(cx: &App) -> Vec<AnyWindowHandle> {
@@ -455,6 +511,10 @@ pub const SELECT_PREFIX: &str = "\u{1}select:";
 /// A file to select in the window that just opened its folder ("Show in folder" from another app,
 /// see rf_win::shell_window): selected in place, or its folder opened when no window shows it.
 pub const SELECT_HERE_PREFIX: &str = "\u{1}select-here:";
+
+/// A file to show selected from inside rustyfiles itself (the Downloads page's "Show in folder"): a new tab of the last window,
+/// even with "open folders from other programs in a new window" on, which is about other programs (HyperDownload issue 1).
+pub const SELECT_TAB_PREFIX: &str = "\u{1}select-tab:";
 
 /// A second launch on a shell folder (a phone, Network…) reaches the running window as this
 /// prefix plus the folder's parsing name (and, in a saved session, a tab and its name).
@@ -553,6 +613,20 @@ fn step_quick_look(forward: bool, cx: &mut App) {
 
 /// Writes every open main window's session and placement into the settings, as closing a window does (a restart quits without
 /// closing them, and the new process opened at the place the window had at its LAST close: seen in a test copy).
+/// The open windows of the file manager, each with its workspace (the state API reads them, issue 690).
+pub(crate) fn open_workspaces(cx: &App) -> Vec<(AnyWindowHandle, WeakEntity<Workspace>)> {
+    cx.try_global::<OpenWorkspaces>().map(|g| g.0.clone()).unwrap_or_default()
+}
+
+/// Every window's sidebar reads its places again (a drive renamed in Properties: issue 729, the old name stayed until a restart).
+pub fn refresh_places_everywhere(cx: &mut App) {
+    for (_, ws) in open_workspaces(cx) {
+        if let Some(ws) = ws.upgrade() {
+            ws.update(cx, |w, cx| w.places.update(cx, |p, cx| p.refresh(cx)));
+        }
+    }
+}
+
 pub fn save_all_sessions(cx: &mut App) {
     let list = cx.try_global::<OpenWorkspaces>().map(|g| g.0.clone()).unwrap_or_default();
     for (handle, ws) in list {
@@ -576,6 +650,11 @@ pub fn open_named_session(name: &str, cx: &mut App) {
     crate::open_main_window(None, None, None, cx);
     // (a window that could not open leaves nothing waiting for the next one)
     PENDING_NAMED.lock().unwrap().take();
+}
+
+/// The first "Oturum N" (N from 1) that no saved session has.
+fn free_session_name(taken: &[String]) -> String {
+    (1..).map(|n| format!("{} {n}", t!("Oturum"))).find(|n| !taken.contains(n)).unwrap_or_default()
 }
 
 /// The saved sessions after saving `session`: one of the same name is replaced where it stood, a new name goes at the end.
@@ -698,9 +777,13 @@ pub fn route_ipc_shown(msg: String, cx: &mut App) -> bool {
         return true;
     }
     crate::shell::desktop::open::mark("main: the line to open a place arrived");
+    let (msg, ours) = match msg.strip_prefix(SELECT_TAB_PREFIX) {
+        Some(file) => (format!("{SELECT_PREFIX}{file}"), true),
+        None => (msg, false),
+    };
     let (loc, select) = parse_launch(&msg);
     // (with "open folders from other programs in a new window" on, no window takes it as a tab: issue 77)
-    let list = if cx.global::<crate::settings::Settings>().launch_in_new_window {
+    let list = if cx.global::<crate::settings::Settings>().launch_in_new_window && !ours {
         Vec::new()
     } else {
         cx.try_global::<OpenWorkspaces>().map(|g| g.0.clone()).unwrap_or_default()
@@ -862,7 +945,8 @@ impl Workspace {
                 // a place as always; with the setting on, text that names no place is tried as a program (address_cmd.rs)
                 this.enter_address_text(text, from_completion, window, cx);
             }
-            InputEvent::Blur => {
+            // (not while the box's own right-click menu has the keyboard: text_menu.rs)
+            InputEvent::Blur if !crate::fluent_menu::is_open(cx) => {
                 this.editing_address = false;
                 this.clear_suggestions();
                 cx.notify();
@@ -902,7 +986,7 @@ impl Workspace {
             }
             // clicking elsewhere: the Omnibar shows the path again (the query stays as a chip)
             if let InputEvent::Blur = ev {
-                if this.search_mode {
+                if this.search_mode && !crate::fluent_menu::is_open(cx) {
                     this.search_mode = false;
                     cx.notify();
                 }
@@ -1059,7 +1143,10 @@ impl Workspace {
             tab_anim_serial: 0,
             drag_hover_tab: None,
             sidebar_ext_drag: false,
+            bookmark_rename: None,
+            bookmark_drop: None,
             side_tree: Default::default(),
+            open_libraries: Default::default(),
             picker: None,
             picker_size_gen: 0,
             viewport_w: 1300.,
@@ -1175,6 +1262,31 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Whether this window is an Open / Save dialog.
+    pub(crate) fn is_picker(&self) -> bool {
+        self.picker.is_some()
+    }
+
+    /// Each tab's panes, the active one first, the other of a dual pane second (the state API, issue 690).
+    pub(crate) fn tab_panes(&self) -> Vec<(Entity<FolderView>, Option<Entity<FolderView>>)> {
+        self.tabs
+            .iter()
+            .map(|t| {
+                let other = match (&t.right, t.right_active) {
+                    (Some(_), true) => Some(t.left.clone()),
+                    (Some(r), false) => Some(r.clone()),
+                    (None, _) => None,
+                };
+                (t.view().clone(), other)
+            })
+            .collect()
+    }
+
+    /// The index of the tab in front.
+    pub(crate) fn active_tab_index(&self) -> usize {
+        self.active
+    }
+
     pub(crate) fn picker(&self) -> Option<std::rc::Rc<crate::picker::PickSession>> {
         self.picker.clone()
     }
@@ -1251,6 +1363,7 @@ impl Workspace {
 
     /// Tab (`forward`) and Shift+Tab: the keyboard goes round the window's panes, the address bar, the folder tree (when it is on
     /// screen) and the file list, as Explorer's Tab does (issue 38: "TAB does not work anywhere"). A rename in the list keeps it.
+    /// In the Open / Save dialog the name box is one of the stops, right after the list, as in Windows' own dialog.
     fn cycle_focus(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.active_tab().read(cx).renaming.is_some() {
             // (in the rename box Tab goes on to the next item's name, issue 395)
@@ -1258,15 +1371,30 @@ impl Workspace {
             return;
         }
         let tree = self.tree_focus(cx);
+        let picker = self.picker();
+        let in_name = picker.as_ref().is_some_and(|s| s.name.read(cx).focus_handle(cx).is_focused(window));
         let here = if self.editing_address {
             Pane::Address
+        } else if in_name {
+            Pane::Name
         } else if tree.as_ref().is_some_and(|f| f.is_focused(window)) {
             Pane::Tree
         } else {
             Pane::List
         };
-        match next_pane(here, forward, tree.is_some()) {
+        match next_pane(here, forward, tree.is_some(), picker.is_some()) {
             Pane::Address => self.begin_address_edit(window, cx),
+            // (the dialog's name box: a click in the list and Tab there brings the keyboard to the name, as Windows' dialog does)
+            Pane::Name => {
+                if self.editing_address {
+                    self.editing_address = false;
+                    self.clear_suggestions();
+                }
+                if let Some(s) = picker {
+                    s.name.update(cx, |st, cx| st.focus(window, cx));
+                }
+                cx.notify();
+            }
             to => {
                 if self.editing_address {
                     self.editing_address = false;
@@ -1288,7 +1416,7 @@ impl Workspace {
         }
     }
 
-    fn focus_active(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn focus_active(&self, window: &mut Window, cx: &mut Context<Self>) {
         let fh = self.active_tab().read(cx).focus.clone();
         window.focus(&fh, cx);
     }
@@ -1328,12 +1456,20 @@ impl Workspace {
                     this.activate(keep, window, cx);
                 }
             }
+            FolderEvent::OpenInBackgroundTab(loc) => {
+                // The user asked for the background by name: the tab in front stays, whatever the setting says.
+                let keep = this.active;
+                this.open_tab(loc.clone(), window, cx);
+                this.activate(keep, window, cx);
+            }
             FolderEvent::OpenInNewWindow(loc) => {
                 let loc = loc.clone();
                 let mut b = window.bounds();
                 b.origin.x += px(36.);
                 b.origin.y += px(36.);
-                cx.defer(move |cx| crate::open_main_window(Some(loc), None, Some(WindowBounds::Windowed(b)), cx));
+                cx.defer(move |cx| {
+                    crate::open_main_window_in_front_at(Some(loc), Some(WindowBounds::Windowed(b)), cx);
+                });
             }
             FolderEvent::QuickLook => this.toggle_quick_look(cx),
             // (Windows' own Open / Save dialog closes on Escape: ours too, issue 389)
@@ -1347,6 +1483,18 @@ impl Workspace {
                 let q = format!("{}{text}", emitter.read(cx).filter.query);
                 this.filter_bar = true;
                 this.filter_input.update(cx, |s, cx| {
+                    s.set_value(q.clone(), window, cx);
+                    s.focus(window, cx);
+                });
+                emitter.update(cx, |v, cx| v.set_query(q, cx));
+                cx.notify();
+            }
+            FolderEvent::StartSearch(text) => {
+                // the first letter opens the search box with it; the next ones are typed into the box, which has the focus now (live
+                // filter of this folder; Enter searches the subfolders too)
+                let q = if this.search_mode { format!("{}{text}", this.search.read(cx).value()) } else { text.clone() };
+                this.enter_search(window, cx);
+                this.search.update(cx, |s, cx| {
                     s.set_value(q.clone(), window, cx);
                     s.focus(window, cx);
                 });
@@ -1524,12 +1672,28 @@ impl Workspace {
         if ix >= self.tabs.len() {
             return;
         }
+        let other = ix != self.active;
         self.active = ix;
+        if other {
+            // a bin shown in the tab that comes to the front is read again (issue 609)
+            self.active_tab().update(cx, |v, cx| v.reload_bin(cx));
+        }
         let q = self.active_tab().read(cx).filter.query.clone();
         self.search.update(cx, |s, cx| s.set_value(q, window, cx));
         self.editing_address = false;
         self.focus_active(window, cx);
         cx.notify();
+    }
+
+    fn select_tab_number(&mut self, num: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let s = cx.global::<crate::settings::Settings>();
+        if !s.ctrl_number_tabs {
+            cx.propagate();
+            return;
+        }
+        if let Some(ix) = tab_index_for_number(num, self.tabs.len(), s.ctrl_number_tabs, s.ctrl_9_last_tab) {
+            self.activate(ix, window, cx);
+        }
     }
 
     fn close_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1653,22 +1817,31 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Asks for a name and saves this window's tabs under it (`settings::NamedSession`); a name already taken is replaced.
+    /// Asks for a name and saves this window's tabs under it (`settings::NamedSession`). The name offered is the window's own
+    /// session's, or the first "Oturum N" not taken; another session's name is replaced only after a second press of Kaydet, which
+    /// the question asks for (issue 742: "Oturum 1" was offered again and the saved one replaced without a word).
     fn save_named_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (tabs, panes) = self.session_now(cx);
         let active = self.active;
-        let count = cx.global::<crate::settings::Settings>().saved_sessions.len();
-        let first = self.session_name.clone().unwrap_or_else(|| format!("{} {}", t!("Oturum"), count + 1));
+        let taken: Vec<String> = cx.global::<crate::settings::Settings>().saved_sessions.iter().map(|s| s.name.clone()).collect();
+        let first = self.session_name.clone().unwrap_or_else(|| free_session_name(&taken));
+        let own = self.session_name.clone();
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(None::<String>));
         let me = cx.entity().downgrade();
         crate::prompt::show(
             t!("Oturumu kaydet"),
-            Some(t!("Bu penceredeki sekmeler bu adla kaydedilir; sekme menüsündeki Oturum aç ile yeni bir pencerede açılır.").to_string()),
+            Some(t!("Bu penceredeki sekmeler bu adla kaydedilecek. Kaydedilen bir oturumu açmak için sekme menüsünden Oturum aç'ı seçin; yeni bir pencerede açılır.").to_string()),
             Some((first, String::new())),
             vec![
                 crate::prompt::Button::new(t!("Kaydet"), crate::prompt::Kind::Primary, move |text, _, cx| {
                     let name = text.unwrap_or_default().trim().to_string();
                     if name.is_empty() {
                         return Err(t!("Bir ad yazın.").to_string());
+                    }
+                    // another session of this name: replaced only when Kaydet is pressed again for the same name
+                    if taken.contains(&name) && own.as_deref() != Some(name.as_str()) && asked.borrow().as_deref() != Some(name.as_str()) {
+                        *asked.borrow_mut() = Some(name.clone());
+                        return Err(t!("Bu adla kaydedilmiş bir oturum var. Üzerine yazmak için yeniden Kaydet'e basın.").to_string());
                     }
                     let session = crate::settings::NamedSession { name: name.clone(), tabs: tabs.clone(), panes: panes.clone(), active };
                     crate::settings::update(cx, move |s| remember_named(&mut s.saved_sessions, session));
@@ -2016,7 +2189,7 @@ impl Workspace {
                                 cx.stop_propagation();
                             }
                         }))
-                        .child(Input::new(&self.filter_input).appearance(false).cleanable(true)),
+                        .child(crate::text_menu::input(&self.filter_input).appearance(false).cleanable(true)),
                 )
                 .into_any_element(),
         )
@@ -2592,13 +2765,15 @@ impl Workspace {
             tab_claimed |= tab_lens.is_some();
             let lens_tab = tab_lens.is_some();
             let anim = self.tab_anim.as_ref().filter(|(v, _)| *v == tab.left).map(|(_, s)| *s);
+            // its height, which a new tab grows to as it opens (it grew to 32 always: a tab of 28 then shrank from the top at the end)
+            let tab_h = if self.tab_lens { 32. } else { 28. };
             let el = h_flex()
                     .id(("tab", i))
                     .group("tab")
                     .flex_shrink_0()
                     // (the closed shape is 28 px and stands 2 px above the strip's bottom: its icon and title are then level with the
                     // tab actions button on its left, issue 168: "the tabs should have some more space to the top, so the icons ... align")
-                    .h(px(if self.tab_lens { 32. } else { 28. }))
+                    .h(px(tab_h))
                     .w(px(tab_w))
                     .pl_3()
                     .pr_1()
@@ -2745,7 +2920,7 @@ impl Workspace {
                 Some(serial) => tabs.child(el.overflow_hidden().with_animation(
                     ("tab-open", serial),
                     Animation::new(std::time::Duration::from_millis(TAB_ANIM_MS)).with_easing(ease_out_quint()),
-                    move |el, d| el.w(px(28. + (tab_w - 28.) * d)).h(px(28. + 4. * d)).opacity(0.25 + 0.75 * d),
+                    move |el, d| el.w(px(28. + (tab_w - 28.) * d)).h(px(28. + (tab_h - 28.) * d)).opacity(0.25 + 0.75 * d),
                 )),
                 None => tabs.child(el),
             };
@@ -3038,7 +3213,9 @@ impl Workspace {
                 let mut b = w.bounds();
                 b.origin.x += px(36.);
                 b.origin.y += px(36.);
-                cx.defer(move |cx| crate::open_main_window(Some(Location::Path(p)), None, Some(WindowBounds::Windowed(b)), cx));
+                cx.defer(move |cx| {
+                    crate::open_main_window_in_front_at(Some(Location::Path(p)), Some(WindowBounds::Windowed(b)), cx);
+                });
             })),
             Item::Separator,
             if is_pinned {
@@ -3052,6 +3229,19 @@ impl Workspace {
             let listed = cx.global::<crate::settings::Settings>().drive_places.contains(&path);
             let label = if listed { t!("Sürücüler bölümünden kaldır") } else { t!("Sürücüler bölümüne ekle") };
             items.push(Item::action(label, MenuIcon::Lucide(L::HardDrive), with(|_, p, _, cx| crate::places::toggle_drive_place(p, cx))));
+            // its picture there (issue 408)
+            if listed {
+                let now = crate::places::drive_place_icon(&path, cx);
+                let choices: Vec<Item> = crate::places::DRIVE_PLACE_ICONS
+                    .iter()
+                    .map(|&(key, icon, name)| {
+                        let p = path.clone();
+                        let chosen = now.map_or(key == "folder", |n| n == icon);
+                        Item::action(crate::i18n::t(name), MenuIcon::Lucide(icon), move |_, cx| crate::places::set_drive_place_icon(p.clone(), key, cx)).checked(chosen)
+                    })
+                    .collect();
+                items.push(Item::sub(t!("Simge"), MenuIcon::Lucide(now.unwrap_or(L::Folder)), choices));
+            }
         }
         if !root && cx.global::<crate::settings::Settings>().menu.tags && !cx.global::<crate::tags::Tags>().0.defs.is_empty() {
             items.push(Item::sub(t!("Etiketler"), MenuIcon::Lucide(L::Tag), crate::tags::menu_items(std::slice::from_ref(&path), cx)));
@@ -3068,6 +3258,17 @@ impl Workspace {
                 Item::action(t!("Terminalde yönetici olarak aç"), MenuIcon::Lucide(L::ShieldCheck), with(|_, p, _, _| crate::ctx_menu::open_terminal_admin(p))),
             ]);
         }
+        // Flatten folder, as in the file list's menu (Discord: looked for in the folder tree too); not for a drive's root
+        if cx.global::<crate::settings::Settings>().show_flatten && path.parent().is_some() {
+            items.push(Item::action(
+                t!("Klasörü düzleştir"),
+                MenuIcon::Lucide(L::FolderTree),
+                with(|ws, p, w, cx| {
+                    let view = ws.active_view();
+                    view.update(cx, |v, cx| v.flatten_folder(p, w, cx));
+                }),
+            ));
+        }
         items.extend([
             // our Properties window (a drive gets its own page there)
             Item::action(t!("Özellikler"), MenuIcon::Lucide(L::Wrench), with(|ws, p, _, cx| {
@@ -3075,7 +3276,7 @@ impl Workspace {
             }))
             .bind(MenuCommand::Properties).hint("Alt+Enter"),
             Item::Separator,
-            Item::Sub { hint: None, label: t!("Diğer seçenekleri göster").into(), icon: MenuIcon::Lucide(L::Ellipsis), items: Sub::Pending { key: "more", fallback: None }, click: None },
+            Item::Sub { hint: None, mnemonic: None, label: t!("Diğer seçenekleri göster").into(), icon: MenuIcon::Lucide(L::Ellipsis), items: Sub::Pending { key: "more", fallback: None }, click: None },
         ]);
         // a cloud or WSL place can be taken off the sidebar on its own (it comes back from Settings > Files and folders)
         if self.places.read(cx).cloud.iter().any(|c| c.path == path) {
@@ -3309,7 +3510,9 @@ impl Workspace {
                 // the new window's corner where the pointer is, a little up and left so the tab strip is under it
                 let mut b = window.bounds();
                 b.origin = point(px(at.0 as f32 / scale - 60.), px(at.1 as f32 / scale - 16.));
-                cx.defer(move |cx| crate::open_main_window(Some(loc), None, Some(WindowBounds::Windowed(b)), cx));
+                cx.defer(move |cx| {
+                    crate::open_main_window_in_front_at(Some(loc), Some(WindowBounds::Windowed(b)), cx);
+                });
             }
             None => {}
         }
@@ -3325,7 +3528,9 @@ impl Workspace {
         let mut b = window.bounds();
         b.origin.x += px(48.);
         b.origin.y += px(48.);
-        cx.defer(move |cx| crate::open_main_window(Some(loc), None, Some(WindowBounds::Windowed(b)), cx));
+        cx.defer(move |cx| {
+            crate::open_main_window_in_front_at(Some(loc), Some(WindowBounds::Windowed(b)), cx);
+        });
     }
 
     /// Right-click on Back/Forward: the history as a menu.
@@ -3419,9 +3624,9 @@ impl Workspace {
 
         let suggestions = if self.search_mode { self.render_search_history(p, cx) } else { self.render_suggestions(p, cx) };
         let field: AnyElement = if searching {
-            Input::new(&self.search).appearance(false).cleanable(true).into_any_element()
+            crate::text_menu::input(&self.search).appearance(false).cleanable(true).into_any_element()
         } else if self.editing_address {
-            Input::new(&self.address).appearance(false).into_any_element()
+            crate::text_menu::input(&self.address).appearance(false).into_any_element()
         } else {
             self.render_breadcrumb(&loc, p, cx).into_any_element()
         };
@@ -3586,6 +3791,12 @@ impl Workspace {
 
     /// Command bar above the file list (Files' toolbar): create, clipboard and item commands on
     /// the left; sort, view and the preview pane on the right.
+    /// The line under and over the command bar: with the Windows look in light, Explorer's own grey (`DDE2E6`), else the divider.
+    /// The bookmarks bar's line is the same.
+    pub(super) fn bar_border(&self, p: &Palette, windows_theme: bool) -> Hsla {
+        if !windows_theme || p.dark || self.glass_shown || theme::light_explorer_uses_material() { p.divider } else { gpui_kit::rgb(0xDDE2E6).into() }
+    }
+
     fn render_commandbar(&mut self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         use crate::fluent_menu::{Item, Menu, MenuIcon};
 
@@ -3593,6 +3804,12 @@ impl Workspace {
         let in_folder = tab.location().path().is_some();
         let (sel, _, _) = tab.selection_summary();
         let has_sel = sel > 0;
+        // the Extract button (discussion 677) is for a selection of archives only; worked out only while the button is on, and only for a
+        // selection a glance can take in
+        let archives_sel = has_sel
+            && sel <= 200
+            && cx.global::<crate::settings::Settings>().toolbar_extra.iter().any(|k| k == "extract")
+            && tab.selection_paths().iter().all(|p| rf_archive::is_supported(p));
         // a phone's folder takes a cut, a delete and a paste through Windows' engine (issue 221); its items are not renamed here
         let in_shell = matches!(tab.location(), Location::Shell { .. });
         let writable_sel = has_sel;
@@ -3631,7 +3848,7 @@ impl Workspace {
             let word = look.word_shown(false).then(|| crate::i18n::t_tip(tip).split("  ").next().unwrap_or_default().to_string());
             div()
                 .id(id)
-                .h(px(32.))
+                .h(px(theme::command_button_px()))
                 .when(word.is_none(), |d| d.w(command_width).justify_center())
                 .when(word.is_some(), |d| d.px_2().gap_1p5().text_sm())
                 .flex_shrink_0()
@@ -3660,7 +3877,7 @@ impl Workspace {
             let label: Option<SharedString> = look.word_shown(label.is_some()).then(|| label.map(SharedString::from).unwrap_or_else(|| crate::i18n::t(tip).into()));
             h_flex()
                 .id(id)
-                .h(px(32.))
+                .h(px(theme::command_button_px()))
                 .px_2()
                 .gap_1()
                 .flex_shrink_0()
@@ -3714,10 +3931,18 @@ impl Workspace {
         // chose for it; a button that is off gives nothing, and the lines next to it are tidied away.
         let order = crate::toolbar_layout::order(&cx.global::<crate::settings::Settings>().toolbar_order, windows_theme);
         let mut slots: Vec<Option<AnyElement>> = Vec::with_capacity(order.len());
+        // the buttons after the gap stand at the right (issue 405)
+        let mut slots_right: Vec<Option<AnyElement>> = Vec::new();
+        let mut right_side = false;
         for name in &order {
+            let slots = if right_side { &mut slots_right } else { &mut slots };
             let el: Option<AnyElement> = match name.as_str() {
                 crate::toolbar_layout::SEP => {
                     slots.push(None);
+                    continue;
+                }
+                crate::toolbar_layout::GAP => {
+                    right_side = true;
                     continue;
                 }
                 "new" => on("new").then(|| {
@@ -3821,6 +4046,9 @@ impl Workspace {
                     .into_any_element()
                 }),
                 // (with nothing to offer, no button: issue 443)
+                // (off unless asked for: discussion 677) the archive submenus of the right-click menu, for the selection
+                "compress" => extra("compress").then(|| drop("cb-compress", L::Archive, None, "Sıkıştır", has_sel && in_folder, look("compress"), cx, |_, _| crate::ctx_menu::BarMenu::Compress).into_any_element()),
+                "extract" => extra("extract").then(|| drop("cb-extract", L::FolderOutput, None, "Çıkar", archives_sel, look("extract"), cx, |_, _| crate::ctx_menu::BarMenu::Extract).into_any_element()),
                 "more" => (on("more") && !crate::ctx_menu::more_is_empty(cx.global::<crate::settings::Settings>())).then(|| drop("cb-more", L::Ellipsis, None, "Diğer", in_folder, look("more"), cx, |_, _| crate::ctx_menu::BarMenu::More).into_any_element()),
                 // (in the Explorer look only: in the other one they stand in the right group)
                 "sort" => on("sort").then(|| drop("cb-sort", L::ArrowUpDown, sort_label, "Sırala ve gruplandır", in_folder, look("sort"), cx, |_, _| crate::ctx_menu::BarMenu::Sort).into_any_element()),
@@ -3834,12 +4062,11 @@ impl Workspace {
             }
         }
         let left_group: Vec<AnyElement> = crate::toolbar_layout::tidy(slots).into_iter().map(|el| el.unwrap_or_else(|| sep().into_any_element())).collect();
+        let moved_right: Vec<AnyElement> = crate::toolbar_layout::tidy(slots_right).into_iter().map(|el| el.unwrap_or_else(|| sep().into_any_element())).collect();
         let menu_name = crate::i18n::tx("Özel komutlar", "Custom commands");
-        let bar_border = if !windows_theme || p.dark || self.glass_shown || theme::light_explorer_uses_material() {
-            p.divider
-        } else {
-            gpui_kit::rgb(0xDDE2E6).into()
-        };
+        let bar_border = self.bar_border(p, windows_theme);
+        // under the bookmarks bar its line is the bar's top edge (two lines made the top a pixel thicker)
+        let bookmarks_above = self.picker.is_none() && cx.global::<crate::settings::Settings>().bookmarks_bar;
 
         h_flex()
             .h(px(theme::command_bar_h(windows_theme)))
@@ -3848,7 +4075,7 @@ impl Workspace {
             .when(!windows_theme, |d| d.px_2())
             .gap_0p5()
             .items_center()
-            .when(windows_theme, |d| d.border_t_1())
+            .when(windows_theme && !bookmarks_above, |d| d.border_t_1())
             .border_b_1()
             .border_color(bar_border)
             // the left group, in the order the user put it (Settings > Appearance > Toolbar buttons; issues 373, 248), with their lines
@@ -3869,7 +4096,7 @@ impl Workspace {
                                 .id(("cb-command", i))
                                 .role(Role::Button)
                                 .aria_label(tip.clone())
-                                .h(px(32.))
+                                .h(px(theme::command_button_px()))
                                 .max_w(px(160.))
                                 .flex_shrink_0()
                                 .px_2()
@@ -3898,26 +4125,27 @@ impl Workspace {
                 d.child(
                     h_flex().id("cb-quick-menu")
                         .role(Role::Button).aria_label(menu_name)
-                        .h(px(32.)).px_2().gap_1().flex_shrink_0().items_center()
+                        .h(px(theme::command_button_px())).px_2().gap_1().flex_shrink_0().items_center()
                         .rounded(theme::RADIUS_SM).tab_index(0).cursor_pointer()
                         .hover(|s| s.bg(p.hover)).active(|s| s.bg(p.pressed))
                         .when(!popups_open, |d| d.tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(menu_name).build(w, cx)))
                         .child(Icon::new(L::Layers).size(px(16.)))
                         .child(Icon::new(L::ChevronDown).size(px(12.)).text_color(p.text_secondary))
                         .on_click(move |ev, window, cx| {
-                            let bars = if windows_theme { 60. + 58. } else { 48. + 44. };
+                            let bars = theme::address_row_h(windows_theme) + theme::command_bar_h(windows_theme);
                             let pos = point(ev.position().x - px(14.), theme::TITLEBAR_H + px(bars));
                             crate::fluent_menu::show(Menu { quick: Vec::new(), items: menu_commands.clone() }, pos, window, cx);
                         }),
                 )
             })
             .child(div().flex_1())
+            .children(moved_right)
             .when(has_groups, |d| {
                 let tip = if all_folded { t!("Tüm grupları genişlet") } else { t!("Tüm grupları daralt") };
                 d.child(
                     div()
                         .id("cb-groups")
-                        .h(px(32.))
+                        .h(px(theme::command_button_px()))
                         .w(px(36.))
                         .flex()
                         .items_center()
@@ -3941,7 +4169,7 @@ impl Workspace {
                         "filter" => on("filter").then(|| {
                 div()
                     .id("cb-filter")
-                    .h(px(32.))
+                    .h(px(theme::command_button_px()))
                     .w(command_width)
                     .flex()
                     .items_center()
@@ -3962,7 +4190,7 @@ impl Workspace {
                         "preview" => on("preview").then(|| h_flex().items_center().child(sep()).child({
                 div()
                     .id("cb-preview")
-                    .h(px(32.))
+                    .h(px(theme::command_button_px()))
                     .w(command_width)
                     .flex()
                     .items_center()
@@ -4141,6 +4369,10 @@ impl Workspace {
     pub(crate) fn eject_drive(&mut self, letter: char, window: &mut Window, cx: &mut Context<Self>) {
         let places = self.places.clone();
         cx.spawn_in(window, async move |_, cx| {
+            // every window lets go of the drive first (panes on it go Home, their watchers stop), as when Windows asks: the shell's
+            // own question to us comes back from the eject's thread, and a drive that had just opened in a tab was still held
+            // (issue 622: "Rusty Files reports that the drive is in use", while Explorer's eject worked)
+            let _ = cx.update(|_, cx| release_drive(letter, cx));
             let done = cx
                 .background_executor()
                 .spawn(async move {
@@ -4182,6 +4414,7 @@ impl Workspace {
         let drop_border = p.accent;
         // on the rail only the icon; hovering the rail opens the full sidebar over the content
         let rail = self.sidebar_rail;
+        let metrics = crate::settings::explorer_metrics();
         let icon_px = if rail { 18. } else { 16. };
         let req_px = crate::image_cache::ICON_PX;
         let themed = if !matches!(crate::settings::icon_theme(), crate::settings::IconThemePref::Freedesktop) {
@@ -4284,7 +4517,8 @@ impl Workspace {
             .id(id)
             // A row of the scrolling sidebar never shrinks: squeezed to its least height, a drive's second line ran into the next row.
             .flex_shrink_0()
-            .min_h(px(if windows_theme || rail { 36. } else { 32. }))
+            // (Explorer's measures: its navigation pane's rows 32 px apart and its 12 px text)
+            .min_h(px(if metrics && !rail { 32. } else if windows_theme || rail { 36. } else { 32. }))
             .when(windows_theme, |d| d.pl(if rail { px(8.) } else { px(24.) }).pr_2())
             .when(!windows_theme, |d| d.px_2())
             .py_1()
@@ -4292,7 +4526,7 @@ impl Workspace {
             .items_center()
             .when(rail, |d| d.justify_center())
             .rounded(theme::RADIUS_SM)
-            .text_sm()
+            .map(|d| if metrics { d.text_size(px(12.)) } else { d.text_sm() })
             .relative()
             .when(fluent, |d| d.bg(p.selection).child(theme::selection_pill(p)))
             // while the row moves (the sidebar scrolls) the scene paints the pill itself: the engine's lens would trail the row
@@ -4353,7 +4587,8 @@ impl Workspace {
                 d.child(
                     div()
                         .id((pin_id.clone(), "unpin"))
-                        .size(px(28.))
+                        // (smaller with Explorer's measures, so that the row stays 32 px)
+                        .size(px(if metrics { 24. } else { 28. }))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -4486,8 +4721,8 @@ impl Workspace {
         let sidebar_scrollable = sidebar_scroll.max_offset().y > px(0.);
         // The Windows look's wide scrollbar with its track and arrows only where Windows itself draws scrollbars always (Settings ›
         // Accessibility › Visual effects); otherwise the thin one that shows while scrolling, as Explorer's own and our list's (issue
-        // 419: it stood there wide whatever that setting said).
-        let classic_bar = explorer_look && sidebar_scrollable && rf_win::scrollbars::always_shown();
+        // 419: it stood there wide whatever that setting said). Not on the rail, which keeps no room for it.
+        let classic_bar = explorer_look && !rail && sidebar_scrollable && rf_win::scrollbars::always_shown();
         let header = |t: &'static str| {
             if rail {
                 let d = div().mx_2().my_2().h(px(1.));
@@ -4509,15 +4744,20 @@ impl Workspace {
         }
         let ext_drag = self.sidebar_ext_drag;
         let (drop_bg, drop_border) = (p.selection, p.accent);
+        let metrics = crate::settings::explorer_metrics();
         let mut col = v_flex()
             .id("sidebar")
             .w_full()
             .flex_1()
             .min_h_0()
-            .gap_0p5()
+            // (Explorer's measures: rows one under the other with no gap)
+            .when(!metrics || rail, |d| d.gap_0p5())
             .overflow_y_scroll()
             .track_scroll(&sidebar_scroll)
-            .when(explorer_look, |d| d.pl(px(2.)).pr_2().py_2().scrollbar_width(px(20.)))
+            // (the rail keeps no room for the scrollbar: on a strip 56 px wide those 20 px and the 8 on the right put the icons, the
+            // drives' letters and the dividers off its middle, as in the Open / Save dialog, which starts on the rail)
+            .when(explorer_look && !rail, |d| d.pl(px(2.)).pr_2().py_2().scrollbar_width(px(20.)))
+            .when(explorer_look && rail, |d| d.px(px(2.)).py_2())
             .when(!explorer_look, |d| d.px_2().py_1())
             .on_drag_move::<ExternalPaths>(cx.listener(|this, ev: &DragMoveEvent<ExternalPaths>, _, cx| {
                 if !this.sidebar_ext_drag {
@@ -4535,8 +4775,10 @@ impl Workspace {
         let mut head = v_flex()
             .id("sidebar-pins")
             .w_full()
-            .gap_0p5()
+            .when(!metrics || rail, |d| d.gap_0p5())
             .when(explorer_look, |d| d.flex_shrink_0())
+            // a bookmark dropped on the pinned folders is pinned too (it stays on the bookmarks bar)
+            .on_drop(cx.listener(|this, d: &bookmarks_bar::BookmarkDrag, _, cx| this.pin_bookmark(d, cx)))
             .on_drag_move::<ExternalPaths>(cx.listener(|this, _: &DragMoveEvent<ExternalPaths>, _, cx| {
                 if !this.sidebar_ext_drag {
                     this.sidebar_ext_drag = true;
@@ -4611,6 +4853,9 @@ impl Workspace {
                         if d.ix < i { s.border_b_2().border_color(accent) } else { s.border_t_2().border_color(accent) }
                     })
                     .on_drop(cx.listener(move |this, d: &PinDrag, _, cx| this.move_pin(&d.path, &target_path, cx)))
+                    // a bookmark dropped on a pin is pinned too
+                    .drag_over::<bookmarks_bar::BookmarkDrag>(move |s, _, _, _| s.border_t_2().border_color(accent))
+                    .on_drop(cx.listener(|this, d: &bookmarks_bar::BookmarkDrag, _, cx| this.pin_bookmark(d, cx)))
                     .child(item),
             );
         }
@@ -4654,7 +4899,7 @@ impl Workspace {
             col = col.child(head);
             None
         };
-        // the folder tree stands right under the pinned folders, above the drives and the tags (where the user asked for it: the
+        // the folder tree stands right under the pinned folders, above the drives and the tags (the
         // tree is what one works in, the drives and tags are looked at less often)
         let hidden = cx.global::<crate::settings::Settings>().sidebar_hidden.clone();
         let shown = |k: &str| !hidden.iter().any(|h| h == k);
@@ -4708,9 +4953,11 @@ impl Workspace {
             let loc = Location::Path(path.clone());
             let active = cur == loc;
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string_lossy().into_owned());
+            // (a picture of the user's choice, issue 408)
+            let icon = crate::places::drive_place_icon(&path, cx).unwrap_or(L::Folder);
             col = col.child(self.sidebar_item(
                 ("sb-drive-place", i).into(),
-                L::Folder,
+                icon,
                 theme::kind_color(crate::icons::Category::Folder, p.dark),
                 name,
                 loc,
@@ -4750,7 +4997,41 @@ impl Workspace {
             for (i, l) in libraries.into_iter().enumerate() {
                 let loc = Location::Library { file: l.file.clone(), name: l.name.clone() };
                 let active = cur == loc;
-                col = col.child(self.sidebar_item(("sb-lib", i).into(), L::Library, p.accent, l.name, loc, active, false, None, p, cx, crate::icon_theme::FOLDER_NAMES));
+                // a library opens to its folders as in Explorer's tree (Discussion 710)
+                let open = self.open_libraries.contains(&l.file);
+                let toggle = (!l.folders.is_empty()).then(|| {
+                    let file = l.file.clone();
+                    div()
+                        .id(("sb-lib-open", i))
+                        .size(px(20.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(4.))
+                        .hover(|d| d.bg(p.hover))
+                        .child(Icon::new(if open { L::ChevronDown } else { L::ChevronRight }).size(px(12.)).text_color(p.text_tertiary))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !this.open_libraries.remove(&file) {
+                                this.open_libraries.insert(file.clone());
+                            }
+                            cx.stop_propagation();
+                            cx.notify();
+                        }))
+                        .into_any_element()
+                });
+                // (the chevron stands on the row's right, over it: the row's own extra slot is the line under the name)
+                let row = self.sidebar_item(("sb-lib", i).into(), L::Library, p.accent, l.name, loc, active, false, None, p, cx, crate::icon_theme::FOLDER_NAMES);
+                col = col.child(div().relative().child(row).children(toggle.map(|t| div().absolute().right(px(10.)).top_0().bottom_0().flex().items_center().child(t))));
+                if open {
+                    for (j, folder) in l.folders.iter().enumerate() {
+                        let floc = Location::Path(folder.clone());
+                        let factive = cur == floc;
+                        let name = rf_core::history::display_name(folder);
+                        let row = self.sidebar_item(("sb-lib-f", i * 1000 + j).into(), L::Folder, p.text_secondary, name, floc, factive, false, None, p, cx, crate::icon_theme::FOLDER_NAMES);
+                        col = col.child(div().pl(px(16.)).child(row));
+                    }
+                }
             }
         }
         let network = self.places.read(cx).network.clone();
@@ -4768,7 +5049,7 @@ impl Workspace {
             }
         }
         // The tags are known at once, the pins and drives above them a moment later: drawn before those, the coloured tag rows stood
-        // at the top of the sidebar for the first 90 ms of a cold start and then jumped down (seen frame by frame: a user's report of
+        // at the top of the sidebar for the first 90 ms of a cold start and then jumped down (seen frame by frame:
         // a red and blue flash when a folder is opened with the app closed). They wait for the places.
         let tag_defs = if shown("tags") && places_loaded { cx.global::<crate::tags::Tags>().0.defs.clone() } else { Vec::new() };
         if !tag_defs.is_empty() {
@@ -4797,7 +5078,8 @@ impl Workspace {
             col = col.child(self.sidebar_item(
                 "sb-downloads".into(),
                 L::ArrowDownToLine,
-                crate::downloads_view::ember(),
+                // in the accent like the other places' icons (HyperDownload issue 1), not the add-on's own ember
+                p.accent,
                 "HyperDownload".into(),
                 Location::Downloads,
                 cur == Location::Downloads,
@@ -4808,7 +5090,8 @@ impl Workspace {
                 &["folder-downloads", "user-downloads"],
             ));
         }
-        col = col.child(self.sidebar_item(
+        // (it can be left out, Settings › Appearance › Sidebar sections: discussion 720)
+        col = col.when(shown("recycle"), |col| col.child(self.sidebar_item(
             "sb-recycle".into(),
             L::Trash,
             p.text_secondary,
@@ -4820,7 +5103,7 @@ impl Workspace {
             p,
             cx,
             &["user-trash"],
-        ));
+        )));
         let settings = self.sidebar_item(
             "sb-settings".into(),
             L::Settings,
@@ -4849,9 +5132,9 @@ impl Workspace {
                     .child(col)
                     // the folder tree's sideways bar, while a deep row has the tree moved or able to move (issue 359)
                     .children((!rail).then(|| self.tree_sideways_bar(if classic_bar { 20. } else { 0. }, scrollbar_thumb, scrollbar_thumb_hover, cx)).flatten())
-                    // the Windows look's scrollbar, only while there is something to scroll (issue 229: it stood there with nothing to
-                    // scroll, a thumb drawn on an empty track)
-                    .when(explorer_look && sidebar_scrollable && !classic_bar, |d| {
+                    // the thin scrollbar, in every look, only while there is something to scroll (issue 229: it stood there with nothing
+                    // to scroll, a thumb drawn on an empty track; issue 419: outside the Windows look the sidebar had none at all)
+                    .when(sidebar_scrollable && !classic_bar, |d| {
                         d.child(
                             gpui_kit::component::scroll::Scrollbar::vertical(&sidebar_scroll)
                                 .id(if rail { "sidebar-scrollbar-rail" } else { "sidebar-scrollbar" })
@@ -5298,9 +5581,37 @@ pub(crate) fn drop_files_then(paths: &ExternalPaths, dest: PathBuf, cx: &mut App
     if rf_win::dnd::is_invalid_drop_as(&sources, &dest, crate::ops::drop_transfer(&sources, &dest, ctrl, shift)) {
         return;
     }
-    let sources = hold_archiver_drop(sources, &std::env::temp_dir());
+    let (sources, held) = hold_archiver_drop(sources, &std::env::temp_dir());
     let kind = crate::ops::drop_transfer(&sources, &dest, ctrl, shift);
-    crate::status_center::transfer_then(cx, kind, sources, dest, move |_, cx| after(cx));
+    let count = sources.len();
+    crate::status_center::transfer_then(cx, kind, sources, dest, move |arrived, cx| {
+        // what was kept for the transfer goes once every item has arrived (a Discord report, 2026-12-01: 20.7 GB of a game's
+        // extracted files stayed in TEMP after they had been copied to another drive). A transfer that did not finish leaves them
+        // for a day (`sweep_old_drops`): the archiver's own copy is gone by then.
+        if let Some(here) = held.filter(|_| arrived.len() >= count) {
+            std::thread::spawn(move || match std::fs::remove_dir_all(&here) {
+                Ok(()) => log::info!("drop from an archiver: {} cleaned up", here.display()),
+                Err(e) => log::warn!("drop from an archiver: could not clean up {}: {e}", here.display()),
+            });
+        }
+        after(cx)
+    });
+}
+
+/// The folder under TEMP where drops from archivers are kept (see [`hold_archiver_drop`]).
+fn drops_dir(temp: &Path) -> PathBuf {
+    temp.join("rustyfiles-drops")
+}
+
+/// Removes the drops kept more than a day ago: what a transfer that never finished left there (at every start and before a new
+/// drop is kept).
+pub(crate) fn sweep_old_drops(temp: &Path) {
+    let Ok(old) = std::fs::read_dir(drops_dir(temp)) else { return };
+    for e in old.flatten() {
+        if e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|a| a > std::time::Duration::from_secs(24 * 3600))) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
 }
 
 /// Archivers hand a drop the files they extracted into a folder of their own under TEMP (7-Zip `7zE…`, WinRAR `Rar$DRa…`) and delete
@@ -5308,8 +5619,9 @@ pub(crate) fn drop_files_then(paths: &ExternalPaths, dest: PathBuf, cx: &mut App
 /// system cannot find the file specified" (issue 139, 131). So while the drop is still going on such files are kept in rustyfiles'
 /// own folder under TEMP, hard-linked (instant on the same volume, and the file lives on when the archiver deletes its name) or else
 /// copied, and the transfer takes them from there. Anything else is returned as it was: a user's own files are never touched.
-fn hold_archiver_drop(sources: Vec<PathBuf>, temp: &Path) -> Vec<PathBuf> {
-    // (TEMP can be written short, `C:\Users\OZERO~1\...`, by one side and long by the other: both are compared in their long form)
+/// Returns the items to transfer and the folder they were kept in (to remove once they have arrived), if any.
+fn hold_archiver_drop(sources: Vec<PathBuf>, temp: &Path) -> (Vec<PathBuf>, Option<PathBuf>) {
+    // (TEMP can be written short, `C:\Users\ALEXAN~1\...`, by one side and long by the other: both are compared in their long form)
     let long = |p: &Path| -> PathBuf {
         std::fs::canonicalize(p).map_or_else(|_| p.to_path_buf(), |c| PathBuf::from(c.to_string_lossy().trim_start_matches(r"\\?\").to_string()))
     };
@@ -5324,31 +5636,29 @@ fn hold_archiver_drop(sources: Vec<PathBuf>, temp: &Path) -> Vec<PathBuf> {
         })
     };
     if sources.is_empty() || !sources.iter().all(|p| from_archiver(p)) {
-        return sources;
+        return (sources, None);
     }
-    let base = temp.join("rustyfiles-drops");
-    // (the drops of earlier days: whatever a transfer left there, links that cost no room, or copies)
-    if let Ok(old) = std::fs::read_dir(&base) {
-        for e in old.flatten() {
-            if e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|a| a > std::time::Duration::from_secs(24 * 3600))) {
-                let _ = std::fs::remove_dir_all(e.path());
-            }
-        }
-    }
+    let base = drops_dir(temp);
+    sweep_old_drops(temp);
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let here = base.join(stamp.to_string());
     let mut held = Vec::with_capacity(sources.len());
     for src in &sources {
-        let Some(name) = src.file_name() else { return sources };
+        let Some(name) = src.file_name() else {
+            let _ = std::fs::remove_dir_all(&here);
+            return (sources, None);
+        };
         let to = here.join(name);
         if let Err(e) = keep_tree(src, &to) {
             log::warn!("drop from an archiver: could not keep {}: {e}; the transfer takes it from where it is", src.display());
-            return sources;
+            // (what was kept so far would only take room)
+            let _ = std::fs::remove_dir_all(&here);
+            return (sources, None);
         }
         held.push(to);
     }
     log::info!("drop from an archiver: {} item(s) kept in {}", held.len(), here.display());
-    held
+    (held, Some(here))
 }
 
 /// `from` (a file or a folder) at `to`: files hard-linked, else copied; folders made and filled.
@@ -5459,8 +5769,10 @@ mod archiver_drop_tests {
         std::fs::create_dir_all(seven.join("folder")).unwrap();
         std::fs::write(seven.join("doc.txt"), b"inside the archive").unwrap();
         std::fs::write(seven.join("folder").join("deep.txt"), b"deeper").unwrap();
-        let held = hold_archiver_drop(vec![seven.join("doc.txt"), seven.join("folder")], &temp);
+        let (held, here) = hold_archiver_drop(vec![seven.join("doc.txt"), seven.join("folder")], &temp);
         assert!(held.iter().all(|p| p.starts_with(temp.join("rustyfiles-drops"))), "{held:?}");
+        let here = here.expect("kept in a folder of its own");
+        assert!(held.iter().all(|p| p.starts_with(&here)), "the folder to clean up holds them all");
         // the archiver deletes its folder when the drop returns: what the transfer will read is still there
         std::fs::remove_dir_all(&seven).unwrap();
         assert_eq!(std::fs::read(&held[0]).unwrap(), b"inside the archive");
@@ -5469,9 +5781,29 @@ mod archiver_drop_tests {
         let own = temp.join("mine").join("notes.txt");
         std::fs::create_dir_all(own.parent().unwrap()).unwrap();
         std::fs::write(&own, b"x").unwrap();
-        assert_eq!(hold_archiver_drop(vec![own.clone()], &temp), vec![own.clone()]);
+        assert_eq!(hold_archiver_drop(vec![own.clone()], &temp), (vec![own.clone()], None));
         // and so does a drop that mixes the two
-        assert_eq!(hold_archiver_drop(vec![own.clone(), temp.join("7zEother").join("a")], &temp).len(), 2);
+        assert_eq!(hold_archiver_drop(vec![own.clone(), temp.join("7zEother").join("a")], &temp).0.len(), 2);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    /// A drop kept more than a day ago goes at the next sweep (every start); today's stays.
+    #[test]
+    fn drops_older_than_a_day_are_swept() {
+        let temp = std::env::temp_dir().join(format!("rf-archsweep-{}", std::process::id()));
+        let (old, new) = (super::drops_dir(&temp).join("1"), super::drops_dir(&temp).join("2"));
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::write(old.join("big.bin"), b"x").unwrap();
+        let two_days = std::time::SystemTime::now() - std::time::Duration::from_secs(48 * 3600);
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // (a folder opens only with FILE_FLAG_BACKUP_SEMANTICS; FILE_WRITE_ATTRIBUTES is what setting its time needs)
+            std::fs::OpenOptions::new().access_mode(0x100).custom_flags(0x0200_0000).open(&old).unwrap().set_modified(two_days).unwrap();
+        }
+        super::sweep_old_drops(&temp);
+        assert!(!old.exists(), "the old drop is gone");
+        assert!(new.exists(), "today's stays");
         let _ = std::fs::remove_dir_all(&temp);
     }
 }
@@ -5787,6 +6119,8 @@ impl Render for Workspace {
                 BackdropPref::Mica => WindowBackgroundAppearance::MicaBackdrop,
                 BackdropPref::MicaAlt => WindowBackgroundAppearance::MicaAltBackdrop,
                 BackdropPref::Acrylic => WindowBackgroundAppearance::Blurred,
+                // with "ClearType text" an opaque window, which is what lets GPUI draw ClearType text (from the next time it opens)
+                BackdropPref::Solid if crate::settings::solid_cleartype() => WindowBackgroundAppearance::Opaque,
                 // opaque surface painted by the palette; keep Mica under it so a switch back is instant
                 BackdropPref::Solid => WindowBackgroundAppearance::MicaBackdrop,
                 // The glass is a second DirectComposition target behind the scene, so the scene must become see-through, but only once the
@@ -5846,13 +6180,16 @@ impl Render for Workspace {
             plus_claimed: self.plus_lens_claimed,
         };
         let toolbar = self.render_toolbar(&p, cx);
+        let bookmarks_bar = self.render_bookmarks_bar(&p, window, cx);
         // the command bar acts on folder contents: not on Home, Settings, the Recycle Bin…
         // (the Windows look keeps it on Home too, greyed out as Explorer's is: it went away and the page jumped up, issue 229)
         let explorer_look = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
         let show_commandbar = matches!(self.active_tab().read(cx).location(), Location::Path(_) | Location::Search { .. } | Location::Library { .. } | Location::Tag(_) | Location::Shell { .. })
             || (explorer_look && matches!(self.active_tab().read(cx).location(), Location::Home));
         let commandbar = (show_commandbar && show_toolbar).then(|| self.render_commandbar(&p, cx).into_any_element());
-        let (top_commandbar, content_commandbar) = if windows_theme { (commandbar, None) } else { (None, commandbar) };
+        // (Settings › "The command bar over the list only" keeps it over the list in the Windows look too, clear of the sidebar)
+        let over_list = cx.global::<crate::settings::Settings>().commandbar_over_list;
+        let (top_commandbar, content_commandbar) = if windows_theme && !over_list { (commandbar, None) } else { (None, commandbar) };
         let filter_strip = self.render_filter_bar(&p, window, cx);
         // Adaptive layout (as Files does): a narrow window gives the list its room first by
         // hiding the preview, then the sidebar. The settings themselves are not changed.
@@ -5899,8 +6236,7 @@ impl Render for Workspace {
         }
         self.assign_settings_lens(plan.settings_owner, cx);
         // The full sidebar over the content, while the pointer is on the rail or on it. It comes out of the rail on a SPRING and goes
-        // back in quickly (the user, of the Open window: "buraya hızlı bir animasyon ekle ... spring animasyonu olması gerektiğini
-        // unutma"): until then it was there, or not, from one frame to the next.
+        // back in quickly: until then it was there, or not, from one frame to the next.
         let peek_wanted = show_sidebar && self.sidebar_rail && (self.rail_peek[0] || self.rail_peek[1]);
         if peek_wanted != self.rail_peek_open {
             self.rail_peek_open = peek_wanted;
@@ -5942,6 +6278,9 @@ impl Render for Workspace {
                 .border_color(p.border)
                 .rounded_r(theme::RADIUS)
                 .shadow_lg()
+                // the content under it gets no hover, drag or press while it is out (Discord, 2026-11-30: a folder's details card,
+                // the splitter's cursor and a marquee showed through it)
+                .occlude()
                 .on_hover(cx.listener(|this, h: &bool, _, cx| {
                     this.rail_peek[1] = *h;
                     cx.notify();
@@ -6083,7 +6422,27 @@ impl Render for Workspace {
                 let side_by_side = cx.global::<crate::settings::Settings>().dual_pane_vertical;
                 // (a share the file holds that is no number, or out of range, is the middle)
                 let split = Some(cx.global::<crate::settings::Settings>().dual_pane_split).filter(|s| s.is_finite()).map_or(0.5, |s| s.clamp(SPLIT_MIN, SPLIT_MAX));
+                let show_paths = cx.global::<crate::settings::Settings>().dual_pane_paths;
                 let pane = |view: Entity<FolderView>, is_right: bool, active: bool, cx: &mut Context<Self>| {
+                    // the pane's own folder above it (Discussion 732): the address bar shows only the active pane's
+                    let path_strip = show_paths.then(|| {
+                        let v = view.read(cx);
+                        let text = v.location().path().map(|p| p.display().to_string()).unwrap_or_else(|| v.title(cx));
+                        div()
+                            .flex_none()
+                            .h(px(24.))
+                            .px_3()
+                            .flex()
+                            .items_center()
+                            .border_b_1()
+                            .border_color(p.divider)
+                            .text_xs()
+                            .text_color(if active { p.text } else { p.text_secondary })
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(text)
+                    });
                     div()
                         // the first pane has its share, the second what is left
                         .map(|d| match (is_right, side_by_side) {
@@ -6103,7 +6462,8 @@ impl Render for Workspace {
                             }
                             this.set_active_pane(is_right, cx)
                         }))
-                        .child(view)
+                        .when_some(path_strip, |d, strip| d.flex().flex_col().child(strip).child(div().flex_1().min_h_0().child(view.clone())))
+                        .when(!show_paths, |d| d.child(view.clone()))
                         .when(active, |d| {
                             d.child(div().absolute().top_0().left_0().right_0().h(px(2.)).bg(p.accent))
                         })
@@ -6216,8 +6576,13 @@ impl Render for Workspace {
                 )
         });
         let preview = if pane_shown && !preview_bottom {
-            let target = self.active_tab().read(cx).preview_target();
-            self.preview.update(cx, |pv, cx| pv.set_target(target, cx));
+            // The pane keeps what it shows while a name is edited: a preview handler loading the next item (Tab goes on to its
+            // name) takes the keyboard, and the rename box closed (issue 653: Tab renaming stopped with the preview pane open). It
+            // follows once the rename ends.
+            if self.active_tab().read(cx).renaming.is_none() {
+                let target = self.active_tab().read(cx).preview_target();
+                self.preview.update(cx, |pv, cx| pv.set_target(target, cx));
+            }
             Some(
                 div()
                     .w(px(self.preview_w))
@@ -6307,7 +6672,9 @@ impl Render for Workspace {
                 let mut b = window.bounds();
                 b.origin.x += px(36.);
                 b.origin.y += px(36.);
-                cx.defer(move |cx| crate::open_main_window(Some(loc), None, Some(WindowBounds::Windowed(b)), cx));
+                cx.defer(move |cx| {
+                    crate::open_main_window_in_front_at(Some(loc), Some(WindowBounds::Windowed(b)), cx);
+                });
             }))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
                 let i = this.active;
@@ -6321,6 +6688,15 @@ impl Render for Workspace {
                 let n = this.tabs.len();
                 this.activate((this.active + n - 1) % n, window, cx)
             }))
+            .on_action(cx.listener(|this, _: &SelectTab1, window, cx| this.select_tab_number(1, window, cx)))
+            .on_action(cx.listener(|this, _: &SelectTab2, window, cx| this.select_tab_number(2, window, cx)))
+            .on_action(cx.listener(|this, _: &SelectTab3, window, cx| this.select_tab_number(3, window, cx)))
+            .on_action(cx.listener(|this, _: &SelectTab4, window, cx| this.select_tab_number(4, window, cx)))
+            .on_action(cx.listener(|this, _: &SelectTab5, window, cx| this.select_tab_number(5, window, cx)))
+            .on_action(cx.listener(|this, _: &SelectTab6, window, cx| this.select_tab_number(6, window, cx)))
+            .on_action(cx.listener(|this, _: &SelectTab7, window, cx| this.select_tab_number(7, window, cx)))
+            .on_action(cx.listener(|this, _: &SelectTab8, window, cx| this.select_tab_number(8, window, cx)))
+            .on_action(cx.listener(|this, _: &SelectTab9, window, cx| this.select_tab_number(9, window, cx)))
             .on_action(cx.listener(|this, _: &ReopenClosedTab, window, cx| {
                 if let Some(loc) = this.closed.pop() {
                     this.open_tab(loc, window, cx);
@@ -6428,6 +6804,7 @@ impl Render for Workspace {
             .children(backdrop_layers)
             .child(titlebar)
             .child(toolbar)
+            .children(bookmarks_bar)
             .children(top_commandbar)
             .child(
                 h_flex()
@@ -6515,6 +6892,15 @@ impl Render for Workspace {
                                     let nav = matches!(k.key.as_str(), "up" | "down" | "left" | "right" | "home" | "end" | "pageup" | "pagedown");
                                     if nav && !s.name.read(cx).focus_handle(cx).is_focused(window) {
                                         s.touched.set(true);
+                                    }
+                                    // Tab in the name box: the list's own Tab binding belongs to the list's key context, which the box
+                                    // is not in, so the key reaches this listener; the box goes on round the dialog as the list does
+                                    // (issue 389's dialog: the list, then the name box).
+                                    if k.key == "tab" && !k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform {
+                                        if s.name.read(cx).focus_handle(cx).is_focused(window) {
+                                            cx.stop_propagation();
+                                            this.cycle_focus(!k.modifiers.shift, window, cx);
+                                        }
                                     }
                                     // (Escape in the name box; in the list it is the list's, which tells us: FolderEvent::Escape)
                                     if k.key == "escape" && !k.modifiers.modified() && s.name.read(cx).focus_handle(cx).is_focused(window) {
@@ -6719,11 +7105,17 @@ enum Pane {
     Address,
     Tree,
     List,
+    /// The Open / Save dialog's name box, only in a window that is one.
+    Name,
 }
 
-/// The pane after `here` (`forward`) or before it, round; the tree is skipped when it is not on screen.
-fn next_pane(here: Pane, forward: bool, tree: bool) -> Pane {
-    let order: Vec<Pane> = [Pane::Address, Pane::Tree, Pane::List].into_iter().filter(|p| *p != Pane::Tree || tree).collect();
+/// The pane after `here` (`forward`) or before it, round; the tree is skipped when it is not on screen, and the name box when the
+/// window is not the Open / Save dialog.
+fn next_pane(here: Pane, forward: bool, tree: bool, picker: bool) -> Pane {
+    let order: Vec<Pane> = [Pane::Address, Pane::Tree, Pane::List, Pane::Name]
+        .into_iter()
+        .filter(|p| (*p != Pane::Tree || tree) && (*p != Pane::Name || picker))
+        .collect();
     let i = order.iter().position(|p| *p == here).unwrap_or(order.len() - 1);
     let n = order.len();
     order[if forward { (i + 1) % n } else { (i + n - 1) % n }]
@@ -6735,13 +7127,24 @@ mod pane_tests {
 
     #[test]
     fn tab_goes_round_the_address_bar_the_tree_and_the_list() {
-        assert_eq!(next_pane(Pane::List, true, true), Pane::Address);
-        assert_eq!(next_pane(Pane::Address, true, true), Pane::Tree);
-        assert_eq!(next_pane(Pane::Tree, true, true), Pane::List);
-        assert_eq!(next_pane(Pane::List, false, true), Pane::Tree);
-        assert_eq!(next_pane(Pane::Address, false, true), Pane::List);
-        assert_eq!(next_pane(Pane::Address, true, false), Pane::List, "no tree on screen: it is skipped");
-        assert_eq!(next_pane(Pane::List, false, false), Pane::Address);
+        assert_eq!(next_pane(Pane::List, true, true, false), Pane::Address);
+        assert_eq!(next_pane(Pane::Address, true, true, false), Pane::Tree);
+        assert_eq!(next_pane(Pane::Tree, true, true, false), Pane::List);
+        assert_eq!(next_pane(Pane::List, false, true, false), Pane::Tree);
+        assert_eq!(next_pane(Pane::Address, false, true, false), Pane::List);
+        assert_eq!(next_pane(Pane::Address, true, false, false), Pane::List, "no tree on screen: it is skipped");
+        assert_eq!(next_pane(Pane::List, false, false, false), Pane::Address);
+    }
+
+    /// The Open / Save dialog: from the list Tab goes to the name box, as in Windows' own dialog, and Shift+Tab from the box back to
+    /// the list.
+    #[test]
+    fn in_the_dialog_tab_from_the_list_reaches_the_name_box() {
+        assert_eq!(next_pane(Pane::List, true, true, true), Pane::Name);
+        assert_eq!(next_pane(Pane::List, true, false, true), Pane::Name);
+        assert_eq!(next_pane(Pane::Name, false, true, true), Pane::List);
+        assert_eq!(next_pane(Pane::Name, true, false, true), Pane::Address, "the box is the last stop: it goes round");
+        assert_eq!(next_pane(Pane::Address, false, true, true), Pane::Name);
     }
 }
 
@@ -6787,5 +7190,58 @@ mod hidden_places_tests {
         let paths: Vec<_> = shown.iter().map(|p| p.path.to_string_lossy().into_owned()).collect();
         assert_eq!(paths, [r"C:\Users\u\Proton Drive", r"\wsl.localhost\Ubuntu"], "the case of a path does not matter");
         assert_eq!(visible_places(all, &[]).len(), 3);
+    }
+}
+
+/// Target tab index for Ctrl+1..9 (`num` in 1..=9), or `None` when disabled or out of range.
+pub(crate) fn tab_index_for_number(num: usize, tab_count: usize, enabled: bool, ctrl_9_last_tab: bool) -> Option<usize> {
+    if !enabled || tab_count == 0 || !(1..=9).contains(&num) {
+        return None;
+    }
+    if num == 9 && ctrl_9_last_tab {
+        Some(tab_count - 1)
+    } else {
+        let ix = num - 1;
+        (ix < tab_count).then_some(ix)
+    }
+}
+
+#[cfg(test)]
+mod ctrl_number_tab_tests {
+    use super::tab_index_for_number;
+
+    #[test]
+    fn disabled_returns_none_for_all_numbers() {
+        for num in 1..=9 {
+            assert_eq!(tab_index_for_number(num, 12, false, true), None);
+            assert_eq!(tab_index_for_number(num, 12, false, false), None);
+        }
+    }
+
+    #[test]
+    fn numbers_one_to_eight_jump_to_matching_tab_when_in_range() {
+        for num in 1..=8 {
+            assert_eq!(tab_index_for_number(num, 8, true, true), Some(num - 1));
+            assert_eq!(tab_index_for_number(num, 8, true, false), Some(num - 1));
+        }
+        assert_eq!(tab_index_for_number(4, 3, true, true), None);
+        assert_eq!(tab_index_for_number(8, 5, true, false), None);
+    }
+
+    #[test]
+    fn ctrl_9_respects_last_tab_option() {
+        assert_eq!(tab_index_for_number(9, 3, true, true), Some(2));
+        assert_eq!(tab_index_for_number(9, 12, true, true), Some(11));
+        assert_eq!(tab_index_for_number(9, 5, true, false), None);
+        assert_eq!(tab_index_for_number(9, 8, true, false), None);
+        assert_eq!(tab_index_for_number(9, 9, true, false), Some(8));
+        assert_eq!(tab_index_for_number(9, 12, true, false), Some(8));
+    }
+
+    #[test]
+    fn edge_cases_return_none() {
+        assert_eq!(tab_index_for_number(1, 0, true, true), None);
+        assert_eq!(tab_index_for_number(0, 5, true, true), None);
+        assert_eq!(tab_index_for_number(10, 12, true, true), None);
     }
 }

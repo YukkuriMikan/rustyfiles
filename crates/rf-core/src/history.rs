@@ -419,7 +419,10 @@ pub fn clean_path(p: &Path) -> PathBuf {
         let mut it = body.split(B).filter(|x| !x.is_empty());
         match (it.next(), it.next()) {
             (Some(server), Some(share)) => {
-                let after_share = body.find(share).map_or(body.len(), |i| i + share.len());
+                // look for the share after the server: a share whose name is part of the server's
+                // (`\\wsl.localhost\wsl`, `\\nas\a`) would otherwise be found inside the server name
+                let after_server = body.find(server).map_or(body.len(), |i| i + server.len());
+                let after_share = body[after_server..].find(share).map_or(body.len(), |i| after_server + i + share.len());
                 (format!("{B}{B}{server}{B}{share}"), body[after_share..].to_string())
             }
             (Some(server), None) => return PathBuf::from(format!("{B}{B}{server}")),
@@ -467,6 +470,11 @@ mod clean_tests {
         assert_eq!(c("//server/share/a/b/"), "||server|share|a|b");
         assert_eq!(c("||server|share".replace('|', "\\").as_str()), "||server|share");
         assert_eq!(c("||server".replace('|', "\\").as_str()), "||server");
+        // a share named like a part of the server: a WSL distro called "wsl", a share "a" on "nas"
+        assert_eq!(c("||wsl.localhost|wsl".replace('|', "\\").as_str()), "||wsl.localhost|wsl");
+        assert_eq!(c("||wsl.localhost|wsl|home|dev".replace('|', "\\").as_str()), "||wsl.localhost|wsl|home|dev");
+        assert_eq!(c("||wsl$|wsl|home".replace('|', "\\").as_str()), "||wsl$|wsl|home");
+        assert_eq!(c("||nas|a|b".replace('|', "\\").as_str()), "||nas|a|b");
         assert_eq!(c("ftp://host/a/b"), "ftp://host/a/b");
         assert_eq!(c("shell:Downloads"), "shell:Downloads");
         assert_eq!(c("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"), "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}");
@@ -517,8 +525,8 @@ mod search_ms_tests {
 
     #[test]
     fn search_links_open_a_search() {
-        let l = Location::from_search_ms("search-ms:query=rapor&crumb=location:C%3A%5CUsers%5Cozero");
-        assert_eq!(l, Some(Location::Search { root: PathBuf::from(r"C:\Users\ozero"), query: "rapor".into() }));
+        let l = Location::from_search_ms("search-ms:query=rapor&crumb=location:C%3A%5CUsers%5Calex");
+        assert_eq!(l, Some(Location::Search { root: PathBuf::from(r"C:\Users\alex"), query: "rapor".into() }));
         // plain path, other parameters, a spaced query, the first location wins
         let l = Location::from_search_ms(r#""search-ms:displayname=Ara&crumb=location:D:\İş Klasörü&query=yıl+sonu%20raporu&crumb=location:E:\""#);
         assert_eq!(l, Some(Location::Search { root: PathBuf::from(r"D:\İş Klasörü"), query: "yıl sonu raporu".into() }));

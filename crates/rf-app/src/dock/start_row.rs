@@ -123,7 +123,7 @@ impl StartView {
     /// units times the dock's size) with the panel's input in it, at the rectangle `layout.field`. `alpha` is 0 until the glass runs (the
     /// island's own field is the one seen until then).
     ///
-    /// A user's report: the word and the place to type moved when the field was pressed. The kit's input stood 10 px in from its
+    /// The word and the place to type moved when the field was pressed. The kit's input stood 10 px in from its
     /// own edge, drew its text at 14 px whatever the dock's size, and its placeholder in the theme's muted colour. So the input is
     /// given the dock's text size, its inset is taken back, and the word is drawn here, as the island draws it, while nothing is typed
     /// (the input's own placeholder is empty in this row, `sync_placeholder`). `grow` is the glass's progress: the field widens by it.
@@ -154,7 +154,7 @@ impl StartView {
                         .flex_1()
                         .min_w_0()
                         .ml(px(-crate::dock::grow_head::INPUT_INSET))
-                        .child(gpui_kit::component::Sizable::with_size(Input::new(&self.input).appearance(false), gpui_kit::component::Size::Size(px(16. * k)))),
+                        .child(gpui_kit::component::Sizable::with_size(crate::text_menu::input(&self.input).appearance(false), gpui_kit::component::Size::Size(px(16. * k)))),
                 ),
             )
     }

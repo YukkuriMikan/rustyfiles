@@ -327,7 +327,7 @@ static ROLE: std::sync::OnceLock<Role> = std::sync::OnceLock::new();
 
 /// Whether this process takes Win+E alone: rustyfiles is the default file manager, and (in the file manager's process) no dock runs.
 ///
-/// WHY (issue 44, and on the owner's PC too): Windows 11 26H2 and 25H2 are given a new Win+E path that starts File Explorer directly,
+/// WHY (issue 44): Windows 11 26H2 and 25H2 are given a new Win+E path that starts File Explorer directly,
 /// without the registry key the default-file-manager setting writes (Directory Opus has the same trouble; their forum names a feature
 /// flag, 63202390). Catching the chord with the keyboard layer is what still works, as long as a rustyfiles process runs.
 pub fn win_e_wanted(role: Role, default_fm: bool, dock_enabled: bool) -> bool {

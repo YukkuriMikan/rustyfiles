@@ -335,6 +335,10 @@ impl Throttle {
         self.stamps.push(now_ms);
         true
     }
+
+    pub fn reset(&mut self) {
+        self.stamps.clear();
+    }
 }
 
 #[cfg(test)]

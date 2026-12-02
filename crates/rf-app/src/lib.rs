@@ -1,6 +1,7 @@
 //! rustyfiles ve DirectLook'un ortak kodu; iki program da bu kütüphaneyi kullanır.
 
 mod actions;
+mod state_api;
 mod aliases;
 mod app_icon;
 mod background;
@@ -8,6 +9,7 @@ mod cut_marks;
 pub mod bench;
 mod fast_start;
 mod bench_view;
+mod brand;
 mod settings_transfer;
 mod donate;
 mod ferry;
@@ -17,7 +19,9 @@ mod hyperdownload;
 mod hd_history;
 mod downloads_view;
 mod archive_view;
+mod bookmarks;
 mod bulk_rename;
+mod calc;
 mod command_palette;
 mod conflict_dialog;
 mod ctx_menu;
@@ -33,6 +37,7 @@ mod liquid;
 mod layout_panel;
 mod git_ui;
 mod prompt;
+mod text_menu;
 mod prop_chooser;
 mod hash_panel;
 mod i18n;
@@ -211,6 +216,11 @@ pub(crate) enum DialogReg {
 pub(crate) fn dialog_registration(mode: DialogReg) -> anyhow::Result<bool> {
     use rf_win::dialog_reg as reg;
     let root = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or_else(|| anyhow::anyhow!("no LOCALAPPDATA"))?).join("rustyfiles").join("dialog");
+    // nothing of ours registered and no copies kept: nothing to follow, and no folder is made (issue 657: the portable copy made
+    // %LocalAppData%\rustyfiles at every start)
+    if mode == DialogReg::Follow && !root.exists() && !reg::any_ours(reg::CLASSES) {
+        return Ok(false);
+    }
     let _ = std::fs::create_dir_all(&root);
     let _lock = FileLock::take(&root.join(".lock"));
     let dll = if mode == DialogReg::Enable || reg::any_ours(reg::CLASSES) { dialog_copy(&root) } else { None };
@@ -385,9 +395,33 @@ pub fn open_main_window_made(
 /// (`rf_win::switcher::activate`): the plain call, then the thread-input route, and a flash of its taskbar button when Windows
 /// still refuses. No key is sent.
 pub fn open_main_window_in_front(start: Option<Location>, cx: &mut App) -> Option<rf_win::switcher::activate::Outcome> {
-    let handle = open_main_window_handle(start, None, None, cx)?;
+    open_main_window_in_front_at(start, None, cx)
+}
+
+/// [`open_main_window_in_front`] at explicit `bounds` (issue 658: "Open in New Window" from Save/Open
+/// modals and workspace actions must transfer both Win32 foreground and GPUI focus to the new window).
+pub fn open_main_window_in_front_at(
+    start: Option<Location>,
+    bounds: Option<WindowBounds>,
+    cx: &mut App,
+) -> Option<rf_win::switcher::activate::Outcome> {
+    let (handle, ws) = open_main_window_handle(start, None, bounds, cx)?;
     let hwnd = handle.update(cx, |_, window, _| look::window::hwnd_of(window)).ok().filter(|h| *h != 0)?;
-    Some(rf_win::switcher::activate::activate(&mut rf_win::switcher::activate::Win32Ops, hwnd))
+    let outcome = rf_win::switcher::activate::activate(&mut rf_win::switcher::activate::Win32Ops, hwnd);
+    let _ = handle.update(cx, |_, window, _| {
+        let ws = ws.clone();
+        // Once the first frame draws (and any closing context-menu popup finishes destroying on the
+        // next loop turn), ensure the new window keeps foreground if our app still owns it and focus
+        // its active folder view so keyboard input works right away.
+        window.on_next_frame(move |window, cx| {
+            let hwnd = look::window::hwnd_of(window);
+            if hwnd != 0 && !rf_win::window::is_foreground(hwnd) && rf_win::window::app_in_front() {
+                rf_win::switcher::activate::activate(&mut rf_win::switcher::activate::Win32Ops, hwnd);
+            }
+            ws.update(cx, |ws, cx| ws.focus_active(window, cx));
+        });
+    });
+    Some(outcome)
 }
 
 fn open_main_window_handle(
@@ -395,7 +429,7 @@ fn open_main_window_handle(
     ipc: Option<futures::channel::mpsc::UnboundedReceiver<String>>,
     bounds: Option<WindowBounds>,
     cx: &mut App,
-) -> Option<AnyWindowHandle> {
+) -> Option<(AnyWindowHandle, Entity<Workspace>)> {
     let (bounds, display_id) = match bounds {
         Some(bounds) => (bounds, None),
         None => {
@@ -411,7 +445,7 @@ fn open_main_window_handle(
         ..TitleBar::window_options()
     };
     match gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| Workspace::new(start, ipc, window, cx))) {
-        Ok((handle, _)) => Some(handle),
+        Ok((handle, ws)) => Some((handle, ws)),
         Err(e) => {
             log::error!("open window: {e:#}");
             rf_win::handover::trace("open window: failed");
@@ -486,8 +520,7 @@ const AFTER_EXIT_ENV: &str = "RUSTYFILES_AFTER_EXIT";
 
 /// Restarts rustyfiles: DirectLook and the dock are asked to stop, a new rustyfiles is started that waits for this one to end, and
 /// this one quits the usual way (settings and session written). The new one opens its last session and brings the dock and
-/// DirectLook back as the settings say. WHY (the owner, 2026-11-17, after a morning where the dock came up empty: "bir de bir
-/// kısayol ekleyelim. rustyfiles'ı restart etsin"): there was no way to start everything afresh short of ending the processes by
+/// DirectLook back as the settings say. WHY (after a morning where the dock came up empty): there was no way to start everything afresh short of ending the processes by
 /// hand. Ctrl+Alt+Shift+R and the command palette.
 pub(crate) fn restart(cx: &mut App) {
     let Ok(me) = std::env::current_exe() else { return };
@@ -569,6 +602,10 @@ pub fn main() {
     // (see rf_win::neighbours::launch)
     if std::env::args().nth(1).as_deref() == Some(rf_win::neighbours::ARG) {
         std::process::exit(rf_win::neighbours::helper_main());
+    }
+    // `--state`: the running rustyfiles' open folders and selection as JSON, when the user has allowed it (issue 690; see state_api)
+    if std::env::args().nth(1).as_deref() == Some("--state") {
+        std::process::exit(state_api::cli_main());
     }
     // `--shell-probe`: what the shell host finds, windowless and read-only, before anything else is done (see shell::probe)
     if std::env::args().nth(1).as_deref() == Some(shell::probe::ARG) {
@@ -743,9 +780,10 @@ pub fn main() {
     // (nor from the switcher preview, a try-out of one window: it re-points nothing in the registry, config directory or not)
     let registers = pick.is_none() && !dock && !switcher_preview && std::env::var_os("RUSTYFILES_CONFIG_DIR").is_none();
     std::thread::spawn(move || {
-        // copies opened/copied out of archives days ago
+        // copies opened/copied out of archives days ago, and drops from archivers a transfer never finished with
         if !dock {
             crate::archive_view::clean_temp();
+            crate::workspace::sweep_old_drops(&std::env::temp_dir());
         }
         // default file manager whose registered exe vanished (moved / rebuilt elsewhere):
         // re-point it here, or Windows can't open any folder. Not from test instances.
@@ -898,10 +936,14 @@ pub fn main() {
 
     // a drag of files that live inside the source (a mail's attachment, a browser's image) is dropped as files (see rf_win::vfiles)
     gpui_windows::dnd_hint::set_virtual_reader(rf_win::vfiles::drag_paths);
+    // (issue 590: files another program makes in %TEMP% for a drag and takes away after it are kept at the drop)
+    gpui_windows::dnd_hint::set_drop_keeper(rf_win::vfiles::keep_dropped);
     // (the first window on the CPU renderer or on the card: what this machine was like the last time, see `fast_start`)
     fast_start::before_app(!dock && !bar_preview && pick.is_none() && !quick_search && !snip_only && !no_window && !open_look_settings);
     start_mark("before the app");
     gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| {
+        // (the shell's launches go off this thread: see rf_win::shell::off_ui)
+        rf_win::shell::mark_ui_thread();
         start_mark("app running");
         gpui_kit::init(cx);
         ui_stall::start(cx);
@@ -1007,6 +1049,12 @@ pub fn main() {
         }
         // the dock, when the setting is on (a separate process, started off the UI thread; it keeps running without us)
         // (not for a picker or the quick search started on their own, not for a test copy)
+        // the read-only state pipe for the user's scripts, when it is on (issue 690); a test copy only when told to
+        // (RUSTYFILES_STATE_API=1): its pipe would take the user's name from the real app
+        if pick.is_none() && !quick_search && (std::env::var_os("RUSTYFILES_CONFIG_DIR").is_none() || std::env::var_os("RUSTYFILES_STATE_API").is_some()) {
+            let on = cx.global::<settings::Settings>().state_api;
+            state_api::apply(on, cx);
+        }
         if pick.is_none() && !quick_search && !multi {
             dock::control::start_if_wanted(cx.global::<settings::Settings>());
             // Win+E for the default file manager while no dock takes it (issue 44: Windows' newer Win+E skips the registry)

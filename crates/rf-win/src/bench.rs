@@ -49,6 +49,13 @@ pub enum AppKind {
     FilePilot,
     /// Arke (github.com/Koimsurai/Arke), another Rust and GPUI file manager for Windows.
     Arke,
+    /// Explorer++ (explorerplusplus.com), open source, Win32.
+    ExplorerPlusPlus,
+    /// Double Commander (doublecmd.sourceforge.io), open source, two panes, Lazarus.
+    DoubleCommander,
+    /// Sigma File Manager (github.com/aleksey-hoffman/sigma-file-manager), open source, Electron. It takes no folder from the
+    /// command line: only its start (to its own home page) is measured.
+    Sigma,
 }
 
 impl AppKind {
@@ -59,7 +66,21 @@ impl AppKind {
             AppKind::Files => "Files",
             AppKind::FilePilot => "File Pilot",
             AppKind::Arke => "Arke",
+            AppKind::ExplorerPlusPlus => "Explorer++",
+            AppKind::DoubleCommander => "Double Commander",
+            AppKind::Sigma => "Sigma File Manager",
         }
+    }
+
+    /// Whether the app's window title names the folder it opened (the window is found by that); else it is the started process's
+    /// own big window (Double Commander's title is its name and version, Sigma's its name).
+    pub fn titles_its_folder(self) -> bool {
+        !matches!(self, AppKind::DoubleCommander | AppKind::Sigma)
+    }
+
+    /// Whether it opens a folder given on the command line (Sigma does not: its open tests are left out).
+    pub fn opens_a_folder(self) -> bool {
+        self != AppKind::Sigma
     }
 }
 
@@ -88,6 +109,22 @@ pub fn detect() -> Vec<App> {
     }
     if let Some(exe) = arke() {
         out.push(App { kind: AppKind::Arke, exe, env: Vec::new() });
+    }
+    // the open source ones, installed or (for a measuring run) named by an environment variable: their portable copies can be anywhere
+    let others: [(AppKind, &str, fn(&str) -> bool, &str); 3] = [
+        (AppKind::ExplorerPlusPlus, "RF_BENCH_EXPLORERPP", |n| n.contains("explorer++"), "explorer++.exe"),
+        (AppKind::DoubleCommander, "RF_BENCH_DOUBLECMD", |n| n.contains("double commander"), "doublecmd.exe"),
+        (AppKind::Sigma, "RF_BENCH_SIGMA", |n| n.contains("sigma file manager"), "sigma file manager.exe"),
+    ];
+    for (kind, var, installed, file) in others {
+        let exe = std::env::var_os(var)
+            .map(PathBuf::from)
+            .filter(|p| p.is_file())
+            .or_else(|| installed_exe(installed))
+            .or_else(|| running_exe(|f| f.eq_ignore_ascii_case(file)));
+        if let Some(exe) = exe {
+            out.push(App { kind, exe, env: Vec::new() });
+        }
     }
     out
 }
@@ -212,6 +249,19 @@ struct Win {
     hwnd: isize,
     pid: u32,
     title: String,
+}
+
+/// Whether process `pid` runs `exe` (an Electron app's window belongs to a child process of the one started, or to the copy
+/// already running).
+fn runs_exe(pid: u32, exe: &Path) -> bool {
+    let want = exe.to_string_lossy().replace('/', "\\").to_lowercase();
+    Proc::open(pid).is_some_and(|p| p.image().replace('/', "\\").to_lowercase() == want)
+}
+
+/// A main window, not one of the small helper windows an app makes (tray icons, message windows).
+fn big_window(h: isize) -> bool {
+    let mut r = RECT::default();
+    unsafe { GetWindowRect(hwnd(h), &mut r) }.is_ok() && r.right - r.left >= 400 && r.bottom - r.top >= 300
 }
 
 fn windows() -> Vec<Win> {
@@ -425,7 +475,7 @@ pub fn measure_launch(app: &App, arg: &std::ffi::OsStr, title: &str, quiet: Dura
             // user's copy; started as a single instance, it hands the folder to the running one
             // (the test's own, with the test's settings)
             !before.contains(&w.hwnd)
-                && w.title.contains(&leaf)
+                && if app.kind.titles_its_folder() { w.title.contains(&leaf) } else { (w.pid == child_pid || runs_exe(w.pid, &app.exe)) && big_window(w.hwnd) }
                 && (app.kind != AppKind::Rustyfiles || !app.env.iter().any(|(k, _)| k == "RUSTYFILES_MULTI_INSTANCE") || w.pid == child_pid)
         });
         if let Some(w) = found {
@@ -634,7 +684,8 @@ pub struct Picture {
     pub png: Vec<u8>,
 }
 
-pub fn render_card(svg: &str, scale: f32) -> anyhow::Result<Picture> {
+/// `fonts`: font files the card names besides the system's (the brand fonts); read once, by the first call.
+pub fn render_card(svg: &str, scale: f32, fonts: &'static [&'static [u8]]) -> anyhow::Result<Picture> {
     use resvg::{tiny_skia, usvg};
     static FONTS: std::sync::OnceLock<std::sync::Arc<usvg::fontdb::Database>> = std::sync::OnceLock::new();
     let opt = usvg::Options {
@@ -642,6 +693,9 @@ pub fn render_card(svg: &str, scale: f32) -> anyhow::Result<Picture> {
             .get_or_init(|| {
                 let mut db = usvg::fontdb::Database::new();
                 db.load_system_fonts();
+                for f in fonts {
+                    db.load_font_data(f.to_vec());
+                }
                 std::sync::Arc::new(db)
             })
             .clone(),

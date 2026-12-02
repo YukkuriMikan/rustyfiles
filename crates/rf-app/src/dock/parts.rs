@@ -152,7 +152,7 @@ pub fn held_off_line(s: &Settings) -> Option<String> {
 // ---------------------------------------------------------------- the texts of the one switch
 
 pub fn switch_title() -> &'static str {
-    t!("rustyfiles Dock'unu kullan (deneysel)")
+    t!("rustyfiles Dock'unu kullan")
 }
 
 /// What the one switch does, one short line each (the Settings search reads it, so the old names are in it: masaüstü, görev çubuğu,
@@ -169,11 +169,6 @@ pub fn keyboard_warning() -> &'static str {
 /// The warning about the taskbar, under the switch.
 pub fn taskbar_warning() -> &'static str {
     t!("Windows'un hiçbir görev çubuğu ayarı değiştirilmez. Görev çubuğu, Dock durunca geri gelir. Dock beklenmedik biçimde ölürse küçük bir yardımcı program (rustyfiles-shellguard.exe) onu bir iki saniye içinde geri getirir; yardımcı çalışmıyorsa görev çubuğu hiç gizlenmez.")
-}
-
-/// The line under the switch while the parts' real path has not been run on a PC (the lead removes it once it has been).
-pub fn untried_line() -> &'static str {
-    t!("Henüz hiç çalıştırılmadı: bu özelliğin gerçek yolu bir bilgisayarda denenmedi, yalnızca sahte girdilerle sınandı.")
 }
 
 /// The line on the Masaüstü page: the desktop has no switch of its own.
@@ -484,7 +479,6 @@ mod tests {
             for word in ["masaüstü", "görev çubuğu", "tepsi", "Windows tuşu", "Alt+Tab", "Başlat", "arama", "denetim merkezi"] {
                 assert!(hay.contains(&rf_core::entry::fold_case(word)), "the one switch's texts do not contain `{word}`");
             }
-            assert!(switch_title().contains("(deneysel)"));
             assert!(switch_description().lines().count() >= 4 && switch_description().lines().all(|l| l.chars().count() < 110), "a few short lines");
         });
     }

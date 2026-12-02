@@ -6,6 +6,40 @@ use gpui_kit::assets::IconName as L;
 use gpui_kit::*;
 use rf_win::{Drive, DriveKind, KnownFolder};
 
+/// The pictures a folder of the Drives section can have instead of the folder's (issue 408): key, picture, name.
+pub const DRIVE_PLACE_ICONS: [(&str, gpui_kit::assets::IconName, &str); 11] = {
+    use gpui_kit::assets::IconName as L;
+    [
+        ("folder", L::Folder, "Klasör"),
+        ("drive", L::HardDrive, "Disk"),
+        ("server", L::Server, "Sunucu"),
+        ("cloud", L::Cloud, "Bulut"),
+        ("usb", L::Usb, "USB"),
+        ("music", L::Music, "Müzik"),
+        ("image", L::Image, "Resimler"),
+        ("camera", L::Camera, "Kamera"),
+        ("code", L::Code, "Kod"),
+        ("home", L::House, "Ev"),
+        ("star", L::Star, "Yıldız"),
+    ]
+};
+
+/// The picture chosen for a folder of the Drives section, when one is.
+pub fn drive_place_icon(path: &std::path::Path, cx: &gpui_kit::App) -> Option<gpui_kit::assets::IconName> {
+    let key = cx.global::<crate::settings::Settings>().drive_place_icons.iter().find(|(p, _)| p == path).map(|(_, k)| k.clone())?;
+    DRIVE_PLACE_ICONS.iter().find(|(k, _, _)| *k == key).map(|(_, icon, _)| *icon)
+}
+
+/// Gives a folder of the Drives section the picture `key` ("folder": its own again).
+pub fn set_drive_place_icon(path: std::path::PathBuf, key: &'static str, cx: &mut gpui_kit::App) {
+    crate::settings::update(cx, move |s| {
+        s.drive_place_icons.retain(|(p, _)| *p != path);
+        if key != "folder" {
+            s.drive_place_icons.push((path, key.to_string()));
+        }
+    });
+}
+
 /// Drive display name with the generic fallback labels translated ("Yerel Disk (C:)").
 pub fn drive_name(d: &Drive) -> String {
     if d.label.is_empty() {
@@ -247,7 +281,9 @@ fn windows_recent(limit: usize) -> Vec<Recent> {
         }
         let Ok(meta) = std::fs::metadata(&info.target) else { continue };
         out.push(Recent {
-            name: info.target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            // a drive's root has no file name (a terminal or a program opened on "D:\" puts it here): it is shown by its path, not
+            // as an empty row (issue 623)
+            name: info.target.file_name().map_or_else(|| info.target.display().to_string(), |n| n.to_string_lossy().into_owned()),
             target: info.target,
             used_ms: t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0),
             is_dir: meta.is_dir(),
@@ -623,8 +659,7 @@ pub fn drive_icon(d: &Drive) -> L {
 /// The user's pins after `from` was deleted (`to` None) or moved or renamed to `to`: a pin on `from` or inside it goes, or follows it.
 /// `None` when no pin is touched.
 ///
-/// WHY (the owner, trying 0.8.8's sidebar menu on 2026-11-17: "sidebarda siliyorum. dosya siliniyor ama sidebarda görünmeye devam
-/// ediyor"): the pins are a list in the settings, and deleting or renaming the folder did not touch it.
+/// WHY (a deleted folder stayed in the sidebar): the pins are a list in the settings, and deleting or renaming the folder did not touch it.
 pub fn pins_after(pins: &[std::path::PathBuf], from: &std::path::Path, to: Option<&std::path::Path>) -> Option<Vec<std::path::PathBuf>> {
     let touched = |p: &std::path::PathBuf| p.starts_with(from);
     if !pins.iter().any(touched) {

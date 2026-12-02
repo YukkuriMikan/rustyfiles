@@ -16,7 +16,7 @@ use crate::t;
 use crate::theme::{self, Palette};
 
 /// The bar that lies over the content (a picture, a video) is shown only while the pointer is in the window's top strip, where the
-/// bar is (the user: "sadece üst bar hoverda görünsün"). While it is shown, the pointer's place is looked at this often ...
+/// bar is. While it is shown, the pointer's place is looked at this often ...
 const BAR_WATCH: Duration = Duration::from_millis(120);
 /// ... and the bar goes when this many looks in a row found the pointer away: about a third of a second, so a pointer that slips
 /// under the bar and comes back does not make it blink.
@@ -302,7 +302,15 @@ impl LookWindow {
             let w = rf_win::look::win::work_area_of(self.hwnd);
             let work = Rect { x: w[0], y: w[1], w: w[2], h: w[3] };
             let size = geometry::fit(prepared.preferred, work, prepared.fit_ratio);
-            let old = Rect { x: f32::from(b.origin.x), y: f32::from(b.origin.y), w: cur.0, h: cur.1 };
+            // The window as `set_rect` places it: its OUTER rectangle. GPUI's bounds are the client area (WM_MOVE / WM_SIZE), which
+            // lacks the invisible resize border at the bottom, so its middle lay a few pixels above the window's: every picture moved
+            // the window up by that much, until it reached the top edge and snapped to it (a Discord report, 1.0.5: "it glues to the
+            // top and sticks", issue 178 again).
+            let scale = window.scale_factor();
+            let old = match rf_win::window::rect(self.hwnd) {
+                Some((r, _)) => Rect { x: r[0] as f32 / scale, y: r[1] as f32 / scale, w: (r[2] - r[0]) as f32 / scale, h: (r[3] - r[1]) as f32 / scale },
+                None => Rect { x: f32::from(b.origin.x), y: f32::from(b.origin.y), w: cur.0, h: cur.1 },
+            };
             let r = geometry::relocate(old, size, work);
             self.resizing_until = Some(std::time::Instant::now() + Duration::from_millis(400));
             // Not from inside this update: SetWindowPos delivers the new size at once, while the
@@ -470,7 +478,7 @@ impl LookWindow {
             .active(|s| s.bg(p.pressed))
             // The button lies on the bar's drag area, which is a caption to Windows. A press there that nobody stops goes to Windows'
             // own caption handling, which waits to see whether the window is being dragged and swallows the release: the click never
-            // came (the user: "üstte tut seçeneği kapatılmıyor"). Stopped here, the press is the button's alone and the release
+            // came (the always-on-top button could not be switched off). Stopped here, the press is the button's alone and the release
             // arrives; the rest of the bar still drags the window.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(Icon::new(icon).size(px(16.)))
@@ -690,7 +698,7 @@ impl Render for LookWindow {
                     // A press on the bar is not also a press on the content under it (the pin button paused the video). The bar takes
                     // the mouse by OCCLUDING the content, not by stopping the press: a press on the bar's drag area reaches Windows as
                     // a press on a caption only when nobody stopped it (the toolkit answers the message itself otherwise), and with
-                    // the press stopped the window of a picture or a video could not be moved by its bar (the user's report).
+                    // the press stopped the window of a picture or a video could not be moved by its bar.
                     // (When the bar comes and goes is `pointer_moved` and `watch_bar`.)
                     d.child(div().absolute().inset_0().child(content)).when_some(bar, |d, bar| d.child(div().absolute().top_0().left_0().right_0().occlude().child(bar)))
                 } else {

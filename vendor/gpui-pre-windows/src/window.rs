@@ -1378,6 +1378,7 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
         // only when CF_HDROP is read at drop time, so read it again and swap in the new paths.
         // (a drag of virtual files is written now: its files get their real paths here)
         let fresh = unsafe { read_drag_paths(idata_obj, true) };
+        let fresh = fresh.map(|f| SmallVec::from_vec(crate::dnd_hint::keep_dropped(f.into_vec())));
         if let Some(fresh) = fresh {
             let changed = *self.paths.borrow() != fresh;
             if changed {

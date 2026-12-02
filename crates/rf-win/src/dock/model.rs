@@ -267,6 +267,10 @@ fn shown_by_explorer(group: &str, first: &Task) -> bool {
 /// The icon of a running app whose window names a program to start again: that program, unless its file has no icon of its own -
 /// the shell then draws its generic document picture, so the window's own program is used instead (issue 436).
 fn relaunch_icon(r: &Relaunch, exe: Option<&PathBuf>, has_icon: impl FnOnce(&Path) -> bool) -> IconSource {
+    // the icon the window asks for comes first: a browser's installed web app is the browser's program with its own icon (issue 689)
+    if let Some((file, index)) = &r.icon {
+        return IconSource::Resource { file: file.clone(), index: *index };
+    }
     let path = if has_icon(&r.program) || exe.is_none() { &r.program } else { exe.unwrap() };
     IconSource::File(path.clone())
 }
@@ -405,7 +409,7 @@ pub fn drop_lone_separator(items: &mut Vec<DockItem>) {
 
 /// Puts the running groups in the order they were FIRST SEEN in, whatever order they come in now. The task list comes in Z order
 /// (the active window first), so without this every click on a running app that is not pinned moved it to the front of the
-/// running ones and its neighbours shifted (a user's report: "discorda tıklayınca terminal ile yer değiştiriyor"). `seen` is the
+/// running ones and its neighbours shifted. `seen` is the
 /// island's memory: a group that is gone leaves it (and takes the end if it comes back, as on the taskbar), a new one joins at the
 /// end, several new ones in the order given.
 pub fn keep_order(seen: &mut Vec<String>, groups: Vec<(String, Vec<Task>)>) -> Vec<(String, Vec<Task>)> {
@@ -534,7 +538,7 @@ mod tests {
 
     #[test]
     fn a_launcher_without_an_icon_does_not_hide_the_window_programs_icon() {
-        let r = Relaunch { program: PathBuf::from(r"C:\apps\argus-launcher.exe"), args: String::new(), name: None };
+        let r = Relaunch { program: PathBuf::from(r"C:\apps\argus-launcher.exe"), args: String::new(), name: None, icon: None };
         let exe = PathBuf::from(r"C:\apps\argus-admin.exe");
         assert_eq!(relaunch_icon(&r, Some(&exe), |p| p == exe.as_path()), IconSource::File(exe.clone()), "a stub yields to the window's program");
         assert_eq!(relaunch_icon(&r, Some(&exe), |_| true), IconSource::File(r.program.clone()), "a launcher with its own icon still wins");
@@ -547,7 +551,7 @@ mod tests {
         let real = r"C:\apps\argus-admin.exe";
         let window = || {
             let mut t = task(7, real, Some("dev.argus.taskmanager"));
-            t.relaunch = Some(Relaunch { program: PathBuf::from(stub), args: String::new(), name: None });
+            t.relaunch = Some(Relaunch { program: PathBuf::from(stub), args: String::new(), name: None, icon: None });
             t
         };
         let pins = vec![pin("Argus", Some(stub), None)];

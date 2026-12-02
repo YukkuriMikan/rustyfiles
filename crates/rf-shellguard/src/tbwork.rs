@@ -1,6 +1,6 @@
 //! The work area while OUR hide of Explorer's taskbar is in force: the rules, with no Windows in them.
 //!
-//! WHY. A hidden taskbar keeps its strip (seen on the user's PC: work area 2560x1314 with the taskbar hidden, 48 px for the taskbar's
+//! WHY. A hidden taskbar keeps its strip (seen on a real PC: work area 2560x1314 with the taskbar hidden, 48 px for the taskbar's
 //! strip plus 78 px for the dock's band above it, so the dock floated 46 px above the screen's bottom with the wallpaper under it).
 //! While the hide is in force the dock takes the bottom edge instead:
 //!

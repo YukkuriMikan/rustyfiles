@@ -77,6 +77,9 @@ pub enum MenuIcon {
     Lucide(L),
     Tinted(L, Hsla),
     Image(Arc<RenderImage>),
+    /// A monochrome shell mask (1-bit check-mark bitmap such as 7-Zip's logo), tinted in the
+    /// menu's text colour when drawn so it fits both light and dark themes (issue 397).
+    Mask(Arc<rf_win::ctxmenu::ShellIcon>),
     /// A colored dot (tags).
     Dot(Hsla),
 }
@@ -89,7 +92,7 @@ pub enum Sub {
     Pending { key: &'static str, fallback: Option<Rc<Vec<Item>>> },
 }
 
-/// A small button at the leading edge of a row: a second way to do the row's thing (the user, 2026-11-30: "Open in Terminal as
+/// A small button at the leading edge of a row: a second way to do the row's thing ("Open in Terminal as
 /// administrator" as a button beside "Open in Terminal" instead of a row of its own). Its tooltip says what it does; `magic` sends a
 /// light through the icon's lines now and then (none while animations are off).
 #[derive(Clone)]
@@ -107,6 +110,7 @@ pub enum Item {
         command: Option<MenuCommand>,
         icon: MenuIcon,
         hint: Option<SharedString>,
+        mnemonic: Option<char>,
         enabled: bool,
         checked: bool,
         run: Run,
@@ -115,6 +119,7 @@ pub enum Item {
     Sub {
         /// Shown at the row's end, where an action shows its shortcut ("Shift" on "Show more options" in a short menu).
         hint: Option<SharedString>,
+        mnemonic: Option<char>,
         label: SharedString,
         icon: MenuIcon,
         items: Sub,
@@ -123,8 +128,8 @@ pub enum Item {
         click: Option<Run>,
     },
     Separator,
-    /// One row with two commands side by side, each its own half (the user, 2026-11-30: rotate left and right "in one row, two
-    /// columns"). The keyboard takes the row as one: Enter does the right half.
+    /// One row with two commands side by side, each its own half (rotate left and right: one row, two
+    /// columns). The keyboard takes the row as one: Enter does the right half.
     Pair {
         left: Half,
         right: Half,
@@ -147,7 +152,7 @@ impl Half {
 
 impl Item {
     pub fn action(label: impl Into<SharedString>, icon: MenuIcon, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        Item::Action { label: label.into(), command: None, icon, hint: None, enabled: true, checked: false, run: Rc::new(run), side: None }
+        Item::Action { label: label.into(), command: None, icon, hint: None, mnemonic: None, enabled: true, checked: false, run: Rc::new(run), side: None }
     }
     /// The row gets a small button at its leading edge (see [`Side`]); the level makes room for it in every row.
     pub fn side(mut self, icon: L, tip: impl Into<SharedString>, magic: bool, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
@@ -157,11 +162,11 @@ impl Item {
         self
     }
     pub fn sub(label: impl Into<SharedString>, icon: MenuIcon, items: Vec<Item>) -> Self {
-        Item::Sub { hint: None, label: label.into(), icon, items: Sub::Items(Rc::new(items)), click: None }
+        Item::Sub { hint: None, mnemonic: None, label: label.into(), icon, items: Sub::Items(Rc::new(items)), click: None }
     }
     /// A submenu whose row does `run` when it is clicked.
     pub fn sub_click(label: impl Into<SharedString>, icon: MenuIcon, items: Vec<Item>, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        Item::Sub { hint: None, label: label.into(), icon, items: Sub::Items(Rc::new(items)), click: Some(Rc::new(run)) }
+        Item::Sub { hint: None, mnemonic: None, label: label.into(), icon, items: Sub::Items(Rc::new(items)), click: Some(Rc::new(run)) }
     }
     pub fn hint(mut self, h: impl Into<SharedString>) -> Self {
         if let Item::Action { hint, .. } = &mut self {
@@ -192,6 +197,19 @@ impl Item {
             }
         }
         text.clone()
+    }
+    pub fn mnemonic(mut self, key: Option<char>) -> Self {
+        match &mut self {
+            Item::Action { mnemonic, .. } | Item::Sub { mnemonic, .. } => *mnemonic = key,
+            Item::Separator | Item::Pair { .. } => {}
+        }
+        self
+    }
+    pub(crate) fn mnemonic_char(&self) -> Option<char> {
+        match self {
+            Item::Action { enabled: true, mnemonic, .. } | Item::Sub { mnemonic, .. } => *mnemonic,
+            _ => None,
+        }
     }
     pub fn enabled(mut self, on: bool) -> Self {
         if let Item::Action { enabled, .. } = &mut self {
@@ -227,16 +245,23 @@ pub struct Quick {
     pub enabled: bool,
     pub run: Run,
     command: Option<MenuCommand>,
+    /// Its access key (lower case): pressed while the menu is open it runs the button, as the letter of Explorer's row does.
+    pub key: Option<char>,
 }
 
 impl Quick {
     pub fn new(icon: L, tip: impl Into<SharedString>, enabled: bool, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        Self { icon, tip: tip.into(), enabled, run: Rc::new(run), command: None }
+        Self { icon, tip: tip.into(), enabled, run: Rc::new(run), key: None, command: None }
     }
 
     pub fn bind(mut self, command: MenuCommand) -> Self {
         self.tip = format!("{}  [{}]", self.tip, command.letter()).into();
         self.command = Some(command);
+        self
+    }
+
+    pub fn key(mut self, key: char) -> Self {
+        self.key = Some(key);
         self
     }
 }
@@ -253,8 +278,14 @@ pub enum Pending {
     Failed,
 }
 
-const W: f32 = 300.;
-const QUICK_H: f32 = 45.;
+/// The menu's width: narrower with compact menus, whose text is smaller.
+fn menu_w() -> f32 {
+    if crate::settings::compact_menus() { 280. } else { 300. }
+}
+/// The quick bar's height: lower with compact menus.
+fn quick_h() -> f32 {
+    if crate::settings::compact_menus() { 37. } else { 45. }
+}
 const EDGE: f32 = 8.;
 const HOVER_DELAY: Duration = Duration::from_millis(220);
 
@@ -549,16 +580,53 @@ pub fn close(window: &mut Window, cx: &mut App) {
     });
 }
 
+/// Whether closing a menu after running a command should re-activate the window that owned the menu.
+/// Skipped if another menu opened meanwhile (issue 203) or if the command opened a new window
+/// (issue 658: GPUI's `activate_window()` runs asynchronously on the next loop turn and would pull
+/// focus back from the newly opened window).
+fn should_reactivate_menu_owner<T: PartialEq>(menu_reopened: bool, before: &[T], now: &[T]) -> bool {
+    !menu_reopened && !now.iter().any(|id| !before.contains(id))
+}
+
 /// Runs a menu command in the app window (never in a popup), after the menu is gone.
 fn run_in_main(run: Run, window: &mut Window, cx: &mut App) {
-    let main = host(cx).filter(|h| h.popup).map(|h| h.main);
-    close(window, cx);
-    match main {
-        Some(main) => cx.defer(move |cx| {
-            let _ = main.update(cx, |_, window, cx| run(window, cx));
-        }),
-        None => run(window, cx),
+    let Some(h) = host(cx) else {
+        run(window, cx);
+        return;
+    };
+    if !h.popup {
+        close(window, cx);
+        run(window, cx);
+        return;
     }
+    let before: Vec<WindowId> = cx.windows().into_iter().map(|w| w.window_id()).collect();
+    cx.set_global(Host(None));
+    gpui_windows::KEEP_ACTIVE_LOOK.store(false, std::sync::atomic::Ordering::Relaxed);
+    let wins: Vec<AnyWindowHandle> = h.wins.borrow().iter().map(|w| w.0).collect();
+    let main = h.main;
+    let restore = h.restore;
+    cx.defer(move |cx| {
+        for w in wins {
+            let _ = w.update(cx, |_, window, _| window.remove_window());
+        }
+        let _ = main.update(cx, |_, window, cx| {
+            if let Some(f) = &restore {
+                window.focus(f, cx);
+            }
+            window.refresh();
+            run(window, cx);
+        });
+        // Two-step defer: runs after commands that defer opening a new window (OpenInNewWindow,
+        // sidebar menu, detach_tab) and after dispatched actions whose handlers defer it (NewWindow).
+        cx.defer(move |cx| {
+            cx.defer(move |cx| {
+                let now: Vec<WindowId> = cx.windows().into_iter().map(|w| w.window_id()).collect();
+                if should_reactivate_menu_owner(host(cx).is_some(), &before, &now) {
+                    let _ = main.update(cx, |_, window, _| window.activate_window());
+                }
+            });
+        });
+    });
 }
 
 /// Opens / rebuilds / closes level windows to match the menu state. False if the root popup
@@ -627,6 +695,8 @@ fn open_level(
     cx: &mut App,
 ) -> Option<AnyWindowHandle> {
     let opaque = matches!(background, WindowBackgroundAppearance::Opaque);
+    // Settings › "ClearType text": an opaque menu's window is opaque too
+    let os_corners = crate::settings::solid_cleartype();
     let opts = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         display_id: display,
@@ -637,14 +707,25 @@ fn open_level(
         is_movable: false,
         is_resizable: false,
         is_minimizable: false,
-        // The panel is opaque. Its rounded corners must clear to transparent instead of white.
-        window_background: if opaque { WindowBackgroundAppearance::Transparent } else { theme::window_material(background) },
+        // The panel is opaque. Its rounded corners must clear to transparent instead of white; with "ClearType text" the window is
+        // opaque too, so that GPUI draws its text with ClearType (it does only in an opaque window), and Windows rounds its corners
+        // (`set_rounded_no_border` below).
+        window_background: if opaque && os_corners {
+            WindowBackgroundAppearance::Opaque
+        } else if opaque {
+            WindowBackgroundAppearance::Transparent
+        } else {
+            theme::window_material(background)
+        },
         ..Default::default()
     };
     let r = cx.open_window(opts, move |w, cx| {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         if let Ok(h) = w.window_handle() {
             if let RawWindowHandle::Win32(h) = h.as_raw() {
+                if opaque && os_corners {
+                    rf_win::window::set_rounded_no_border(h.hwnd.get());
+                }
                 rf_win::window::set_dark_mode(h.hwnd.get(), dark);
                 crate::glass::keep_out_of_capture(h.hwnd.get());
             }
@@ -746,19 +827,20 @@ impl Render for LevelView {
 struct IconCache(std::collections::HashMap<u64, Arc<RenderImage>>);
 impl Global for IconCache {}
 
-pub fn shell_icon(icon: &rf_win::ctxmenu::ShellIcon, cx: &mut App) -> Option<Arc<RenderImage>> {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    (icon.width, icon.height).hash(&mut h);
-    icon.bgra.hash(&mut h);
-    let key = h.finish();
+fn cached_bgra_image(
+    key: u64,
+    width: u32,
+    height: u32,
+    make_bgra: impl FnOnce() -> Vec<u8>,
+    cx: &mut App,
+) -> Option<Arc<RenderImage>> {
     if !cx.has_global::<IconCache>() {
         cx.set_global(IconCache::default());
     }
     if let Some(img) = cx.global::<IconCache>().0.get(&key) {
         return Some(img.clone());
     }
-    let buf = image::RgbaImage::from_raw(icon.width, icon.height, icon.bgra.clone())?;
+    let buf = image::RgbaImage::from_raw(width, height, make_bgra())?;
     let img = Arc::new(RenderImage::new(vec![image::Frame::new(buf)]));
     let cache = &mut cx.global_mut::<IconCache>().0;
     if cache.len() >= 256 {
@@ -772,6 +854,53 @@ pub fn shell_icon(icon: &rf_win::ctxmenu::ShellIcon, cx: &mut App) -> Option<Arc
     }
     cx.global_mut::<IconCache>().0.insert(key, img.clone());
     Some(img)
+}
+
+pub fn shell_icon(icon: &rf_win::ctxmenu::ShellIcon, cx: &mut App) -> Option<Arc<RenderImage>> {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (icon.width, icon.height, false).hash(&mut h);
+    icon.bgra.hash(&mut h);
+    cached_bgra_image(h.finish(), icon.width, icon.height, || icon.bgra.clone(), cx)
+}
+
+/// Converts a shell context-menu icon into a [`MenuIcon`]: monochrome 1-bit masks keep their mask
+/// so they are tinted in the active menu palette's text colour when drawn (issue 397).
+pub fn shell_menu_icon(icon: &rf_win::ctxmenu::ShellIcon, cx: &mut App) -> MenuIcon {
+    if icon.monochrome {
+        MenuIcon::Mask(Arc::new(icon.clone()))
+    } else {
+        shell_icon(icon, cx).map(MenuIcon::Image).unwrap_or(MenuIcon::None)
+    }
+}
+
+/// Tints a monochrome BGRA mask (`alpha = 0` transparent background, `alpha = 255` foreground ink)
+/// in `color`, returning straight-alpha BGRA bytes for GPUI `RenderImage`.
+fn tint_monochrome_bgra(mask_bgra: &[u8], color: Hsla) -> Vec<u8> {
+    let c: gpui_kit::Rgba = color.into();
+    let ch = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let (r, g, b, a) = (ch(c.r), ch(c.g), ch(c.b), ch(c.a));
+    let mut out = Vec::with_capacity(mask_bgra.len());
+    for px in mask_bgra.chunks_exact(4) {
+        let alpha = ((px[3] as u16 * a as u16 + 127) / 255) as u8;
+        if alpha == 0 {
+            out.extend_from_slice(&[0, 0, 0, 0]);
+        } else {
+            out.extend_from_slice(&[b, g, r, alpha]);
+        }
+    }
+    out
+}
+
+fn shell_mask_image(icon: &rf_win::ctxmenu::ShellIcon, color: Hsla, cx: &mut App) -> Option<Arc<RenderImage>> {
+    use std::hash::{Hash, Hasher};
+    let c: gpui_kit::Rgba = color.into();
+    let ch = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let rgba_key = (ch(c.r), ch(c.g), ch(c.b), ch(c.a));
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (icon.width, icon.height, true, rgba_key).hash(&mut h);
+    icon.bgra.hash(&mut h);
+    cached_bgra_image(h.finish(), icon.width, icon.height, || tint_monochrome_bgra(&icon.bgra, color), cx)
 }
 
 /// What the highlight capsule of one level does.
@@ -814,7 +943,7 @@ pub(crate) fn without_stray_separators(items: Vec<Item>) -> Vec<Item> {
 }
 
 fn level_height(items: &[Item], quick: bool, m: &Metrics) -> f32 {
-    m.pad_y * 2. + if quick { QUICK_H } else { 0. } + items.iter().map(|i| i.height(m)).sum::<f32>()
+    m.pad_y * 2. + if quick { quick_h() } else { 0. } + items.iter().map(|i| i.height(m)).sum::<f32>()
 }
 
 impl MenuView {
@@ -1026,15 +1155,23 @@ impl MenuView {
             let run = run.or_else(|| action_for(items, command)).or_else(|| {
                 self.quick.iter().find(|q| lv == 0 && q.enabled && q.command == Some(command)).map(|q| q.run.clone())
             });
-            self.hover_gen += 1;
             if let Some(run) = run {
+                self.hover_gen += 1;
                 if !ev.is_held { run_in_main(run, window, cx); }
-            } else if command == MenuCommand::New && let Some(ix) = items.iter().position(|i| i.command() == Some(command)) {
-                self.activate_as(lv, ix, true, window, cx);
+                cx.stop_propagation();
+                return;
             }
-            // A missing or disabled menu command must not fall through to the file list.
-            cx.stop_propagation();
-            return;
+            if command == MenuCommand::New && let Some(ix) = items.iter().position(|i| i.command() == Some(command)) {
+                self.hover_gen += 1;
+                self.activate_as(lv, ix, true, window, cx);
+                cx.stop_propagation();
+                return;
+            }
+            if mods.control || mods.alt || key == "delete" {
+                cx.stop_propagation();
+                return;
+            }
+            // A shell extension may use this letter when the Explorer command is absent.
         }
         match key {
             "escape" => close(window, cx),
@@ -1080,14 +1217,44 @@ impl MenuView {
                     self.activate(lv, ix, window, cx);
                 }
             }
-            _ => return,
+            _ => {
+                let m = ev.keystroke.modifiers;
+                let candidates = mnemonic_candidates(key, ev.keystroke.key_char.as_deref(), m.control, m.platform);
+                let levels = self.levels();
+                let lv = levels.len().saturating_sub(1);
+                let Some(items) = levels.get(lv) else { return };
+                let cur = self.hl.filter(|&(l, _)| l == lv).map(|(_, ix)| ix);
+                let hit = candidates
+                    .into_iter()
+                    .flatten()
+                    .map(|ch| mnemonic_match(items, cur, ch))
+                    .find(|r| *r != MnemonicMatch::None)
+                    .unwrap_or(MnemonicMatch::None);
+                // nothing in the list has that letter: the row of buttons at the top (Cut, Copy, Delete…) may (Discussion 721)
+                if hit == MnemonicMatch::None && lv == 0 {
+                    let quick = candidates.into_iter().flatten().find_map(|ch| self.quick.iter().find(|q| q.enabled && q.key == Some(ch)).map(|q| q.run.clone()));
+                    if let Some(run) = quick {
+                        run_in_main(run, window, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                }
+                match hit {
+                    MnemonicMatch::None => return,
+                    MnemonicMatch::Activate(ix) => self.activate_as(lv, ix, true, window, cx),
+                    MnemonicMatch::Highlight(ix) => {
+                        self.hl = Some((lv, ix));
+                        cx.notify();
+                    }
+                }
+            }
         }
         cx.stop_propagation();
     }
 
     fn render_quick(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let explorer_toolbar = self.explorer_context && self.quick.len() >= 4;
-        let mut row = h_flex().h(px(QUICK_H - 1.)).px_1().items_center();
+        let mut row = h_flex().h(px(quick_h() - 1.)).px_1().items_center();
         if explorer_toolbar {
             row = row.w_full();
         } else {
@@ -1103,12 +1270,12 @@ impl MenuView {
                     .id(("mq", i))
                     .when(explorer_toolbar, |d| d.flex_1())
                     .when(!explorer_toolbar, |d| d.w(px(36.)))
-                    .h(px(32.))
+                    .h(px(if crate::settings::compact_menus() { 28. } else { 32. }))
                     .flex()
                     .items_center()
                     .justify_center()
                     .rounded(px(4.))
-                    .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
+                    .tooltip(move |w, cx| menu_tooltip(tip.clone(), w, cx))
                     .text_color(if q.enabled { p.text } else { p.text_tertiary })
                     .when(q.enabled, |d| {
                         d.hover(|s| s.bg(p.hover))
@@ -1199,6 +1366,7 @@ impl MenuView {
                         p,
                         self.windows_icons,
                         self.original_icons,
+                        cx,
                     )
                 } else {
                     row_content(
@@ -1212,6 +1380,7 @@ impl MenuView {
                         p,
                         self.windows_icons,
                         self.original_icons,
+                        cx,
                     )
                 };
                 div()
@@ -1243,7 +1412,7 @@ impl MenuView {
                         .rounded(px(if self.liquid { m.hl_h / 2.0 } else { 4.0 }))
                         .hover(|d| d.bg(p.hover))
                         .active(|d| d.bg(p.pressed))
-                        .text_sm()
+                        .map(|d| if crate::settings::compact_menus() { d.text_size(px(12.)) } else { d.text_sm() })
                         .text_color(p.text)
                         .child(div().w(px(16.)).flex_shrink_0().flex().items_center().justify_center().child(lucide_menu_icon(h.icon, self.windows_icons, self.original_icons, None)))
                         .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(h.label.clone()))
@@ -1263,8 +1432,8 @@ impl MenuView {
                         }
                     }))
                     // (lined up with the other rows: their leading columns, empty here)
-                    .when(side_col, |d| d.child(div().w(px(liquid::TICK_COL - 6.)).flex_shrink_0()))
-                    .when(column, |d| d.child(div().w(px(liquid::TICK_COL)).flex_shrink_0()))
+                    // (compact menus keep no side column: their side buttons stand at the row's end)
+                    .when((side_col && !crate::settings::compact_menus()) || column, |d| d.child(div().w(px(liquid::TICK_COL - 6.)).flex_shrink_0()))
                     .child(l)
                     .child(div().w(px(1.)).h(px(16.)).flex_shrink_0().bg(p.divider))
                     .child(r)
@@ -1292,6 +1461,7 @@ impl MenuView {
                     p,
                     self.windows_icons,
                     self.original_icons,
+                    cx,
                 ))
                 .into_any_element(),
         }
@@ -1332,17 +1502,17 @@ fn expand_sides(items: Vec<Item>) -> Vec<Item> {
     let mut out = Vec::with_capacity(items.len() + 2);
     for item in items {
         match item {
-            Item::Action { label, command, icon, hint, enabled, checked, run, side: Some(s) } => {
-                out.push(Item::Action { label, command, icon, hint, enabled, checked, run, side: None });
-                out.push(Item::Action { label: s.tip, command: None, icon: MenuIcon::Lucide(s.icon), hint: None, enabled, checked: false, run: s.run, side: None });
+            Item::Action { label, command, icon, hint, mnemonic, enabled, checked, run, side: Some(s) } => {
+                out.push(Item::Action { label, command, icon, hint, mnemonic, enabled, checked, run, side: None });
+                out.push(Item::Action { label: s.tip, command: None, icon: MenuIcon::Lucide(s.icon), hint: None, mnemonic: None, enabled, checked: false, run: s.run, side: None });
             }
             // (a pair row's halves are rows of their own too: the right one first, as they stood before)
             Item::Pair { left, right } => {
-                out.push(Item::Action { label: right.label, command: None, icon: MenuIcon::Lucide(right.icon), hint: None, enabled: true, checked: false, run: right.run, side: None });
-                out.push(Item::Action { label: left.label, command: None, icon: MenuIcon::Lucide(left.icon), hint: None, enabled: true, checked: false, run: left.run, side: None });
+                out.push(Item::Action { label: right.label, command: None, icon: MenuIcon::Lucide(right.icon), hint: None, mnemonic: None, enabled: true, checked: false, run: right.run, side: None });
+                out.push(Item::Action { label: left.label, command: None, icon: MenuIcon::Lucide(left.icon), hint: None, mnemonic: None, enabled: true, checked: false, run: left.run, side: None });
             }
-            Item::Sub { hint, label, icon, items: Sub::Items(inner), click } => {
-                out.push(Item::Sub { hint, label, icon, items: Sub::Items(Rc::new(expand_sides((*inner).clone()))), click })
+            Item::Sub { hint, mnemonic, label, icon, items: Sub::Items(inner), click } => {
+                out.push(Item::Sub { hint, mnemonic, label, icon, items: Sub::Items(Rc::new(expand_sides((*inner).clone()))), click })
             }
             other => out.push(other),
         }
@@ -1357,7 +1527,7 @@ fn side_button(level: usize, ix: usize, s: &Side, p: &Palette, cx: &mut Context<
     let accent = p.accent;
     let moving = s.magic && crate::settings::animations();
     let id = level * 1000 + ix;
-    // the shimmer (the user: "the gradient should move inside the icon"): a light copy of the icon seen through narrow windows that
+    // the shimmer (the gradient moves inside the icon): a light copy of the icon seen through narrow windows that
     // slide across it, so the light runs inside the icon's own lines; three windows of falling strength make the band a gradient
     let light = gpui_kit::Hsla { l: (accent.l + 0.28).min(0.95), s: (accent.s * 0.7).min(1.0), ..accent };
     let cycle = Duration::from_millis(2400);
@@ -1399,7 +1569,7 @@ fn side_button(level: usize, ix: usize, s: &Side, p: &Palette, cx: &mut Context<
         .cursor_pointer()
         .hover(|d| d.bg(p.pressed))
         .child(div().relative().size(px(16.)).child(Icon::new(s.icon).size(px(16.)).text_color(accent)).children(shimmer))
-        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+        .tooltip(move |window, cx| menu_tooltip(tip.clone(), window, cx))
         // (the row under it must not take the press as its own)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(cx.listener(move |_, _, window, cx| {
@@ -1422,6 +1592,7 @@ fn row_content(
     p: &Palette,
     explorer_context: bool,
     original_icons: bool,
+    cx: &mut App,
 ) -> AnyElement {
     let icon_el: AnyElement = match icon {
         MenuIcon::None => div().into_any_element(),
@@ -1434,23 +1605,44 @@ fn row_content(
             .when(!enabled, |d| d.opacity(0.45))
             .child(gpui_kit::img(img).size(px(16.)))
             .into_any_element(),
+        MenuIcon::Mask(mask) => {
+            let color = if enabled { p.text } else { p.text_tertiary };
+            match shell_mask_image(&mask, color, cx) {
+                Some(img) => div().child(gpui_kit::img(img).size(px(16.))).into_any_element(),
+                None => div().into_any_element(),
+            }
+        }
         MenuIcon::Dot(c) => div().size(px(10.)).rounded_full().bg(c).into_any_element(),
     };
+    // Compact menus: Windows' 12 px text, the label 36 px from the edge. A row's side button stands at its end, before the shortcut,
+    // instead of in the leading column, which is then there only for the ticks of a level that has them.
+    let compact = crate::settings::compact_menus();
+    let (lead_side, end_side) = if compact { (None, side.flatten()) } else { (side, None) };
+    let lead = lead_side.is_some() || tick != liquid::TickSlot::None;
     h_flex()
         .h_full()
-        .px_3()
-        .gap_3()
+        .map(|d| if compact { d.px_2().gap_2().text_size(px(12.)) } else { d.px_3().gap_3().text_sm() })
         .items_center()
-        .text_sm()
         .text_color(if enabled { p.text } else { p.text_tertiary })
-        // (the side column first, at the leading edge, then the tick column)
-        .when_some(side, |d, side| d.child(div().w(px(liquid::TICK_COL)).ml(px(-6.)).flex_shrink_0().flex().items_center().justify_center().children(side)))
-        .children(liquid::tick_cell(tick, if enabled { p.text } else { p.text_tertiary }))
+        // one leading column for both the side buttons and the ticks, at the leading edge (a column for each took
+        // the room the side buttons were there to save); no row has both
+        .when(lead, |d| {
+            let ticked = (tick == liquid::TickSlot::Tick)
+                .then(|| Icon::new(L::Check).size(px(14.)).text_color(if enabled { p.text } else { p.text_tertiary }).into_any_element());
+            d.child(div().w(px(liquid::TICK_COL)).ml(px(-6.)).flex_shrink_0().flex().items_center().justify_center().children(lead_side.flatten().or(ticked)))
+        })
         .child(div().w(px(16.)).flex_shrink_0().flex().items_center().justify_center().child(icon_el))
         .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(label))
+        .children(end_side.map(|b| div().flex_shrink_0().flex().items_center().justify_center().child(b)))
         .children(hint.map(|h| div().flex_shrink_0().text_xs().text_color(p.text_secondary).child(h)))
         .when(sub, |d| d.child(Icon::new(L::ChevronRight).size(px(12.)).text_color(p.text_secondary)))
         .into_any_element()
+}
+
+/// A tooltip in a menu: with compact menus its text is the menu's 12 px, not the tooltips' usual 14.
+fn menu_tooltip(tip: impl Into<SharedString>, window: &mut Window, cx: &mut App) -> AnyView {
+    let tooltip = gpui_kit::component::tooltip::Tooltip::new(tip.into());
+    if crate::settings::compact_menus() { tooltip.text_size(px(12.)).build(window, cx) } else { tooltip.build(window, cx) }
 }
 
 fn lucide_menu_icon(icon: L, explorer_context: bool, original_icons: bool, tint: Option<Hsla>) -> AnyElement {
@@ -1490,8 +1682,8 @@ impl MenuView {
             let (x, y) = match out.last() {
                 None => {
                     let (px_, py_) = (f32::from(anchor.x), f32::from(anchor.y));
-                    let mut x = if px_ + W > right - EDGE { px_ - W } else { px_ };
-                    x = x.clamp(ax + EDGE, (right - EDGE - W).max(ax + EDGE));
+                    let mut x = if px_ + menu_w() > right - EDGE { px_ - menu_w() } else { px_ };
+                    x = x.clamp(ax + EDGE, (right - EDGE - menu_w()).max(ax + EDGE));
                     let mut y = if py_ + h > bottom - EDGE { py_ - h } else { py_ };
                     if y < ay + EDGE {
                         y = (bottom - EDGE - h).max(ay + EDGE);
@@ -1505,10 +1697,10 @@ impl MenuView {
                     let parent_quick = lv == 1 && !self.quick.is_empty();
                     // (a parent that scrolls: where the row is now; the offset is 0 or below)
                     let scrolled = f32::from(self.scroll_of(lv - 1).offset().y);
-                    let row_y = py0 + m.pad_y + if parent_quick { QUICK_H } else { 0. } + parent[..ix].iter().map(|i| i.height(&m)).sum::<f32>() + scrolled;
-                    let mut x = px0 + W - 2.;
-                    if x + W > right - EDGE {
-                        x = px0 - W + 2.;
+                    let row_y = py0 + m.pad_y + if parent_quick { quick_h() } else { 0. } + parent[..ix].iter().map(|i| i.height(&m)).sum::<f32>() + scrolled;
+                    let mut x = px0 + menu_w() - 2.;
+                    if x + menu_w() > right - EDGE {
+                        x = px0 - menu_w() + 2.;
                     }
                     x = x.max(ax + EDGE);
                     let mut y = row_y - m.pad_y;
@@ -1521,7 +1713,7 @@ impl MenuView {
                     (x, y)
                 }
             };
-            out.push(Bounds::new(point(px(x), px(y)), size(px(W), px(h))));
+            out.push(Bounds::new(point(px(x), px(y)), size(px(menu_w()), px(h))));
         }
         out
     }
@@ -1541,7 +1733,7 @@ impl MenuView {
         let quick = lv == 0 && !self.quick.is_empty();
         let full = level_height(items, quick, &m);
         let scroll = max_h.is_some_and(|mh| full > mh + 0.5);
-        let list_max = max_h.unwrap_or(full) - 2. * m.pad_y - if quick { QUICK_H } else { 0. };
+        let list_max = max_h.unwrap_or(full) - 2. * m.pad_y - if quick { quick_h() } else { 0. };
         let handle = self.scroll_of(lv);
         let mut list =
             v_flex().id(("menu-list", lv)).relative().when(scroll, |d| d.max_h(px(list_max)).overflow_y_scroll().track_scroll(&handle));
@@ -1596,7 +1788,7 @@ impl Render for MenuView {
                     .absolute()
                     .left(px(x))
                     .top(px(y))
-                    .w(px(W))
+                    .w(px(menu_w()))
                     .rounded(theme::RADIUS)
                     .bg(p.card_bg)
                     .border_1()
@@ -1640,9 +1832,60 @@ impl Render for MenuView {
     }
 }
 
+/// Result of matching a pressed access key against a menu level (issue 659).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MnemonicMatch {
+    None,
+    /// Exactly one selectable item matches: execute it (or open it if it is a submenu).
+    Activate(usize),
+    /// Multiple selectable items share the key: cycle highlight to this row (Win32 menu behaviour).
+    Highlight(usize),
+}
+
+/// Candidate lowercased mnemonic characters for a keystroke, ignoring Ctrl/Win chords.
+/// Checks `key_char` first (handles localized letters and numpad digits) and falls back to `key`
+/// (handles Alt+key and non-Latin IMEs such as Korean Hangul where `key_char` is e.g. `"ㅎ"` while `key` is `"g"`).
+fn mnemonic_candidates(key: &str, key_char: Option<&str>, ctrl: bool, platform: bool) -> [Option<char>; 2] {
+    if ctrl || platform {
+        return [None, None];
+    }
+    let single = |s: &str| {
+        let mut it = s.chars();
+        let ch = it.next()?;
+        (it.next().is_none() && ch.is_alphanumeric()).then(|| ch.to_lowercase().next()).flatten()
+    };
+    let first = key_char.and_then(single);
+    let second = single(key).filter(|c| Some(*c) != first);
+    match (first, second) {
+        (Some(a), b) => [Some(a), b],
+        (None, Some(b)) => [Some(b), None],
+        (None, None) => [None, None],
+    }
+}
+
+/// Matches `ch` against selectable items in one menu level, starting after `current_hl` when cycling duplicates.
+fn mnemonic_match(items: &[Item], current_hl: Option<usize>, ch: char) -> MnemonicMatch {
+    let mut matches = Vec::new();
+    for (ix, item) in items.iter().enumerate() {
+        if item.mnemonic_char() == Some(ch) {
+            matches.push(ix);
+        }
+    }
+    match matches.as_slice() {
+        [] => MnemonicMatch::None,
+        &[only] => MnemonicMatch::Activate(only),
+        many => {
+            let next = current_hl
+                .and_then(|cur| many.iter().copied().find(|&ix| ix > cur))
+                .unwrap_or(many[0]);
+            MnemonicMatch::Highlight(next)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Capsule, Item, MenuIcon, capsule_target, level_height, without_stray_separators};
+    use super::{Capsule, Item, MenuIcon, MnemonicMatch, capsule_target, level_height, mnemonic_candidates, mnemonic_match, should_reactivate_menu_owner, without_stray_separators};
 
     #[test]
     fn explorer_menu_keys_respect_modifiers_and_disabled_rows() {
@@ -1720,5 +1963,62 @@ mod tests {
         assert_eq!(level_height(&rows(5, 2), false, &m), 12.0 + 5.0 * 34.0 + 2.0 * 9.0);
         assert_eq!(Item::Separator.height(&m), 9.0);
         assert_eq!(rows(1, 0)[0].height(&m), 34.0);
+    }
+
+    #[test]
+    fn mnemonic_keys_activate_unique_matches_and_cycle_duplicates() {
+        let items = vec![
+            Item::action("반디뷰로 보기(1)", MenuIcon::None, |_, _| {}).mnemonic(Some('1')),
+            Item::Separator,
+            Item::sub("반디집(G)", MenuIcon::None, vec![]).mnemonic(Some('g')),
+            Item::action("Disabled(X)", MenuIcon::None, |_, _| {}).enabled(false).mnemonic(Some('x')),
+            Item::action("Compress ZIP(Z)", MenuIcon::None, |_, _| {}).mnemonic(Some('z')),
+            Item::action("Test archive(Z)", MenuIcon::None, |_, _| {}).mnemonic(Some('z')),
+        ];
+        assert_eq!(mnemonic_match(&items, None, '1'), MnemonicMatch::Activate(0));
+        assert_eq!(mnemonic_match(&items, None, 'g'), MnemonicMatch::Activate(2));
+        assert_eq!(mnemonic_match(&items, None, 'x'), MnemonicMatch::None, "disabled items are skipped");
+        assert_eq!(mnemonic_match(&items, None, 'l'), MnemonicMatch::None);
+        // duplicate mnemonics cycle highlight in order and wrap around
+        assert_eq!(mnemonic_match(&items, None, 'z'), MnemonicMatch::Highlight(4));
+        assert_eq!(mnemonic_match(&items, Some(4), 'z'), MnemonicMatch::Highlight(5));
+        assert_eq!(mnemonic_match(&items, Some(5), 'z'), MnemonicMatch::Highlight(4));
+    }
+
+    #[test]
+    fn mnemonic_candidates_handle_ime_alt_and_ignore_ctrl() {
+        assert_eq!(mnemonic_candidates("g", Some("g"), false, false), [Some('g'), None]);
+        assert_eq!(mnemonic_candidates("g", Some("ㅎ"), false, false), [Some('ㅎ'), Some('g')]);
+        assert_eq!(mnemonic_candidates("7", Some("7"), false, false), [Some('7'), None]);
+        assert_eq!(mnemonic_candidates("g", None, false, false), [Some('g'), None]);
+        assert_eq!(mnemonic_candidates("g", Some("g"), true, false), [None, None]);
+        assert_eq!(mnemonic_candidates("g", Some("g"), false, true), [None, None]);
+        assert_eq!(mnemonic_candidates("enter", None, false, false), [None, None]);
+    }
+
+    #[test]
+    fn menu_owner_is_not_reactivated_when_command_opens_a_new_window() {
+        assert!(should_reactivate_menu_owner(false, &[1u64, 2], &[1]), "popup closed, no new window opened");
+        assert!(should_reactivate_menu_owner(false, &[1u64], &[1]));
+        assert!(!should_reactivate_menu_owner(true, &[1u64], &[1]), "another menu opened meanwhile");
+        assert!(!should_reactivate_menu_owner(false, &[1u64, 2], &[1, 3]), "new window opened: keep focus on it");
+    }
+
+    #[test]
+    fn monochrome_shell_mask_tints_foreground_and_keeps_background_transparent() {
+        use super::tint_monochrome_bgra;
+        use crate::theme::Palette;
+        // 2 pixels: transparent background (1-bit white), opaque foreground (0-bit black)
+        let mask = [0, 0, 0, 0, 0, 0, 0, 255];
+
+        let dark = tint_monochrome_bgra(&mask, Palette::dark().text);
+        assert_eq!(&dark[0..4], &[0, 0, 0, 0], "background stays transparent on dark menu");
+        assert_eq!(&dark[4..7], &[255, 255, 255], "foreground takes dark menu white text colour");
+        assert!(dark[7] > 200, "foreground stays visible");
+
+        let light = tint_monochrome_bgra(&mask, Palette::light().text);
+        assert_eq!(&light[0..4], &[0, 0, 0, 0], "background stays transparent on light menu");
+        assert_eq!(&light[4..7], &[0, 0, 0], "foreground takes light menu dark text colour");
+        assert!(light[7] > 200, "foreground stays visible");
     }
 }

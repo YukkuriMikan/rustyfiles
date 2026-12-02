@@ -138,3 +138,24 @@ pub fn set_virtual_reader(reader: VirtualReader) {
 pub(crate) fn read_virtual(data: *mut std::ffi::c_void, fetch: bool) -> Option<Vec<std::path::PathBuf>> {
     VIRTUAL.get().and_then(|r| r(data, fetch)).filter(|p| !p.is_empty())
 }
+
+/// rustyfiles fork: the paths a drop carries, given to the application at the drop before its handlers run, so that it can keep
+/// files that the source will take away again (issue 590 of rustyfiles: Nitro PDF drags pages as files it makes in %TEMP% and
+/// removes once the drag is over, but the copy of the dropped files runs after the drop has returned: "the system cannot find the
+/// file specified"). The keeper gives the paths the drop is to go on with (the same ones, or copies it made). It is called inside
+/// `IDropTarget::Drop`, while the source is still waiting for the drop to end.
+pub type DropKeeper = fn(paths: Vec<std::path::PathBuf>) -> Vec<std::path::PathBuf>;
+
+static KEEPER: std::sync::OnceLock<DropKeeper> = std::sync::OnceLock::new();
+
+/// Registers the keeper of dropped paths (once; a second call is ignored).
+pub fn set_drop_keeper(keeper: DropKeeper) {
+    let _ = KEEPER.set(keeper);
+}
+
+pub(crate) fn keep_dropped(paths: Vec<std::path::PathBuf>) -> Vec<std::path::PathBuf> {
+    match KEEPER.get() {
+        Some(k) => k(paths),
+        None => paths,
+    }
+}
