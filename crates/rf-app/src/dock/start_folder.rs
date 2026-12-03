@@ -114,10 +114,10 @@ impl StartView {
         }
         let name = f.name.clone();
         let input = cx.new(|cx| InputState::new(window, cx).default_value(name));
-        let sub = cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, _, cx| {
-            if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                this.commit_folder_name(cx);
-            }
+        let sub = cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, _, cx| match ev {
+            InputEvent::PressEnter { .. } => this.commit_folder_name(cx),
+            InputEvent::Blur if !crate::fluent_menu::is_open(cx) => this.commit_folder_name(cx),
+            _ => {}
         });
         f.input = Some(input);
         f._sub = Some(sub);
@@ -194,7 +194,7 @@ impl StartView {
         // HyperGlass: the card is the glass's own wash, as the panel's menus over the glass are, and the grid under it fades out while it
         // is open (`render_home`) so that only the glass shows through; without the glass it is the plain panel
         let plain = self.popup.as_ref().is_none_or(|g| g.fallback());
-        let fill = glass_watch::panel_fill(dark, plain);
+        let fill = glass_watch::dock_panel_fill(dark, plain);
         let rows = folder.apps.len().div_ceil(FOLDER_COLS).max(1);
         let w = FOLDER_COLS as f32 * CELL_W + 2.0 * FOLDER_PAD;
         let room = (view_h - 2.0 * PAD - FOLDER_HEAD - 2.0 * FOLDER_PAD).max(page::TILE_H);

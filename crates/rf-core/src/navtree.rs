@@ -30,6 +30,8 @@ pub enum RootKind {
     Profile,
     Fixed,
     Removable,
+    /// A fixed disk on an outside bus (an external hard disk): ejected like a removable one.
+    External,
     Network,
     /// A UNC computer. Its children are shares and it has no directory handle to watch.
     Server,
@@ -676,6 +678,28 @@ impl NavTree {
         };
         self.rebuild();
         reqs
+    }
+
+    /// Closes every open folder (the sidebar's "Collapse all folders", issue 790: a deep walk pushed the drives far down). The roots
+    /// close too, so the drives are listed under one another again. Whether anything was open.
+    pub fn collapse_all(&mut self, now_ms: u64) -> bool {
+        let open: Vec<NodeId> = (0..self.nodes.len() as NodeId)
+            .filter(|&id| self.live(id) && self.nodes[id as usize].expanded)
+            .collect();
+        if open.is_empty() {
+            return false;
+        }
+        for id in open {
+            self.collapse_node(id, now_ms, true);
+        }
+        self.trim();
+        self.rebuild();
+        true
+    }
+
+    /// Whether any folder (a root too) is open (the menu offers "Collapse all folders" then).
+    pub fn any_open(&self) -> bool {
+        (0..self.nodes.len() as NodeId).any(|id| self.live(id) && self.nodes[id as usize].expanded)
     }
 
     /// List a failed node again (the error row was clicked).
@@ -1372,6 +1396,24 @@ mod tests {
         assert_eq!(names, ["dir2", "dir10", "Users", "Windows"]);
         assert!(!t.info(&t.rows()[1], 20).loading);
         assert!(!t.any_loading());
+    }
+
+    #[test]
+    fn collapse_all_leaves_only_the_roots() {
+        let mut t = tree();
+        assert!(!t.any_open());
+        let c = id_of(&t, r"C:\");
+        let r = t.toggle(c, 0).remove(0);
+        t.apply_listing(&r, Ok(items(&["a", "b"])), 0);
+        let a = id_of(&t, r"C:\a");
+        let r = t.toggle(a, 0).remove(0);
+        t.apply_listing(&r, Ok(items(&["deep"])), 0);
+        assert!(t.any_open());
+        assert!(t.rows().len() > 3);
+        assert!(t.collapse_all(5));
+        assert_eq!(labels(&t).iter().map(|(d, _)| *d).collect::<Vec<_>>(), [0, 0, 0], "only the three roots");
+        assert!(!t.any_open());
+        assert!(!t.collapse_all(6), "nothing left to close");
     }
 
     #[test]

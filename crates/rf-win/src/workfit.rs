@@ -58,7 +58,16 @@ unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
         if pid == fit.own || GetWindowRect(hwnd, &mut r).is_err() {
             return true.into();
         }
-        if let Some([l, t, rr, b]) = rf_shellguard::tbmodel::refit_maximized([r.left, r.top, r.right, r.bottom], fit.monitor_rect, fit.from, fit.to) {
+        let win = [r.left, r.top, r.right, r.bottom];
+        let target = if win == fit.monitor_rect {
+            // Some ordinary maximized apps open exactly at monitor size after the band is lost.
+            // The native sizing frame distinguishes them from borderless full-screen apps.
+            let ordinary = crate::dock::fullscreen::window_info(hwnd).is_some_and(|w| w.maximized_frame && !w.shell && !w.own);
+            (ordinary && win != fit.to).then_some(fit.to)
+        } else {
+            rf_shellguard::tbmodel::refit_maximized(win, fit.monitor_rect, fit.from, fit.to)
+        };
+        if let Some([l, t, rr, b]) = target {
             let _ = SetWindowPos(HWND(hwnd.0 as *mut c_void), None, l, t, rr - l, b - t, SWP_ASYNCWINDOWPOS | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE);
         }
         true.into()

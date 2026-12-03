@@ -113,7 +113,17 @@ float4 VSMain(uint id : SV_VertexID) : SV_Position
 // Pass 1: copy the window rectangle (plus margin) out of the source. The clamp sampler repeats the edge pixels where the region sticks out.
 float4 PSCrop(float4 pos : SV_Position) : SV_Target
 {
-    return tA.SampleLevel(sLin, (uReg.xy + pos.xy) / uReg.zw, 0);
+    float4 c = tA.SampleLevel(sLin, (uReg.xy + pos.xy) / uReg.zw, 0);
+    // An HDR desktop (uOpt.z = 1): half floats, linear scRGB where 1.0 is 80 nits. SDR white (uOpt.w, the monitor's "SDR content
+    // brightness" over 80 nits) becomes 1, brighter is clipped, and the result is sRGB encoded: the picture an 8 bit desktop holds.
+    if (uOpt.z > 0.5)
+    {
+        float3 l = saturate(c.rgb / max(uOpt.w, 0.01));
+        float3 lo = l * 12.92;
+        float3 hi = 1.055 * pow(l, 1.0 / 2.4) - 0.055;
+        c = float4(lerp(hi, lo, step(l, 0.0031308)), 1.0);
+    }
+    return c;
 }
 
 // Pass 2: 13 tap downsample (Jimenez, "Next generation post processing in Call of Duty: Advanced Warfare"), one level of the chain.

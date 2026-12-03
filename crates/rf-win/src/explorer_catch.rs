@@ -20,7 +20,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, EVENT_OBJECT_SHOW, GA_ROOT, GetAncestor, GetMessageW, KillTimer, MSG, OBJID_WINDOW, PostMessageW, SetTimer,
+    DispatchMessageW, EVENT_OBJECT_SHOW, GA_ROOT, GetAncestor, GetMessageW, KillTimer, MSG, OBJID_WINDOW, PostMessageW, SW_HIDE, SW_SHOW, SetTimer, ShowWindow,
     TranslateMessage, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WM_TIMER,
 };
 
@@ -89,7 +89,19 @@ unsafe extern "system" fn on_show(_: HWINEVENTHOOK, _: u32, hwnd: HWND, id_objec
     if now_ms() < QUIET_UNTIL.load(Ordering::Relaxed) {
         return;
     }
+    // Hidden at once, while it is read (issue 781: it was seen for about 750 ms before it closed; hidden here, about 18 ms). The
+    // shell's list of windows still reads a hidden window. One that turns out not to be ours is shown again (`look_at_waiting`).
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_HIDE);
+    }
     WAITING.with(|w| w.borrow_mut().push((key, Instant::now())));
+}
+
+/// Shows again a window that was hidden while it was read and is not taken over.
+fn give_back(key: isize) {
+    unsafe {
+        let _ = ShowWindow(HWND(key as *mut _), SW_SHOW);
+    }
 }
 
 fn run() {
@@ -121,13 +133,16 @@ fn look_at_waiting() {
     let due: Vec<(isize, Instant)> = WAITING.with(|w| w.borrow().iter().copied().filter(|(_, t)| t.elapsed() >= SETTLE).collect());
     for (key, first) in due {
         if !ON.load(Ordering::Relaxed) {
-            WAITING.with(|w| w.borrow_mut().clear());
+            // switched off meanwhile: every window still waiting is shown again
+            for (k, _) in WAITING.with(|w| std::mem::take(&mut *w.borrow_mut())) {
+                give_back(k);
+            }
             return;
         }
         let hwnd = HWND(key as *mut _);
-        let place = crate::look::target::explorer_place(key);
-        let done = match place {
-            Some(c) => {
+        use crate::look::target::ExplorerPlace;
+        let done = match crate::look::target::explorer_place_now(key) {
+            ExplorerPlace::Folder(c) => {
                 let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
                 log::info!("explorer catch: took over {:?}", c.folder);
                 if let Ok(h) = HANDLER.lock()
@@ -137,8 +152,19 @@ fn look_at_waiting() {
                 }
                 true
             }
-            // not ready yet, or no file-system folder: tried again for a while, then left alone
-            None => first.elapsed() >= GIVE_UP,
+            // no file-system folder (This PC, Control Panel): left alone, and seen again at once
+            ExplorerPlace::Elsewhere => {
+                give_back(key);
+                true
+            }
+            // not ready yet: tried again for a while, then left alone (and shown)
+            ExplorerPlace::NotReady => {
+                let over = first.elapsed() >= GIVE_UP;
+                if over {
+                    give_back(key);
+                }
+                over
+            }
         };
         if done {
             WAITING.with(|w| w.borrow_mut().retain(|(k, _)| *k != key));

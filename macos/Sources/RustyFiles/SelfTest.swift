@@ -234,7 +234,7 @@ enum SelfTest {
                             ArchiveDrag.current = nil
                             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                                 check(fm.fileExists(atPath: d.appendingPathComponent("inner/note.txt").path), "a folder dragged out of an archive arrives whole")
-                                unreadable(root) { links(root) { finish(root) } }
+                                unreadable(root) { links(root) { inside(root) { finish(root) } } }
                             }
                         }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
@@ -331,6 +331,63 @@ enum SelfTest {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                 check(back.count == 1 && fm.fileExists(atPath: src.appendingPathComponent("f.txt").path),
                       "a checked copy of a folder holding a link to nothing goes through")
+                _ = hdiutil(["detach", volume.path])
+                done()
+            }
+        }
+    }
+
+    /// 14. a folder can't be put inside itself by another spelling of the way in (issue 759):
+    /// through a link to its own subfolder, or in other letter case on a disk that ignores it.
+    private static func inside(_ root: URL, then done: @escaping () -> Void) {
+        let fm = FileManager.default
+        let box = root.appendingPathComponent("Box"), sub = box.appendingPathComponent("sub")
+        let link = root.appendingPathComponent("to-sub"), other = root.appendingPathComponent("box/sub")
+        try? fm.createDirectory(at: sub, withIntermediateDirectories: true)
+        fm.createFile(atPath: box.appendingPathComponent("f.txt").path, contents: Data("f".utf8))
+        try? fm.createSymbolicLink(at: link, withDestinationURL: sub)
+        let caseless = fm.fileExists(atPath: other.path)
+        var done1 = false, done2 = false
+        Transfer(.copy, [box], into: link).start(window: nil) { _ in done1 = true }
+        if caseless { Transfer(.copy, [box], into: other).start(window: nil) { _ in done2 = true } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            check(!done1 && !fm.fileExists(atPath: sub.appendingPathComponent("Box").path),
+                  "a copy into a link to its own subfolder is refused")
+            if caseless {
+                check(!done2 && !fm.fileExists(atPath: sub.appendingPathComponent("Box").path),
+                      "a copy into its own subfolder in other letter case is refused")
+            }
+            check((try? FileOps.paste([box], into: link, move: false)) == nil
+                  && !fm.fileExists(atPath: sub.appendingPathComponent("Box").path),
+                  "a paste into a link to its own subfolder is refused")
+            if caseless {
+                check((try? FileOps.paste([box], into: other, move: false)) == nil
+                      && !fm.fileExists(atPath: sub.appendingPathComponent("Box").path),
+                      "a paste into its own subfolder in other letter case is refused")
+            }
+            let toBox = root.appendingPathComponent("to-box")
+            try? fm.createSymbolicLink(at: toBox, withDestinationURL: box)
+            let pasted = (try? FileOps.paste([toBox], into: sub, move: false))?.first
+            check(pasted.flatMap { try? fm.destinationOfSymbolicLink(atPath: $0.path) } != nil,
+                  "a link to a folder pastes into that folder as a link")
+            // the same two ways in on exFAT, a disk without APFS's file identities of its own
+            let image = root.appendingPathComponent("inside.dmg"), volume = root.appendingPathComponent("inside")
+            guard hdiutil(["create", "-size", "8m", "-fs", "ExFAT", "-volname", "RFTEST3", image.path]),
+                  hdiutil(["attach", "-nobrowse", "-mountpoint", volume.path, image.path]) else {
+                check(false, "a test exFAT image mounts")
+                return done()
+            }
+            let xbox = volume.appendingPathComponent("Box"), xsub = xbox.appendingPathComponent("sub")
+            let xlink = volume.appendingPathComponent("to-sub")
+            try? fm.createDirectory(at: xsub, withIntermediateDirectories: true)
+            fm.createFile(atPath: xbox.appendingPathComponent("f.txt").path, contents: Data("f".utf8))
+            try? fm.createSymbolicLink(at: xlink, withDestinationURL: xsub)
+            var xdone1 = false, xdone2 = false
+            Transfer(.copy, [xbox], into: xlink).start(window: nil) { _ in xdone1 = true }
+            Transfer(.copy, [xbox], into: volume.appendingPathComponent("box/sub")).start(window: nil) { _ in xdone2 = true }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                check(!xdone1 && !xdone2 && !fm.fileExists(atPath: xsub.appendingPathComponent("Box").path),
+                      "on exFAT a copy into its own subfolder by a link or other letter case is refused")
                 _ = hdiutil(["detach", volume.path])
                 done()
             }

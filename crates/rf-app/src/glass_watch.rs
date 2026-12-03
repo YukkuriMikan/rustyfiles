@@ -113,6 +113,20 @@ pub fn panel_fill(dark: bool, fallback: bool) -> gpui_kit::Hsla {
     c
 }
 
+/// [`panel_fill`] for the dock's popups: with Settings > Dock > "Flat background" a popup that has no glass is a solid panel, not
+/// the dense see-through one (there is nothing blurred behind it, and the switch asks for no glass at all).
+pub fn dock_panel_fill(dark: bool, fallback: bool) -> gpui_kit::Hsla {
+    flat_panel_fill(dark, fallback, crate::dock::look::plain())
+}
+
+fn flat_panel_fill(dark: bool, fallback: bool, flat: bool) -> gpui_kit::Hsla {
+    let mut c = panel_fill(dark, fallback);
+    if fallback && flat {
+        c.a = 1.0;
+    }
+    c
+}
+
 /// The glass behind one popup window (menu level, dropdown list, flyout). Lives in the popup's view: dropping it, or [`release`],
 /// takes the glass off the window.
 ///
@@ -154,6 +168,36 @@ impl PopupGlass {
     pub fn start_panel_shaped(hwnd: isize, dark: bool, shape: [f32; 4], radius_px: f32) -> PopupGlass {
         let opts = rf_win::glass::GlassOptions { dark, radius_px: Some(radius_px), cut_corners: true, shape: Some(shape), shadow: None };
         Self::start_with_options(hwnd, dark, true, Some(opts))
+    }
+
+    /// [`start_panel`](Self::start_panel) for a popup of the dock: with "Flat background" on there is no glass, the popup keeps its
+    /// solid fill ([`dock_panel_fill`]).
+    pub fn start_dock_panel(hwnd: isize, dark: bool) -> PopupGlass {
+        Self::flat_or(hwnd, || Self::start_panel(hwnd, dark))
+    }
+
+    /// [`start_panel_thin_rim`](Self::start_panel_thin_rim) for a popup of the dock, see [`start_dock_panel`](Self::start_dock_panel).
+    pub fn start_dock_panel_thin_rim(hwnd: isize, dark: bool, rim_cap: f32) -> PopupGlass {
+        Self::flat_or(hwnd, || Self::start_panel_thin_rim(hwnd, dark, rim_cap))
+    }
+
+    /// [`start_panel_shaped`](Self::start_panel_shaped) for a popup of the dock, see [`start_dock_panel`](Self::start_dock_panel).
+    pub fn start_dock_panel_shaped(hwnd: isize, dark: bool, shape: [f32; 4], radius_px: f32) -> PopupGlass {
+        Self::flat_or(hwnd, || Self::start_panel_shaped(hwnd, dark, shape, radius_px))
+    }
+
+    fn flat_or(hwnd: isize, glassy: impl FnOnce() -> PopupGlass) -> PopupGlass {
+        if crate::dock::look::plain() {
+            return Self::without_glass(hwnd);
+        }
+        glassy()
+    }
+
+    /// A popup that never gets glass: it keeps its plain fill and the engine is not asked.
+    fn without_glass(hwnd: isize) -> PopupGlass {
+        let mut g = PopupGlass { hwnd, machine: Machine::default(), started: Instant::now(), attached: false, gave_up: true };
+        g.machine.attach_failed(0);
+        g
     }
 
     fn start_with(hwnd: isize, dark: bool, round: bool) -> PopupGlass {
@@ -362,6 +406,15 @@ mod tests {
         assert_eq!((d.l, l.l), (0.0, 1.0));
         // the fallback is always the denser one: a popup is never see-through with nothing behind it
         assert!(panel_fill(true, true).a > panel_fill(true, false).a && panel_fill(false, true).a > panel_fill(false, false).a);
+    }
+
+    #[test]
+    fn with_a_flat_dock_a_popup_without_glass_is_solid_and_one_over_glass_is_not_touched() {
+        for dark in [true, false] {
+            assert_eq!(flat_panel_fill(dark, true, true).a, 1.0);
+            assert_eq!(flat_panel_fill(dark, true, false), panel_fill(dark, true));
+            assert_eq!(flat_panel_fill(dark, false, true), panel_fill(dark, false));
+        }
     }
 
     #[test]

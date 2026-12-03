@@ -25,6 +25,9 @@ pub struct Drive {
     pub total: u64,
     pub free: u64,
     pub fs: String,
+    /// A fixed disk on an outside bus (USB, FireWire, SD): an external hard disk or SSD. Windows calls it fixed, not removable, and
+    /// File Explorer still offers to eject it (discussion 762: the eject button was missing for external hard disks).
+    pub external: bool,
 }
 
 impl Drive {
@@ -95,6 +98,13 @@ pub fn visible_drives() -> Vec<Drive> {
     list_drives_except(hidden() | policy_hidden())
 }
 
+/// Whether drive letter `letter` exists in the system at all right now (one call, nothing is read from the drive): a drive the user
+/// hides from the list still exists; an unplugged one does not.
+pub fn letter_present(letter: char) -> bool {
+    let l = letter.to_ascii_uppercase();
+    l.is_ascii_uppercase() && unsafe { GetLogicalDrives() } & (1 << (l as u32 - 'A' as u32)) != 0
+}
+
 /// Lists drive letters. Volume info can stall on disconnected network / empty optical drives,
 /// so call this off the UI thread.
 pub fn list_drives() -> Vec<Drive> {
@@ -134,7 +144,7 @@ fn list_drives_except(skip: u32) -> Vec<Drive> {
                 if kind == DriveKind::Network {
                     log::info!("drives: {letter}: did not answer in time (a network drive whose server is away?), listed without its name");
                 }
-                Drive { root: PathBuf::from(format!("{letter}:\\")), letter, label: String::new(), kind, total: 0, free: 0, fs: String::new() }
+                Drive { root: PathBuf::from(format!("{letter}:\\")), letter, label: String::new(), kind, total: 0, free: 0, fs: String::new(), external: false }
             })
         })
         .collect();
@@ -249,7 +259,15 @@ fn volume_of(letter: char, kind: DriveKind) -> Drive {
             let _ = GetDiskFreeSpaceExW(PCWSTR(w.as_ptr()), Some(&mut free), Some(&mut total), None);
         }
     }
-    Drive { root: PathBuf::from(root), letter, label: from_wide(&label), kind, total, free, fs: from_wide(&fs) }
+    let external = kind == DriveKind::Fixed && external_bus(letter);
+    Drive { root: PathBuf::from(root), letter, label: from_wide(&label), kind, total, free, fs: from_wide(&fs), external }
+}
+
+/// Whether drive `letter`'s disk sits on an outside bus: USB (7), IEEE 1394 (4), SD (12) or MMC (13). One query of the volume,
+/// opened without access rights; nothing is read from the disk.
+pub fn external_bus(letter: char) -> bool {
+    let q = [0u32.to_le_bytes(), 0u32.to_le_bytes(), [0; 4]].concat();
+    storage_query(std::path::Path::new(&format!("{letter}:\\")), &q, 1024).and_then(|d| u32_at(&d, 28)).is_some_and(|b| matches!(b, 4 | 7 | 12 | 13))
 }
 
 #[cfg(test)]
@@ -439,6 +457,69 @@ impl DiskInfo {
     /// A DRAM-less SSD: an NVMe drive that asks the PC for a host memory buffer.
     pub fn dramless(&self) -> Option<bool> {
         self.host_memory_buffer_kib.map(|(preferred, min)| preferred > 0 || min > 0)
+    }
+}
+
+/// The kind of disk a path is on, as the copy engine sizes its work for it: how many files it copies at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum DiskKind {
+    /// A spinning disk (also in a USB enclosure that doesn't say what it holds): one file at a time.
+    Hdd,
+    /// An SSD on SATA (or another bus that says it has no seek penalty).
+    SataSsd,
+    /// An NVMe SSD with DRAM of its own.
+    NvmeSsd,
+    /// An NVMe SSD that borrows the PC's memory (Host Memory Buffer) instead of having DRAM.
+    DramlessSsd,
+    /// Removable media: a USB stick, a memory card.
+    UsbStick,
+    /// A network share or a mapped network drive.
+    Network,
+    /// Windows did not say.
+    Unknown,
+}
+
+impl DiskKind {
+    /// The kinds a person can choose for a drive (Settings › Advanced), in the order they are offered.
+    pub const CHOICES: [DiskKind; 6] = [DiskKind::Hdd, DiskKind::SataSsd, DiskKind::NvmeSsd, DiskKind::DramlessSsd, DiskKind::UsbStick, DiskKind::Network];
+}
+
+/// What kind of disk `path` is on, from what Windows reports (no administrator rights).
+pub fn disk_kind(path: &std::path::Path) -> DiskKind {
+    if is_network_path(path) || crate::localized::is_network(path) {
+        return DiskKind::Network;
+    }
+    kind_from(&disk_info(path))
+}
+
+/// The kind a [`DiskInfo`] stands for. A USB enclosure seldom passes a disk's seek penalty on: unknown there means a spinning disk.
+pub fn kind_from(i: &DiskInfo) -> DiskKind {
+    match (i.seek_penalty, i.bus, i.removable) {
+        (Some(true), _, _) => DiskKind::Hdd,
+        (_, _, true) => DiskKind::UsbStick,
+        (None, Some(Bus::Usb), _) => DiskKind::Hdd,
+        (_, Some(Bus::Nvme), _) if i.dramless() == Some(true) => DiskKind::DramlessSsd,
+        (_, Some(Bus::Nvme), _) => DiskKind::NvmeSsd,
+        (Some(false), _, _) => DiskKind::SataSsd,
+        _ => DiskKind::Unknown,
+    }
+}
+
+#[cfg(test)]
+mod disk_kind_tests {
+    use super::{Bus, DiskInfo, DiskKind, kind_from};
+
+    #[test]
+    fn what_windows_says_becomes_a_kind() {
+        let d = |seek, bus, removable, hmb| DiskInfo { seek_penalty: seek, bus, removable, host_memory_buffer_kib: hmb, model: None };
+        assert_eq!(kind_from(&d(Some(true), Some(Bus::Sata), false, None)), DiskKind::Hdd);
+        assert_eq!(kind_from(&d(None, Some(Bus::Usb), false, None)), DiskKind::Hdd, "a USB enclosure that doesn't say");
+        assert_eq!(kind_from(&d(None, Some(Bus::Usb), true, None)), DiskKind::UsbStick);
+        assert_eq!(kind_from(&d(Some(false), Some(Bus::Nvme), false, Some((0, 0)))), DiskKind::NvmeSsd);
+        assert_eq!(kind_from(&d(Some(false), Some(Bus::Nvme), false, Some((65536, 3292)))), DiskKind::DramlessSsd);
+        assert_eq!(kind_from(&d(Some(false), Some(Bus::Sata), false, None)), DiskKind::SataSsd);
+        assert_eq!(kind_from(&d(Some(false), Some(Bus::Usb), false, None)), DiskKind::SataSsd, "a USB SSD that says so");
+        assert_eq!(kind_from(&d(None, None, false, None)), DiskKind::Unknown);
     }
 }
 

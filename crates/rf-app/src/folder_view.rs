@@ -351,6 +351,8 @@ pub enum FolderEvent {
     OpenInNewTab(Location),
     /// Open a folder in a new tab without switching to it, whatever the "switch to new tabs" setting says.
     OpenInBackgroundTab(Location),
+    /// Open a folder in a new tab and switch to it, whatever that setting says.
+    OpenInFrontTab(Location),
     /// Open the workspace's sidebar context menu for a Home drive card.
     SidebarMenu(PathBuf),
     BulkRename(Vec<PathBuf>),
@@ -836,6 +838,10 @@ pub struct FolderView {
     scroll: UniformListScrollHandle,
     // Inactive tabs leave the element tree, but their settings scroll position lives with the pane.
     settings_scroll: ScrollHandle,
+    /// A wheel click's auto-scroll while it runs (see [`FolderView::begin_autoscroll`]).
+    autoscroll: Option<AutoScroll>,
+    /// The Details columns this folder was given in it (see [`FolderView::col_prefs`]); `None`: those of Settings.
+    own_cols: Option<crate::settings::ColumnPrefs>,
     pub focus: FocusHandle,
     /// Re-select this name after the next load (e.g. after going up a level).
     reselect: Option<String>,
@@ -1028,7 +1034,7 @@ impl FolderView {
             // folders show (and sort by) size on disk or the sum of their files, as set
             this.resort_for_sizes(cx);
             // turning a commit column on loads the commits
-            if this.git.is_some() && this.git_commits.is_none() && Self::commit_cols_on(cx) {
+            if this.git.is_some() && this.git_commits.is_none() && this.commit_cols_on(cx) {
                 this.refresh_git(cx);
             }
             // another Git program was chosen: what it says of this folder
@@ -1124,6 +1130,8 @@ impl FolderView {
             _load_task: None,
             scroll: UniformListScrollHandle::new(),
             settings_scroll: ScrollHandle::new(),
+            autoscroll: None,
+            own_cols: None,
             focus: cx.focus_handle(),
             reselect: None,
             menu_after_load: None,
@@ -1488,7 +1496,7 @@ impl FolderView {
                     .child(div().flex_shrink_0().on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.icon_hit = true)).child(download_marked(link_marked(
                         faded(match &shell_icon {
                             Some(im) => img(im.clone()).size(px(16.)).flex_shrink_0().into_any_element(),
-                            None => crate::settings::loading_icon(icons::icon_for(cat), px(16.), theme::kind_color(cat, p.dark)),
+                            None => crate::settings::loading_icon(icons::icon_for(cat), px(16.), theme::kind_color(cat, p.dark), is_dir),
                         }, dim, px(16.)),
                         px(16.),
                         e.link,
@@ -1505,7 +1513,7 @@ impl FolderView {
                         MouseButton::Right,
                         cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.on_row_right_down(vi, ev.position, window, cx)),
                     )
-                    .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _: &MouseDownEvent, _, cx| this.middle_open(vi, cx)))
+                    .on_mouse_down(MouseButton::Middle, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.middle_open(vi, ev.modifiers.shift, cx)))
                     .when_some(self.path_of(ei), |d, path| file_drop_target(d, path, is_dir, &p))
                     // (not while a menu is open: the details stood behind the right-click menu, a Discord report)
                     .when(item_tips, |d| d.tooltip(move |w, cx| {
@@ -1716,7 +1724,7 @@ impl FolderView {
             self.git = None;
             return;
         };
-        let commits = Self::commit_cols_on(cx);
+        let commits = self.commit_cols_on(cx);
         let d = dir.clone();
         let work = cx.background_spawn(async move {
             let root = rf_win::git::repo_root(&d)?;
@@ -1823,8 +1831,8 @@ impl FolderView {
         self.images.update(cx, |c, cx| c.overlay(index, device, cx))
     }
 
-    fn commit_cols_on(cx: &App) -> bool {
-        let c = &cx.global::<crate::settings::Settings>().columns;
+    fn commit_cols_on(&self, cx: &App) -> bool {
+        let c = self.col_prefs(cx);
         c.git_message || c.git_author || c.git_date || c.git_hash
     }
 
@@ -3150,6 +3158,11 @@ impl FolderView {
     }
 
     fn apply_folder_layout_inner(&mut self, cx: &mut Context<Self>) {
+        // the folder's own Details columns, when it keeps its own layout (issue 755)
+        self.own_cols = match self.location().clone() {
+            Location::Path(p) if !cx.global::<crate::settings::Settings>().sync_layout => crate::layouts::columns(&p, cx),
+            _ => None,
+        };
         let s = cx.global::<crate::settings::Settings>().clone();
         let first = !std::mem::replace(&mut self.layout_seeded, true);
         if s.sync_layout {
@@ -3401,6 +3414,14 @@ impl FolderView {
         cx.notify();
     }
 
+    /// By `key` in direction `dir`, whatever the list was sorted by (a sort by a property column ends too). Unlike a click on the
+    /// column header it never flips: the same command again leaves the order as it is, so a shortcut always lands on it.
+    pub fn sort_fixed(&mut self, key: SortKey, dir: SortDir, cx: &mut Context<Self>) {
+        let spec = SortSpec { key, dir, ..self.sort };
+        self.props_drop_sort();
+        self.set_sort_spec(spec, cx);
+    }
+
     pub fn set_sort(&mut self, key: SortKey, cx: &mut Context<Self>) {
         // from a sort by a property column, a fixed column starts as a new sort (not a flip of the one under it)
         self.sort = if self.props.sort_active() { self.props_fixed_sort(key) } else { self.sort.toggled(key) };
@@ -3602,18 +3623,26 @@ impl FolderView {
         cx.notify();
     }
 
-    /// One size step bigger (`delta` > 0) or smaller, as Explorer's Ctrl+wheel goes: from the details list up into the grid at its
-    /// smallest, through the grid's sizes, and from the smallest grid down into the details list again.
+    /// One size step bigger (`delta` > 0) or smaller, as Explorer's Ctrl+wheel goes: Details, List, then the grid from its smallest
+    /// size up, and back down the same way. (The List step was missing until 1.0.7: from the smallest grid it went straight to
+    /// Details.)
     pub fn zoom(&mut self, delta: i32, cx: &mut Context<Self>) {
+        let list = self.view_mode == ViewMode::Grid && self.grid_style == GridStyle::List;
         if self.view_mode != ViewMode::Grid || self.grid_style != GridStyle::Tiles {
             if delta > 0 {
-                self.grid_size = 0;
-                self.set_view_mode(ViewMode::Grid, cx);
+                if self.view_mode == ViewMode::Details {
+                    self.set_layout(ViewMode::Grid, GridStyle::List, cx);
+                } else {
+                    self.grid_size = 0;
+                    self.set_view_mode(ViewMode::Grid, cx);
+                }
+            } else if list {
+                self.set_view_mode(ViewMode::Details, cx);
             }
             return;
         }
         if delta < 0 && self.grid_size == 0 {
-            self.set_view_mode(ViewMode::Details, cx);
+            self.set_layout(ViewMode::Grid, GridStyle::List, cx);
             return;
         }
         let n = (self.grid_size as i32 + delta).clamp(0, GRID_SIZES.len() as i32 - 1) as u8;
@@ -3957,7 +3986,7 @@ impl FolderView {
         });
         // Settings › "Windows' icons while pictures load": until the tile's own picture comes, Windows' icon for the type (one for
         // every plain folder, one per file type) instead of ours
-        let placeholder = thumb.is_none() && cx.global::<crate::settings::Settings>().windows_placeholder_icons;
+        let placeholder = thumb.is_none() && cx.global::<crate::settings::Settings>().windows_placeholder_icons.applies(e.is_dir());
         let thumb = if placeholder {
             self.parent_of(ei).map(|d| d.to_path_buf()).and_then(|d| self.images.update(cx, |c, cx| c.windows_icon(&d, e, thumb_px, cx)))
         } else {
@@ -3973,7 +4002,7 @@ impl FolderView {
                 let (fw, fh) = if iw >= ih { (visual_px, visual_px * (ih / iw)) } else { (visual_px * (iw / ih), visual_px) };
                 (img(im).w(fw).h(fh).flex_shrink_0().object_fit(ObjectFit::Contain).when(is_thumb, |i| i.rounded(px(4.))).into_any_element(), visual_px)
             }
-            None => (crate::settings::loading_icon(icons::icon_for(cat), visual_px * 0.6, theme::kind_color(cat, p.dark)), visual_px * 0.6),
+            None => (crate::settings::loading_icon(icons::icon_for(cat), visual_px * 0.6, theme::kind_color(cat, p.dark), e.is_dir()), visual_px * 0.6),
         };
         let visual = faded(visual, dim, drawn_px);
         // a video's thumbnail looked like a picture's: a small play mark in its corner (issue 452)
@@ -4191,7 +4220,7 @@ impl FolderView {
                 MouseButton::Right,
                 cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.on_row_right_down(vi, ev.position, window, cx)),
             )
-            .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _: &MouseDownEvent, _, cx| this.middle_open(vi, cx)))
+            .on_mouse_down(MouseButton::Middle, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.middle_open(vi, ev.modifiers.shift, cx)))
             .when_some(self.path_of(ei), |d, path| file_drop_target(d, path, e.is_dir(), &p))
             // (not while a menu is open: the details stood behind the right-click menu, a Discord report)
             .when(item_tips, |d| d.tooltip(move |w, cx| {
@@ -4638,6 +4667,12 @@ impl FolderView {
         }
         let d = ev.position - press.origin;
         if let Some(add) = press.band.filter(|_| d.x.abs() + d.y.abs() > px(4.)) {
+            // (a folder that could not be opened shows a message, not a list: there is nothing to select, and the list's place is
+            // not laid out, so the box was drawn off to one side, issue 766)
+            if self.error.is_some() {
+                self.drag_origin = None;
+                return;
+            }
             let start = self.content_point(press.origin);
             let base = if add { self.selected.clone() } else { HashSet::new() };
             self.drag_origin = None;
@@ -4664,6 +4699,9 @@ impl FolderView {
     }
 
     fn begin_marquee(&mut self, ev: &MouseDownEvent) {
+        if self.error.is_some() {
+            return;
+        }
         let p = self.content_point(ev.position);
         let base = if ev.modifiers.control || ev.modifiers.shift { self.selected.clone() } else { HashSet::new() };
         self.marquee = Some(Marquee { start: p, cur: p, base });
@@ -4724,9 +4762,18 @@ impl FolderView {
             match self.view_mode {
                 ViewMode::Details => {
                     let pad = 4.0;
-                    let h = f32::from(self.row_h());
+                    let rows = if self.grouped() { self.rows.len() } else { n };
+                    // the list's own pitch: it puts row i at i x its height in WHOLE device pixels, so at 175 % a 30 px row is 29.71 px
+                    // apart and 30 drifted by 0.29 px a row, two rows off by row 100 (issue 807)
+                    let h = self
+                        .scroll
+                        .0
+                        .borrow()
+                        .last_item_size
+                        .map(|s| f32::from(s.contents.height) / rows.max(1) as f32)
+                        .filter(|h| *h > 1.0)
+                        .unwrap_or_else(|| f32::from(self.row_h()));
                     if y1 >= pad {
-                        let rows = if self.grouped() { self.rows.len() } else { n };
                         let first = ((y0 - pad).max(0.0) / h) as usize;
                         let last = (((y1 - pad) / h) as usize).min(rows - 1);
                         for r in first..=last.max(first).min(rows - 1) {
@@ -5342,12 +5389,69 @@ impl FolderView {
     }
 
     /// A middle click on a folder opens it in a new tab, in every view (issue 245: only Details did).
-    fn middle_open(&mut self, vi: usize, cx: &mut Context<Self>) {
+    /// A wheel click (on empty space, a file, or a Settings page) starts the locked auto-scroll of Windows' lists: the list scrolls by
+    /// how far the pointer is above or below the spot of the click, until the next click or a key (Discord, 2026-12-01: "Apps should
+    /// enable locked auto-scrolling"). Held and moved, it ends when the wheel is let go. A wheel click on a folder still opens it in a
+    /// new tab (it stops the press before it gets here). Not in the Columns view (it scrolls sideways) or the pages of their own.
+    fn begin_autoscroll(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.autoscroll.take().is_some() {
+            cx.notify();
+            return;
+        }
+        let handle = match self.location() {
+            Location::Settings => self.settings_scroll.clone(),
+            Location::Home | Location::DiskUsage(_) | Location::Downloads | Location::RecycleBin => return,
+            _ if self.view_mode == ViewMode::Columns => return,
+            _ => self.scroll.0.borrow().base_handle.clone(),
+        };
+        if handle.max_offset().y <= px(0.) {
+            return;
+        }
+        cx.stop_propagation();
+        self.autoscroll = Some(AutoScroll { anchor: at, handle, began: Instant::now() });
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(16)).await;
+                if !this.update_in(cx, |v, window, cx| v.autoscroll_tick(window, cx)).unwrap_or(false) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// One frame of the auto-scroll: false when it has ended.
+    fn autoscroll_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(a) = &self.autoscroll else { return false };
+        let step = autoscroll_step(f32::from(window.mouse_position().y - a.anchor.y));
+        if step != 0. {
+            let (off, max) = (a.handle.offset(), a.handle.max_offset());
+            let y = (f32::from(off.y) - step).clamp(-f32::from(max.y), 0.);
+            if (y - f32::from(off.y)).abs() > f32::EPSILON {
+                a.handle.set_offset(point(off.x, px(y)));
+                cx.notify();
+            }
+        }
+        true
+    }
+
+    fn end_autoscroll(&mut self, cx: &mut Context<Self>) {
+        if self.autoscroll.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// A wheel click on a folder opens it in a new tab, in front or behind as Settings › "Always switch to a newly opened tab" says;
+    /// with Shift held, the other way this once, as in browsers: a key that turns the choice
+    /// round for one click.
+    fn middle_open(&mut self, vi: usize, shift: bool, cx: &mut Context<Self>) {
         let Some(&ei) = self.visible.get(vi) else { return };
         if self.entries[ei as usize].is_dir() {
             if let Some(p) = self.path_of(ei) {
                 cx.stop_propagation();
-                cx.emit(FolderEvent::OpenInNewTab(Location::Path(p)));
+                let front = cx.global::<crate::settings::Settings>().focus_new_tab != shift;
+                cx.emit(if front { FolderEvent::OpenInFrontTab(Location::Path(p)) } else { FolderEvent::OpenInBackgroundTab(Location::Path(p)) });
             }
         }
     }
@@ -5585,7 +5689,7 @@ impl FolderView {
     /// …then the commit columns (message, author, date, hash) at 7..11.
     fn col_widths(&self, cx: &App) -> [f32; 11] {
         self.col_live.unwrap_or_else(|| {
-            let c = &cx.global::<crate::settings::Settings>().columns;
+            let c = self.col_prefs(cx);
             let (a, b, g) = (c.widths, c.extra_widths, c.git_widths);
             self.auto_cols.apply([a[0], a[1], a[2], a[3], b[0], b[1], b[2], g[0], g[1], g[2], g[3]].map(f32::from))
         })
@@ -5594,7 +5698,7 @@ impl FolderView {
     /// The Name column is about a third of the list by default in the Explorer look; otherwise the other columns leave the spare room.
     fn name_fixed(&self, cx: &App) -> Option<f32> {
         self.name_live.or_else(|| {
-            let w = cx.global::<crate::settings::Settings>().columns.name_width;
+            let w = self.col_prefs(cx).name_width;
             if w > 0 {
                 Some(f32::from(w))
             } else if cx.global::<crate::settings::Settings>().windows_file_explorer_theme {
@@ -5614,7 +5718,7 @@ impl FolderView {
     /// repository, sync with cloud files, location in search), then as many as fit the pane
     /// in priority order — the name column keeps at least 180 px.
     fn visible_cols(&self, cx: &App) -> Cols {
-        let c = &cx.global::<crate::settings::Settings>().columns;
+        let c = self.col_prefs(cx);
         const PINNED: u32 = 0x80000;
         let cloud = c.sync && self.location().path().is_some() && {
             match self.cloud_cache.get() {
@@ -5955,7 +6059,7 @@ impl FolderView {
                         (key, cell.into_any_element())
                     })
                     .collect();
-                in_col_order(&col_order(&cx.global::<crate::settings::Settings>().columns.order), cells)
+                in_col_order(&col_order(&self.col_prefs(cx).order), cells)
             })
             .children(self.props_header_cells(p, cx))))
             // (the room left over, once the Name column has a width of its own)
@@ -5963,12 +6067,37 @@ impl FolderView {
     }
 
     /// A header dropped on another: the dragged column takes that one's place, and the order is kept in Settings.
+    /// The Details columns shown here: the folder's own when it was given some in it (Settings › Layout › the same layout in all
+    /// folders off; issue 755), else those of Settings.
+    pub(crate) fn col_prefs<'a>(&'a self, cx: &'a App) -> &'a crate::settings::ColumnPrefs {
+        self.own_cols.as_ref().unwrap_or(&cx.global::<crate::settings::Settings>().columns)
+    }
+
+    /// Changes the Details columns: with each folder keeping its own layout, those of this folder (from Settings' the first time);
+    /// with one layout everywhere, or where the place is not a folder (a search, a tag), those of Settings.
+    pub(crate) fn update_cols(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut crate::settings::ColumnPrefs)) {
+        let own = match self.location() {
+            Location::Path(p) if !cx.global::<crate::settings::Settings>().sync_layout => Some(p.clone()),
+            _ => None,
+        };
+        match own {
+            Some(dir) => {
+                let mut c = self.col_prefs(cx).clone();
+                f(&mut c);
+                crate::layouts::set_columns(&dir, c.clone(), cx);
+                self.own_cols = Some(c);
+            }
+            None => crate::settings::update(cx, |s| f(&mut s.columns)),
+        }
+        cx.notify();
+    }
+
     fn move_column(&mut self, from: ColKey, to: ColKey, cx: &mut Context<Self>) {
         if from == to {
             return;
         }
-        let order = col_moved(&col_order(&cx.global::<crate::settings::Settings>().columns.order), from, to);
-        crate::settings::update(cx, |s| s.columns.order = order.iter().map(|k| k.name().to_string()).collect());
+        let order = col_moved(&col_order(&self.col_prefs(cx).order), from, to);
+        self.update_cols(cx, |c| c.order = order.iter().map(|k| k.name().to_string()).collect());
         cx.notify();
     }
 
@@ -6000,7 +6129,7 @@ impl FolderView {
         let most = f32::from(self.content_width) - 20. - self.gutter() - 60.;
         let w = want.clamp(120., most.max(120.));
         self.name_live = None;
-        crate::settings::update(cx, |s| s.columns.name_width = w as u16);
+        self.update_cols(cx, |c| c.name_width = w as u16);
         cx.notify();
     }
 
@@ -6016,7 +6145,7 @@ impl FolderView {
             4..=6 => d.extra_widths[ix - 4],
             _ => d.git_widths[(ix - 7).min(3)],
         };
-        crate::settings::update(cx, |s| Self::store_col_width(&mut s.columns, ix, stock));
+        self.update_cols(cx, |c| Self::store_col_width(c, ix, stock));
         cx.notify();
     }
 
@@ -6033,16 +6162,16 @@ impl FolderView {
                 }
                 if let Some(n) = v.name_live.take() {
                     v.col_drag = None;
-                    crate::settings::update(cx, |s| s.columns.name_width = n.round().clamp(120., 4000.) as u16);
+                    v.update_cols(cx, |c| c.name_width = n.round().clamp(120., 4000.) as u16);
                 }
                 if let Some(w) = v.col_live.take() {
                     v.col_drag = None;
                     // only the columns that were dragged: the live widths of the others are measured ones, and storing them would
                     // end their being automatic
                     let dragged = std::mem::take(&mut v.col_dragged);
-                    crate::settings::update(cx, |s| {
+                    v.update_cols(cx, |c| {
                         for ix in (0..w.len()).filter(|ix| dragged & (1 << ix) != 0) {
-                            Self::store_col_width(&mut s.columns, ix, auto_cols::kept(ix, w[ix]));
+                            Self::store_col_width(c, ix, auto_cols::kept(ix, w[ix]));
                         }
                     });
                 }
@@ -6053,6 +6182,8 @@ impl FolderView {
 
     fn render_rows(&mut self, range: std::ops::Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let p = Palette::for_window(window);
+        // the items a copy or a move is still writing here (a folder copied in shows up before its files are all in)
+        let arriving = self.location().path().map(crate::status_center::arriving_names_in).unwrap_or_default();
         let list_text = crate::settings::list_text_px(window);
         let search_mode = self.is_search();
         let prefs = cx.global::<crate::settings::Settings>();
@@ -6315,16 +6446,36 @@ impl FolderView {
                     .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| this.commit_rename_if_open(window, cx)))
                     .child(crate::text_menu::input(&inp).appearance(false).small().px_0())
                     .into_any_element(),
-                None => div()
-                    .min_w_0()
-                    .flex_shrink(1.)
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .when(dim, |d| d.opacity(0.6))
-                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.name_hit = true))
-                    .child(name)
-                    .into_any_element(),
+                None => {
+                    let plain = div()
+                        .min_w_0()
+                        .flex_shrink(1.)
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .when(dim, |d| d.opacity(0.6))
+                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.name_hit = true))
+                        .child(name);
+                    if arriving.iter().any(|n| n.eq_ignore_ascii_case(&e.name)) {
+                        // still being written into: an arrow that breathes beside the name, until the transfer is over
+                        h_flex()
+                            .min_w_0()
+                            .flex_shrink(1.)
+                            .gap_1p5()
+                            .items_center()
+                            .child(plain)
+                            .child(
+                                Icon::new(L::ArrowDownToLine).size(px(14.)).text_color(p.accent).flex_shrink_0().with_animation(
+                                    ("arriving", vi),
+                                    Animation::new(std::time::Duration::from_millis(1200)).repeat(),
+                                    |icon, t| icon.opacity(0.35 + 0.65 * (1. - (2. * t - 1.).abs())),
+                                ),
+                            )
+                            .into_any_element()
+                    } else {
+                        plain.into_any_element()
+                    }
+                }
             };
             let row = h_flex()
                 .id(("row", vi))
@@ -6362,7 +6513,7 @@ impl FolderView {
                     cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.on_row_right_down(vi, ev.position, window, cx)),
                 )
                 .when_some(self.path_of(ei), |d, path| file_drop_target(d, path, e.is_dir(), &p))
-                .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _: &MouseDownEvent, _, cx| this.middle_open(vi, cx)))
+                .on_mouse_down(MouseButton::Middle, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.middle_open(vi, ev.modifiers.shift, cx)))
                 .child(
                     h_flex()
                         .map(|d| match name_w {
@@ -6378,7 +6529,7 @@ impl FolderView {
                         .child(div().flex_shrink_0().on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.icon_hit = true)).child(download_marked(link_marked(
                             faded(match &shell_icon {
                                 Some(im) => img(im.clone()).size(px(16.)).flex_shrink_0().into_any_element(),
-                                None => crate::settings::loading_icon(icons::icon_for(cat), px(16.), theme::kind_color(cat, p.dark)),
+                                None => crate::settings::loading_icon(icons::icon_for(cat), px(16.), theme::kind_color(cat, p.dark), e.is_dir()),
                             }, dim, px(16.)),
                             px(16.),
                             e.link,
@@ -6478,7 +6629,7 @@ impl FolderView {
                     };
                     cells.push((ColKey::Size, cell.into_any_element()));
                     }
-                    in_col_order(&col_order(&cx.global::<crate::settings::Settings>().columns.order), cells)
+                    in_col_order(&col_order(&self.col_prefs(cx).order), cells)
                 })
                 .children(prop_cells)))
                 // (not while a menu is open: the details stood behind the right-click menu, a Discord report)
@@ -6884,8 +7035,13 @@ impl FolderView {
         // equal-width columns: a card alone on the last row is as wide as the others
         let avail = f32::from(self.content_width) - 48.; // p_6 on both sides
         let mut pinned_grid = div().grid().grid_cols(tile_cols(avail, 140., 220., 12.)).gap_3();
+        let labels = {
+            let named: Vec<(String, &std::path::Path)> = pinned.iter().map(|f| (crate::i18n::td(&f.title), f.path.as_path())).collect();
+            crate::places::pin_labels(&named)
+        };
         for (i, f) in pinned.into_iter().enumerate() {
             let path = f.path.clone();
+            let menu_path = f.path.clone();
             let shell_icon = if windows_file_explorer_theme {
                 self.images.update(cx, |images, cx| {
                     images.shell_icon_ui(&path.to_string_lossy(), 28, cx)
@@ -6906,13 +7062,33 @@ impl FolderView {
                         })
                     })
                     .child(home_icon(picture.or(shell_icon), f.icon, 28., (!windows_file_explorer_theme).then_some(p.accent)))
-                    .child(div().text_sm().child(crate::i18n::td(&f.title)))
-                    .on_click(cx.listener(move |this, _, _, cx| this.navigate(Location::Path(path.clone()), cx))),
+                    .child(div().text_sm().child(labels[i].clone()))
+                    .on_click(cx.listener(move |this, _, _, cx| this.navigate(Location::Path(path.clone()), cx)))
+                    // the sidebar's menu for the folder (Open in a new tab, Remove from the sidebar, …), as the drive tiles have it
+                    // (a Discord report: Quick access items had no right-click menu)
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |_, _: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            cx.emit(FolderEvent::SidebarMenu(menu_path.clone()));
+                        }),
+                    ),
             );
         }
 
-        let mut drive_grid = div().grid().grid_cols(tile_cols(avail, 240., 340., 12.)).gap_3();
+        // (the cards of each group: with the groups off they are all in the first)
+        let split_drives = cx.global::<crate::settings::Settings>().home_split_drives;
+        let mut drive_cards: [Vec<AnyElement>; 3] = Default::default();
         for (i, d) in drives.into_iter().enumerate() {
+            let slot = if !split_drives {
+                0
+            } else {
+                match d.kind {
+                    rf_win::DriveKind::Removable | rf_win::DriveKind::Optical => 1,
+                    rf_win::DriveKind::Network => 2,
+                    _ => 0,
+                }
+            };
             let root = d.root.clone();
             let usage_root = d.root.clone();
             let shell_icon = if windows_file_explorer_theme {
@@ -6925,18 +7101,35 @@ impl FolderView {
             let frac = d.used_fraction();
             let bar_color = if frac > 0.9 { p.danger } else { p.accent };
             let menu_root = root.clone();
-            drive_grid = drive_grid.child(
+            drive_cards[slot].push(
                 card(("drive", i).into())
+                    .min_w_0()
                     .child(
                         h_flex()
                             .gap_3()
                             .items_center()
                             .child(home_icon(pack_icon(cx, places::drive_icon_names(d.kind), 28.).or(shell_icon), places::drive_icon(&d), 28., (!windows_file_explorer_theme).then_some(p.text_secondary)))
                             .child(
+                                // (min_w_0 and the ellipsis: a long network drive name (a share name with its server) pushed
+                                // the bar and the usage button out of the card)
                                 v_flex()
                                     .flex_1()
+                                    .min_w_0()
                                     .gap_1()
-                                    .child(div().text_sm().child(crate::places::drive_name(&d)))
+                                    .child({
+                                        // the whole name on hover, as it is cut short when it does not fit
+                                        let full: SharedString = crate::places::drive_name(&d).into();
+                                        let tip = full.clone();
+                                        div()
+                                            .id(("drive-name", i))
+                                            .text_sm()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .whitespace_nowrap()
+                                            .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
+                                            .child(full)
+                                    })
                                     .child(
                                         div()
                                             .h(px(6.))
@@ -6945,17 +7138,26 @@ impl FolderView {
                                             .bg(p.pressed)
                                             .child(div().h_full().rounded_full().bg(bar_color).w(relative(frac))),
                                     )
-                                    .child(div().text_xs().text_color(p.text_secondary).child(if d.total > 0 {
-                                        format!("{} {} / {}", format::size(d.free), t!("boş"), format::size(d.total))
-                                    } else {
-                                        String::new()
-                                    })),
+                                    // free of total, and how full in per cent at the right (a Discord request: the card had room for it)
+                                    .child(
+                                        h_flex()
+                                            .justify_between()
+                                            .gap_2()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_xs()
+                                            .text_color(p.text_secondary)
+                                            .child(div().min_w_0().overflow_hidden().text_ellipsis().child(if d.total > 0 { format!("{} {} / {}", format::size(d.free), t!("boş"), format::size(d.total)) } else { String::new() }))
+                                            .when(d.total > 0, |r| r.child(div().flex_shrink_0().child(format!("{}%", (frac * 100.).round() as u32)))),
+                                    ),
                             )
                             // where the space goes, as its own tab (the card itself opens the drive)
                             .child(
                                 div()
                                     .id(("drive-usage", i))
                                     .size(px(28.))
+                                    .flex_shrink_0()
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -6976,8 +7178,26 @@ impl FolderView {
                             cx.stop_propagation();
                             this.right_press.begin(ev.position, RightPressTarget::Place(menu_root.clone()));
                         }),
-                    ),
+                    )
+                    .into_any_element(),
             );
+        }
+        let mut drive_sections: Vec<AnyElement> = Vec::new();
+        if shown("drives") {
+            let [local, removable, network_drives] = drive_cards;
+            let groups: [(&str, &'static str, Vec<AnyElement>); 3] = if split_drives {
+                [("drives_local", t!("Yerel diskler"), local), ("drives_removable", t!("Çıkarılabilir sürücüler"), removable), ("drives_network", t!("Ağ sürücüleri"), network_drives)]
+            } else {
+                [("drives", t!("Sürücüler"), local), ("drives_removable", "", removable), ("drives_network", "", network_drives)]
+            };
+            for (key, title, cards) in groups {
+                if cards.is_empty() || !shown(key) {
+                    continue;
+                }
+                drive_sections.push(
+                    v_flex().gap_4().child(section(title)).child(div().grid().grid_cols(tile_cols(avail, 240., 340., 12.)).gap_3().children(cards)).into_any_element(),
+                );
+            }
         }
 
         // phones and cameras (not drives): none connected = no group at all
@@ -7078,8 +7298,9 @@ impl FolderView {
                 crate::icon_theme::image_names(cat, ext)
             };
             let picture = item_icon(cx, &r.target, &names, cat, ext, is_dir, 16.);
+            let use_win = windows_icons.applies(is_dir);
             // Settings › "Windows' icons while pictures load": Windows' own icon for the item's type, as the lists show, instead of ours
-            let picture = match (picture, windows_icons, r.target.parent()) {
+            let picture = match (picture, use_win, r.target.parent()) {
                 (None, true, Some(dir)) => self.images.update(cx, |c, cx| c.windows_icon(dir, &e, crate::image_cache::ICON_PX, cx)),
                 (picture, _, _) => picture,
             };
@@ -7100,7 +7321,7 @@ impl FolderView {
                     .cursor_pointer()
                     // (with Windows' icons, nothing of ours stands in for one still on its way)
                     .child(match picture {
-                        None if windows_icons => div().size(px(16.)).flex_shrink_0().into_any_element(),
+                        None if use_win => div().size(px(16.)).flex_shrink_0().into_any_element(),
                         picture => home_icon(picture, icons::icon_for(cat), 16., Some(theme::kind_color(cat, p.dark))),
                     })
                     .child(div().w(px(260.)).flex_shrink_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(shown))
@@ -7216,7 +7437,7 @@ impl FolderView {
                     .p_6()
                     .gap_4()
                     .when(shown("quick"), |d| d.child(section(t!("Hızlı Erişim"))).child(pinned_grid).child(div().h_2()))
-                    .when(shown("drives"), |d| d.child(section(t!("Sürücüler"))).child(drive_grid))
+                    .children(drive_sections)
                     .when(has_devices, |d| d.child(div().h_2()).child(section(t!("Cihazlar"))).child(device_grid))
                     .when(has_network, |d| d.child(div().h_2()).child(section(t!("Ağ konumları"))).child(network_grid))
                     .when(has_tags, |d| d.child(div().h_2()).child(section(t!("Etiketler"))).child(tag_grid))
@@ -7618,7 +7839,7 @@ fn static_column(
                             .when(!on, |d| d.hover(|s| s.bg(hover)).text_color(pal.text_secondary))
                             .child(match &shell_icon {
                                 Some(im) => img(im.clone()).size(px(16.)).flex_shrink_0().into_any_element(),
-                                None => crate::settings::loading_icon(icons::icon_for(cat), px(16.), theme::kind_color(cat, pal.dark)),
+                                None => crate::settings::loading_icon(icons::icon_for(cat), px(16.), theme::kind_color(cat, pal.dark), is_dir),
                             })
                             .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(crate::rtl::display_text(&shown_name(e, show_ext))))
                             .when(is_dir, |d| d.child(Icon::new(L::ChevronRight).size(px(12.)).text_color(pal.text_tertiary)))
@@ -7783,13 +8004,14 @@ const RENAME_INSET: f32 = 5.;
 /// column takes what is free, so the strip is made on purpose. The rows, their hover and selection fill and the column headings all
 /// end before it; the scrollbar, when shown, lies over its outer part.
 ///
-/// HOW WIDE (a fixed 24 px does not suit big monitors): 3 % of the list's width, never
-/// under 24 px and never over 56. A fixed strip is the same few millimetres on every screen, since these are the pixels Windows'
+/// HOW WIDE (a fixed 24 px does not suit big monitors): 2 % of the list's width, never
+/// under 20 px and never over 36 (3 % and 24 to 56 until 1.0.7: beside the preview pane the strip looked like a gap that
+/// wasted the list's room, issue 786). A fixed strip is the same few millimetres on every screen, since these are the pixels Windows'
 /// display scaling multiplies, but beside a list 1600 px wide it is a sliver, and that is where the name column has width to
 /// spare. So a narrow list (a small window, two panes, the preview pane open) keeps the 24 px it can afford and a wide one gets
 /// up to 56. Pure.
 pub(crate) fn details_gutter(list_width: f32) -> f32 {
-    (list_width * 0.03).clamp(24., 56.)
+    (list_width * 0.02).clamp(20., 36.)
 }
 
 #[cfg(test)]
@@ -7798,13 +8020,13 @@ mod gutter_tests {
 
     #[test]
     fn the_strip_grows_with_the_list_between_its_two_ends() {
-        assert_eq!(details_gutter(0.), 24.);
-        assert_eq!(details_gutter(740.), 24., "a 1300 px window with the sidebar and the preview pane");
-        assert_eq!(details_gutter(800.), 24.);
-        assert_eq!(details_gutter(1200.), 36.);
-        assert_eq!(details_gutter(1600.), 48., "the list of the picture in issue 25 (a 2560 px window)");
-        assert_eq!(details_gutter(1900.), 56.);
-        assert_eq!(details_gutter(4000.), 56.);
+        assert_eq!(details_gutter(0.), 20.);
+        assert_eq!(details_gutter(740.), 20., "a 1300 px window with the sidebar and the preview pane");
+        assert_eq!(details_gutter(1000.), 20.);
+        assert_eq!(details_gutter(1200.), 24.);
+        assert_eq!(details_gutter(1600.), 32., "the list of the picture in issue 25 (a 2560 px window)");
+        assert_eq!(details_gutter(1800.), 36.);
+        assert_eq!(details_gutter(4000.), 36.);
     }
 
     #[test]
@@ -8119,8 +8341,13 @@ impl Render for FolderView {
                 let bg = this.selected.is_empty();
                 this.show_context_menu(bg, window, cx)
             }))
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| this.on_typeahead(ev, cx)))
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                // a key ends a wheel click's auto-scroll (and still does its own job)
+                this.end_autoscroll(cx);
+                this.on_typeahead(ev, cx)
+            }))
             .on_key_up(cx.listener(|this, ev: &KeyUpEvent, _, cx| this.on_key_up(ev, cx)))
+            .on_mouse_down(MouseButton::Middle, cx.listener(|this, ev: &MouseDownEvent, window, cx| this.begin_autoscroll(ev.position, window, cx)))
             .on_mouse_down(
                 MouseButton::Navigate(NavigationDirection::Back),
                 cx.listener(|this, _: &MouseDownEvent, _, cx| this.back(cx)),
@@ -8129,8 +8356,75 @@ impl Render for FolderView {
                 MouseButton::Navigate(NavigationDirection::Forward),
                 cx.listener(|this, _: &MouseDownEvent, _, cx| this.forward(cx)),
             )
+            .relative()
             .child(content)
+            .when_some(self.autoscroll.as_ref().map(|a| a.anchor), |d, anchor| d.child(autoscroll_layer(anchor, &p, cx)))
     }
+}
+
+/// A wheel click's auto-scroll (see [`FolderView::begin_autoscroll`]).
+struct AutoScroll {
+    /// Where the wheel was clicked, in the window.
+    anchor: Point<Pixels>,
+    handle: ScrollHandle,
+    began: Instant,
+}
+
+/// How far the list moves in one frame (16 ms) for the pointer `dy` pixels below the spot of the wheel click (above: negative). Still
+/// within a small circle around it, then faster the farther the pointer goes, with a ceiling.
+pub(crate) fn autoscroll_step(dy: f32) -> f32 {
+    const STILL: f32 = 12.;
+    let d = dy.abs() - STILL;
+    if d <= 0. { 0. } else { dy.signum() * (d * 0.06 + d * d * 0.0004).min(120.) }
+}
+
+/// Over the view while the auto-scroll runs: the mark at the spot of the wheel click, and a layer that takes the next press (any
+/// button) to end it, so that press does nothing else. A wheel held and moved ends it on its release.
+fn autoscroll_layer(anchor: Point<Pixels>, p: &Palette, cx: &mut Context<FolderView>) -> AnyElement {
+    let mark = deferred(
+        anchored().position(point(anchor.x - px(14.), anchor.y - px(14.))).child(
+            div()
+                .size(px(28.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(p.card_bg)
+                .border_1()
+                .border_color(p.border)
+                .shadow_md()
+                .child(Icon::new(L::ChevronsUpDown).size(px(16.)).text_color(p.text_secondary)),
+        ),
+    );
+    div()
+        .id("autoscroll-layer")
+        .absolute()
+        .inset_0()
+        .occlude()
+        .cursor(CursorStyle::ResizeUpDown)
+        .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+            cx.stop_propagation();
+            this.end_autoscroll(cx)
+        }))
+        .on_mouse_down(MouseButton::Right, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+            cx.stop_propagation();
+            this.end_autoscroll(cx)
+        }))
+        .on_mouse_down(MouseButton::Middle, cx.listener(|this, _: &MouseDownEvent, _, cx| {
+            cx.stop_propagation();
+            this.end_autoscroll(cx)
+        }))
+        // held and moved (not a quick click): the scroll ends with the release, as in Windows' lists
+        .on_mouse_up(MouseButton::Middle, cx.listener(|this, ev: &MouseUpEvent, _, cx| {
+            if let Some(a) = &this.autoscroll {
+                let moved = (ev.position.y - a.anchor.y).abs() > px(24.) || (ev.position.x - a.anchor.x).abs() > px(24.);
+                if moved && a.began.elapsed() > Duration::from_millis(350) {
+                    this.end_autoscroll(cx);
+                }
+            }
+        }))
+        .child(mark)
+        .into_any_element()
 }
 
 #[allow(dead_code)]
@@ -8926,5 +9220,19 @@ mod recent_time_width_tests {
     fn caps_extreme_timestamps() {
         assert_eq!(recent_time_width(256.0), 260.);
         assert_eq!(recent_time_width(400.0), 260.);
+    }
+}
+
+#[cfg(test)]
+mod autoscroll_tests {
+    #[test]
+    fn the_list_stands_still_near_the_spot_and_runs_faster_farther_away() {
+        assert_eq!(super::autoscroll_step(0.), 0.);
+        assert_eq!(super::autoscroll_step(10.), 0.);
+        assert_eq!(super::autoscroll_step(-10.), 0.);
+        let (near, far) = (super::autoscroll_step(40.), super::autoscroll_step(200.));
+        assert!(near > 0. && far > near, "{near} {far}");
+        assert_eq!(super::autoscroll_step(-200.), -far, "above: the same speed upwards");
+        assert!(super::autoscroll_step(5000.) <= 120.);
     }
 }

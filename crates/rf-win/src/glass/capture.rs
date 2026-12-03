@@ -14,7 +14,7 @@ use std::ffi::c_void;
 use crossbeam_channel::Receiver;
 use windows::Win32::Foundation::{E_ACCESSDENIED, HANDLE, LUID, RECT};
 use windows::Win32::Graphics::Direct3D11::{D3D11_TEXTURE2D_DESC, ID3D11Texture2D};
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_MODE_ROTATION_IDENTITY, DXGI_MODE_ROTATION_UNSPECIFIED};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_MODE_ROTATION_IDENTITY, DXGI_MODE_ROTATION_UNSPECIFIED};
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET,
     DXGI_ERROR_DRIVER_INTERNAL_ERROR, DXGI_ERROR_NOT_FOUND, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTDUPL_MOVE_RECT, IDXGIAdapter1, IDXGIFactory1,
@@ -81,6 +81,60 @@ fn input_desktop_is_ours() -> bool {
         let _ = CloseDesktop(desk);
         // opened but unnamed: nothing says it is not ours
         got.is_err() || String::from_utf16_lossy(&name).trim_end_matches('\0').eq_ignore_ascii_case("Default")
+    }
+}
+
+/// The monitor's "SDR content brightness" over 80 nits (scRGB 1.0), what SDR white is on an HDR desktop: Windows keeps it per display
+/// path (`DISPLAYCONFIG_SDR_WHITE_LEVEL`, in thousandths of 80 nits). 2.5 (200 nits, near Windows' default) when it cannot be read.
+fn sdr_white_level(out: &IDXGIOutput) -> f32 {
+    use windows::Win32::Devices::Display::{
+        DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL, DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_MODE_INFO,
+        DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SDR_WHITE_LEVEL, DISPLAYCONFIG_SOURCE_DEVICE_NAME, DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes,
+        QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig,
+    };
+    const FALLBACK: f32 = 2.5;
+    // SAFETY: plain queries into buffers sized by the system; every struct carries its own size.
+    unsafe {
+        let Ok(desc) = out.GetDesc() else { return FALLBACK };
+        let device = String::from_utf16_lossy(&desc.DeviceName);
+        let device = device.trim_end_matches('\0');
+        let (mut np, mut nm) = (0u32, 0u32);
+        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut np, &mut nm).is_err() {
+            return FALLBACK;
+        }
+        let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); np as usize];
+        let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); nm as usize];
+        if QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut np, paths.as_mut_ptr(), &mut nm, modes.as_mut_ptr(), None).is_err() {
+            return FALLBACK;
+        }
+        for p in paths.iter().take(np as usize) {
+            let mut name = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
+            name.header = DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+                size: size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32,
+                adapterId: p.sourceInfo.adapterId,
+                id: p.sourceInfo.id,
+            };
+            if DisplayConfigGetDeviceInfo(&mut name.header) != 0 {
+                continue;
+            }
+            let gdi = String::from_utf16_lossy(&name.viewGdiDeviceName);
+            if !gdi.trim_end_matches('\0').eq_ignore_ascii_case(device) {
+                continue;
+            }
+            let mut white = DISPLAYCONFIG_SDR_WHITE_LEVEL::default();
+            white.header = DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL,
+                size: size_of::<DISPLAYCONFIG_SDR_WHITE_LEVEL>() as u32,
+                adapterId: p.targetInfo.adapterId,
+                id: p.targetInfo.id,
+            };
+            if DisplayConfigGetDeviceInfo(&mut white.header) == 0 && white.SDRWhiteLevel >= 1000 {
+                return white.SDRWhiteLevel as f32 / 1000.0;
+            }
+            return FALLBACK;
+        }
+        FALLBACK
     }
 }
 
@@ -480,21 +534,36 @@ impl DupMonitor {
                 // the first picture of a monitor, or of a duplication made anew, says nothing about what changed
                 let whole = !self.has_image || self.fresh;
                 if want {
-                    match (res.take().and_then(|x| x.cast::<ID3D11Texture2D>().ok()), &self.mirror) {
-                        (Some(tex), Some(m)) => {
+                    match (res.take().and_then(|x| x.cast::<ID3D11Texture2D>().ok()), self.mirror.as_ref().map(|m| (m.w, m.h, m.hdr.is_some()))) {
+                        (Some(tex), Some((mw, mh, mirror_hdr))) => {
                             let mut td = D3D11_TEXTURE2D_DESC::default();
                             tex.GetDesc(&mut td);
-                            if td.Format != DXGI_FORMAT_B8G8R8A8_UNORM || (td.Width, td.Height) != (m.w, m.h) {
+                            // An HDR desktop hands over half floats (linear scRGB) even when 8 bits were asked for; the mirror then holds
+                            // them as they are and the crop pass tone maps (until 1.0.7 the glass gave up on such a desktop and fell
+                            // back).
+                            let hdr = td.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+                            if !(hdr || td.Format == DXGI_FORMAT_B8G8R8A8_UNORM) || (td.Width, td.Height) != (mw, mh) {
                                 bad = Some(format!(
-                                    "the duplicated frame is {}x{} {:?}, not {}x{} B8G8R8A8 (HDR or wide colour is not handled)",
-                                    td.Width, td.Height, td.Format, m.w, m.h
+                                    "the duplicated frame is {}x{} {:?}, not {}x{} B8G8R8A8 or FP16",
+                                    td.Width, td.Height, td.Format, mw, mh
                                 ));
                             } else {
-                                // The whole frame, not only the parts under the windows: a window dragged onto another part of an idle
-                                // desktop gets no new frame, so the mirror must already hold everything.
-                                g.ctx.CopyResource(&m.tex, &tex);
-                                image = true;
-                                self.has_image = true;
+                                if hdr != mirror_hdr {
+                                    let made = if hdr { Source::new_hdr(g, mw, mh, sdr_white_level(&self.output)) } else { Source::new(g, mw, mh, None) };
+                                    match made {
+                                        Ok(m) => self.mirror = Some(m),
+                                        Err(e) => bad = Some(format!("the mirror for this desktop's colour format could not be made: {e}")),
+                                    }
+                                }
+                                if bad.is_none()
+                                    && let Some(m) = &self.mirror
+                                {
+                                    // The whole frame, not only the parts under the windows: a window dragged onto another part of an idle
+                                    // desktop gets no new frame, so the mirror must already hold everything.
+                                    g.ctx.CopyResource(&m.tex, &tex);
+                                    image = true;
+                                    self.has_image = true;
+                                }
                             }
                         }
                         // frames that arrive but never become a picture would leave the window "starting" for ever

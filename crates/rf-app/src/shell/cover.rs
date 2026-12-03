@@ -340,9 +340,14 @@ fn start(cx: &mut App) {
     let mut args = super::desktop::args::parse(&[], env_dir.as_deref());
     args.writable = guard.is_none();
     let settings = cx.global::<Settings>();
+    // "Copy Windows' desktop layout" (Settings > Masaüstü): taken once, here, and cleared; the loader below imports again for it
+    let copy_windows = settings.desktop_copy_windows;
     let visibility = Visibility { show_hidden: settings.show_hidden, show_system: settings.show_system_files, dot_hidden: false };
     let config_dir = crate::settings::app_dir();
 
+    if copy_windows {
+        crate::settings::update(cx, |s| s.desktop_copy_windows = false);
+    }
     let load_tx = tx.clone();
     let spawned = std::thread::Builder::new().name("rf-cover-load".into()).spawn(move || {
         let change_tx = parking_lot::Mutex::new(load_tx.clone());
@@ -355,6 +360,9 @@ fn start(cx: &mut App) {
         let (user, public) = (rf_win::desktop::items::user_desktop_dir(), rf_win::desktop::items::public_desktop_dir());
         let specs = loaded.backend.specs.clone();
         // (a protected Desktop imports nothing either: it is not meant to be touched, and the layout file is not ours to settle yet)
+        if copy_windows {
+            loaded.store.imported_from_explorer = false;
+        }
         let outcome = import_view_once(&mut loaded.store, scratch || loaded.backend.read_only, &specs, || rf_win::desktop::import::read_explorer_positions(user, public).map(|p| RawView { positions: p.positions, spacing: p.spacing, icon_px: p.icon_px }));
         match &outcome {
             ImportOutcome::Imported { fit, total } => log::info!("cover: imported the positions of {fit} of {total} icons from Explorer"),

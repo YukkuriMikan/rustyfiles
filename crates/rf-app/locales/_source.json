@@ -4964,12 +4964,6 @@
   "en": "Type this in the address bar to go to the folder:"
  },
  {
-  "id": "3582acb6",
-  "key": "Adres çubuğuna @ad yazarak klasöre gidin. Eklemek için bir klasöre sağ tıklayıp \"Takma ad ver…\" seçin.",
-  "tr": "Adres çubuğuna @ad yazarak klasöre gidin. Eklemek için bir klasöre sağ tıklayıp \"Takma ad ver…\" seçin.",
-  "en": "Type @name in the address bar to go to a folder. To add one, right-click a folder and choose \"Add alias…\"."
- },
- {
   "id": "3803cdbb",
   "key": "Ad boş olamaz ve \\ ya da / içeremez",
   "tr": "Ad boş olamaz ve \\ ya da / içeremez",
@@ -11605,12 +11599,6 @@
   "en": "Compact tray"
  },
  {
-  "id": "ae626bdb",
-  "key": "Sağ adadaki tepsi simgeleri birbirine daha yakın durur; aynı yere daha çok simge sığar.",
-  "tr": "Sağ adadaki tepsi simgeleri birbirine daha yakın durur; aynı yere daha çok simge sığar.",
-  "en": "The tray icons of the right island stand closer together; more icons fit in the same room."
- },
- {
   "id": "d8f517bd",
   "key": "rustyfiles'ı yeniden başlat",
   "tr": "rustyfiles'ı yeniden başlat",
@@ -12482,12 +12470,6 @@
   "key": "Tepsi iki satırda",
   "tr": "Tepsi iki satırda",
   "en": "Tray in two rows"
- },
- {
-  "id": "03429b74",
-  "key": "Sağ adadaki tepsi simgeleri olağan boylarında, iki satır halinde dizilir; aynı genişliğe iki kat simge sığar.",
-  "tr": "Sağ adadaki tepsi simgeleri olağan boylarında, iki satır halinde dizilir; aynı genişliğe iki kat simge sığar.",
-  "en": "The tray icons in the right island keep their usual size and stand in two rows: twice as many fit the same width."
  },
  {
   "id": "f19b9d2a",
@@ -14054,7 +14036,7 @@
   "id": "a64c6129",
   "key": "Sağ tık menüsünde her zaman tüm komutlar",
   "tr": "Sağ tık menüsünde her zaman tüm komutlar",
-  "en": "Always every command in the right-click menu"
+  "en": "Always show every command in the right-click menu"
  },
  {
   "id": "9519dc7d",
@@ -14867,6 +14849,346 @@
   "key": "Dock, ekranın altındaki üç yüzen adadır: Başlat ve arama, uygulamalar, sistem simgeleri ve saat. Tek anahtarla açılır ve gereken her şeyi birlikte getirir. Varsayılan olarak kapalıdır.",
   "tr": "Dock, ekranın altındaki üç yüzen adadır: Başlat ve arama, uygulamalar, sistem simgeleri ve saat. Tek anahtarla açılır ve gereken her şeyi birlikte getirir. Varsayılan olarak kapalıdır.",
   "en": "The dock is three floating islands at the bottom of the screen: Start and search, apps, system icons and the clock. One switch turns it on and brings everything it needs. It is off by default."
+ },
+ {
+  "id": "9a13c276",
+  "key": "Sabit disk (HDD)",
+  "tr": "Sabit disk (HDD)",
+  "en": "Hard disk (HDD)"
+ },
+ {
+  "id": "fee9f170",
+  "key": "SATA SSD",
+  "tr": "SATA SSD",
+  "en": "SATA SSD"
+ },
+ {
+  "id": "61f180c5",
+  "key": "NVMe SSD",
+  "tr": "NVMe SSD",
+  "en": "NVMe SSD"
+ },
+ {
+  "id": "f15e9dd4",
+  "key": "DRAM'siz NVMe SSD",
+  "tr": "DRAM'siz NVMe SSD",
+  "en": "DRAM-less NVMe SSD"
+ },
+ {
+  "id": "537e3910",
+  "key": "USB bellek, hafıza kartı",
+  "tr": "USB bellek, hafıza kartı",
+  "en": "USB stick, memory card"
+ },
+ {
+  "id": "cc929223",
+  "key": "Windows'un bildirdiği",
+  "tr": "Windows'un bildirdiği",
+  "en": "What Windows reports"
+ },
+ {
+  "id": "b580039f",
+  "key": "Kopyalamada disk türleri",
+  "tr": "Kopyalamada disk türleri",
+  "en": "Disk kinds for copying"
+ },
+ {
+  "id": "a9893b03",
+  "key": "Kopyalama motoru her sürücüde aynı anda kaç dosya kopyalayacağını diskin türüne göre seçer: dönen diskte tek tek, SSD'de birçoğunu birden. Otomatik, Windows'un bildirdiğini kullanır.",
+  "tr": "Kopyalama motoru her sürücüde aynı anda kaç dosya kopyalayacağını diskin türüne göre seçer: dönen diskte tek tek, SSD'de birçoğunu birden. Otomatik, Windows'un bildirdiğini kullanır.",
+  "en": "The copy engine chooses how many files it copies at once on each drive by the kind of disk: one at a time on a spinning disk, many on an SSD. Automatic uses what Windows reports."
+ },
+ {
+  "id": "7e55fbf3",
+  "key": "Windows bunu dönen bir disk olarak bildiriyor: aynı anda birden çok dosya kopyalamak kafayı dosyalar arasında gezdirir ve kopyaları çok yavaşlatabilir.",
+  "tr": "Windows bunu dönen bir disk olarak bildiriyor: aynı anda birden çok dosya kopyalamak kafayı dosyalar arasında gezdirir ve kopyaları çok yavaşlatabilir.",
+  "en": "Windows reports this as a spinning disk: copying several files at once makes its head jump between them and can slow copies down a lot."
+ },
+ {
+  "id": "ff28e1db",
+  "key": "Windows bunu DRAM'siz bir SSD olarak bildiriyor: büyük kopyalarda diskin önbelleği dolunca hız düşebilir.",
+  "tr": "Windows bunu DRAM'siz bir SSD olarak bildiriyor: büyük kopyalarda diskin önbelleği dolunca hız düşebilir.",
+  "en": "Windows reports this as a DRAM-less SSD: in big copies the speed can drop once the disk's cache is full."
+ },
+ {
+  "id": "c681d9b3",
+  "key": "Windows bunu dönen bir disk olarak bildirmiyor: dosyalar tek tek kopyalanır, kopyalar gereğinden yavaş olur.",
+  "tr": "Windows bunu dönen bir disk olarak bildirmiyor: dosyalar tek tek kopyalanır, kopyalar gereğinden yavaş olur.",
+  "en": "Windows doesn't report this as a spinning disk: files are copied one at a time, and copies are slower than they need to be."
+ },
+ {
+  "id": "e62dacfe",
+  "key": "Windows bu sürücüyü başka bir tür olarak bildiriyor; kopyalama hızı seçtiğiniz türe göre ayarlanır.",
+  "tr": "Windows bu sürücüyü başka bir tür olarak bildiriyor; kopyalama hızı seçtiğiniz türe göre ayarlanır.",
+  "en": "Windows reports this drive as another kind; copying is set up for the kind you chose."
+ },
+ {
+  "id": "7bd35446",
+  "key": "Adres çubuğuna @ad yazarak klasöre gidin. Eklemek için bir klasöre Shift basılıyken sağ tıklayıp \"Takma ad ver…\" seçin (ya da Ayarlar › Genel › Sağ tık menüsünde her zaman tüm komutlar).",
+  "tr": "Adres çubuğuna @ad yazarak klasöre gidin. Eklemek için bir klasöre Shift basılıyken sağ tıklayıp \"Takma ad ver…\" seçin (ya da Ayarlar › Genel › Sağ tık menüsünde her zaman tüm komutlar).",
+  "en": "Type @name in the address bar to go to a folder. To add one, right-click a folder with Shift held and choose \"Add alias…\" (or turn on Settings › General › Always show every command in the right-click menu)."
+ },
+ {
+  "id": "22203b5e",
+  "key": "Kenar çubuğunda yazı boyutu",
+  "tr": "Kenar çubuğunda yazı boyutu",
+  "en": "Sidebar text size"
+ },
+ {
+  "id": "3a64fe4d",
+  "key": "Yalnızca kenar çubuğundaki yazıların boyutu; pencerenin geri kalanı değişmez",
+  "tr": "Yalnızca kenar çubuğundaki yazıların boyutu; pencerenin geri kalanı değişmez",
+  "en": "The size of the sidebar's text only; the rest of the window stays as it is"
+ },
+ {
+  "id": "845aa8fc",
+  "key": "Pencereyle aynı",
+  "tr": "Pencereyle aynı",
+  "en": "Same as the window"
+ },
+ {
+  "id": "4480b4fe",
+  "key": "Sıkışık kenar çubuğu",
+  "tr": "Sıkışık kenar çubuğu",
+  "en": "Compact sidebar"
+ },
+ {
+  "id": "74962df3",
+  "key": "Sekmeler",
+  "tr": "Sekmeler",
+  "en": "Tabs"
+ },
+ {
+  "id": "4a39f235",
+  "key": "Araç çubuğu",
+  "tr": "Araç çubuğu",
+  "en": "Toolbar"
+ },
+ {
+  "id": "4be1d184",
+  "key": "Dosya listesi",
+  "tr": "Dosya listesi",
+  "en": "File list"
+ },
+ {
+  "id": "c70d2cd3",
+  "key": "Kenar çubuğunun satırları incelir, kaydırmadan daha çok yer görünür",
+  "tr": "Kenar çubuğunun satırları incelir, kaydırmadan daha çok yer görünür",
+  "en": "Thinner sidebar rows: more places show without scrolling"
+ },
+ {
+  "id": "d2dad715",
+  "key": "Pencere büyükken sekmeler ekranın üst kenarına kadar",
+  "tr": "Pencere büyükken sekmeler ekranın üst kenarına kadar",
+  "en": "Tabs reach the top of the screen when the window is maximized"
+ },
+ {
+  "id": "ccc1f993",
+  "key": "İmleci ekranın en üstüne atıp sekmeye tıklayabilirsiniz. Kapalıyken sekmelerin üstündeki şerit pencereyi tutup çekmek için kalır.",
+  "tr": "İmleci ekranın en üstüne atıp sekmeye tıklayabilirsiniz. Kapalıyken sekmelerin üstündeki şerit pencereyi tutup çekmek için kalır.",
+  "en": "Throw the pointer to the very top of the screen and click a tab. Off, the strip above the tabs stays for grabbing the window."
+ },
+ {
+  "id": "8346535e",
+  "key": "Ada göre sırala, A'dan Z'ye",
+  "tr": "Ada göre sırala, A'dan Z'ye",
+  "en": "Sort by name, A to Z"
+ },
+ {
+  "id": "91f2d40a",
+  "key": "Ada göre sırala, Z'den A'ya",
+  "tr": "Ada göre sırala, Z'den A'ya",
+  "en": "Sort by name, Z to A"
+ },
+ {
+  "id": "2d11f303",
+  "key": "Değiştirme tarihine göre sırala, en yeni önce",
+  "tr": "Değiştirme tarihine göre sırala, en yeni önce",
+  "en": "Sort by date modified, newest first"
+ },
+ {
+  "id": "4f35e99c",
+  "key": "Değiştirme tarihine göre sırala, en eski önce",
+  "tr": "Değiştirme tarihine göre sırala, en eski önce",
+  "en": "Sort by date modified, oldest first"
+ },
+ {
+  "id": "acb447fe",
+  "key": "Oluşturma tarihine göre sırala, en yeni önce",
+  "tr": "Oluşturma tarihine göre sırala, en yeni önce",
+  "en": "Sort by date created, newest first"
+ },
+ {
+  "id": "0a30972d",
+  "key": "Oluşturma tarihine göre sırala, en eski önce",
+  "tr": "Oluşturma tarihine göre sırala, en eski önce",
+  "en": "Sort by date created, oldest first"
+ },
+ {
+  "id": "6ce78400",
+  "key": "Türe göre sırala, A'dan Z'ye",
+  "tr": "Türe göre sırala, A'dan Z'ye",
+  "en": "Sort by type, A to Z"
+ },
+ {
+  "id": "900b674c",
+  "key": "Türe göre sırala, Z'den A'ya",
+  "tr": "Türe göre sırala, Z'den A'ya",
+  "en": "Sort by type, Z to A"
+ },
+ {
+  "id": "0f20b5c8",
+  "key": "Boyuta göre sırala, en büyük önce",
+  "tr": "Boyuta göre sırala, en büyük önce",
+  "en": "Sort by size, largest first"
+ },
+ {
+  "id": "fbc0074e",
+  "key": "Boyuta göre sırala, en küçük önce",
+  "tr": "Boyuta göre sırala, en küçük önce",
+  "en": "Sort by size, smallest first"
+ },
+ {
+  "id": "bd057a64",
+  "key": "Bağlı · ses, müzik",
+  "tr": "Bağlı · ses, müzik",
+  "en": "Connected · voice, music",
+  "note": "Bluetooth headset status in the Control Centre: connected for calls (hands-free voice) and for media audio"
+ },
+ {
+  "id": "a9b57a82",
+  "key": "Bağlı · ses",
+  "tr": "Bağlı · ses",
+  "en": "Connected · voice",
+  "note": "Bluetooth headset status: connected for calls only (hands-free voice audio)"
+ },
+ {
+  "id": "4bfdd9d3",
+  "key": "Bağlı · müzik",
+  "tr": "Bağlı · müzik",
+  "en": "Connected · music",
+  "note": "Bluetooth headset status: connected for media audio only (music, video sound)"
+ },
+ {
+  "id": "9c595d54",
+  "key": "Otomatik bağlan",
+  "tr": "Otomatik bağlan",
+  "en": "Connect automatically",
+  "note": "a checkbox under the Wi-Fi password box: join this network by itself in future"
+ },
+ {
+  "id": "19e2c99d",
+  "key": "Dock sağ kenarda",
+  "tr": "Dock sağ kenarda",
+  "en": "Dock on the right edge"
+ },
+ {
+  "id": "a71428b1",
+  "key": "Dock'u ekranın sağ kenarına taşı. Kapalıyken alt kenarda kalır.",
+  "tr": "Dock'u ekranın sağ kenarına taşı. Kapalıyken alt kenarda kalır.",
+  "en": "Move the dock to the right edge. When off, it stays at the bottom."
+ },
+ {
+  "id": "af996016",
+  "key": "Bu klasörü filtrele",
+  "tr": "Bu klasörü filtrele",
+  "en": "Filter this folder"
+ },
+ {
+  "id": "9e680daf",
+  "key": "Yalnızca dosyalar",
+  "tr": "Yalnızca dosyalar",
+  "en": "Files only"
+ },
+ {
+  "id": "cd04e20a",
+  "key": "Yukarıdakiyle aynı",
+  "tr": "Yukarıdakiyle aynı",
+  "en": "Same as above"
+ },
+ {
+  "id": "cba0f573",
+  "key": "Önizleme panelinde küçük resmi olmayan öğeler için Windows simgeleri",
+  "tr": "Önizleme panelinde küçük resmi olmayan öğeler için Windows simgeleri",
+  "en": "Windows' icons in the preview pane for items without a thumbnail"
+ },
+ {
+  "id": "f1769221",
+  "key": "Tüm klasörleri daralt",
+  "tr": "Tüm klasörleri daralt",
+  "en": "Collapse all folders"
+ },
+ {
+  "id": "3d198f2c",
+  "key": "Windows masaüstünün yerleşimini kopyala",
+  "tr": "Windows masaüstünün yerleşimini kopyala",
+  "en": "Copy the Windows desktop layout"
+ },
+ {
+  "id": "0218bbfd",
+  "key": "rustyfiles masaüstü bir sonraki açılışında, simgelerin Windows masaüstündeki yerlerini yeniden alır; böylece simgeleriniz karışmaz. Windows'un masaüstü kullanılırken bu anahtarı açıp \"Windows'un kendi masaüstünü kullan\"ı kapatın. Kopyalanınca kendiliğinden kapanır; rustyfiles masaüstündeki mevcut yerleşimin yerini alır.",
+  "tr": "rustyfiles masaüstü bir sonraki açılışında, simgelerin Windows masaüstündeki yerlerini yeniden alır; böylece simgeleriniz karışmaz. Windows'un masaüstü kullanılırken bu anahtarı açıp \"Windows'un kendi masaüstünü kullan\"ı kapatın. Kopyalanınca kendiliğinden kapanır; rustyfiles masaüstündeki mevcut yerleşimin yerini alır.",
+  "en": "The next time the rustyfiles desktop starts, it takes the icon positions from the Windows desktop again, so your icons are not mixed up. While Windows' desktop is in use, turn this on and turn off \"Use Windows' own desktop\". It turns itself off once copied, and replaces the layout the rustyfiles desktop has now."
+ },
+ {
+  "id": "7d965929",
+  "key": "Sürücüleri gruplara ayır",
+  "tr": "Sürücüleri gruplara ayır",
+  "en": "Split the drives into groups"
+ },
+ {
+  "id": "c3f0ab9e",
+  "key": "Yerel diskler, çıkarılabilir sürücüler (USB, disk) ve ağ sürücüleri ayrı başlıklar altında gösterilir, Bu bilgisayar'daki gibi.",
+  "tr": "Yerel diskler, çıkarılabilir sürücüler (USB, disk) ve ağ sürücüleri ayrı başlıklar altında gösterilir, Bu bilgisayar'daki gibi.",
+  "en": "Local disks, removable drives (USB, discs) and network drives are shown under their own headings, as in This PC."
+ },
+ {
+  "id": "8d5106e6",
+  "key": "Yerel diskler",
+  "tr": "Yerel diskler",
+  "en": "Local disks"
+ },
+ {
+  "id": "3e10ae30",
+  "key": "Çıkarılabilir sürücüler",
+  "tr": "Çıkarılabilir sürücüler",
+  "en": "Removable drives"
+ },
+ {
+  "id": "f6c1940c",
+  "key": "Ağ sürücüleri",
+  "tr": "Ağ sürücüleri",
+  "en": "Network drives"
+ },
+ {
+  "id": "e3f873e0",
+  "key": "Dizine alınacak sürücüler",
+  "tr": "Dizine alınacak sürücüler",
+  "en": "Drives to index"
+ },
+ {
+  "id": "e0782fe3",
+  "key": "Ağ sürücüleri (SMB paylaşımları) buradan seçilirse dizine alınır: değişiklikler izlenir ve dizin arada bir yeniden taranır. Hiçbir sürücü seçilmemişse yerel diskler otomatik dizine alınır.",
+  "tr": "Ağ sürücüleri (SMB paylaşımları) buradan seçilirse dizine alınır: değişiklikler izlenir ve dizin arada bir yeniden taranır. Hiçbir sürücü seçilmemişse yerel diskler otomatik dizine alınır.",
+  "en": "Network drives (SMB shares) are indexed when picked here: changes are watched and the index is walked again now and then. With no drive picked, local drives are indexed automatically."
+ },
+ {
+  "id": "c37c3a51",
+  "key": "Her yerde ara",
+  "tr": "Her yerde ara",
+  "en": "Search everywhere"
+ },
+ {
+  "id": "3aae437a",
+  "key": "Sağ adadaki tepsi simgeleri olağan boylarında, iki satır halinde dizilir; aynı genişliğe iki kat simge sığar. Yalnızca adada gösterilen program simgelerine uygulanır: ^ panelindekilere ve Windows'un kendi göstergelerine (ağ, ses, güvenlik) uygulanmaz.",
+  "tr": "Sağ adadaki tepsi simgeleri olağan boylarında, iki satır halinde dizilir; aynı genişliğe iki kat simge sığar. Yalnızca adada gösterilen program simgelerine uygulanır: ^ panelindekilere ve Windows'un kendi göstergelerine (ağ, ses, güvenlik) uygulanmaz.",
+  "en": "The tray icons in the right island keep their usual size and stand in two rows: twice as many fit the same width. Applies only to the program icons shown on the island, not to those in the ^ panel or Windows' own indicators (network, sound, security)."
+ },
+ {
+  "id": "2e8c7ea1",
+  "key": "Sağ adadaki tepsi simgeleri birbirine daha yakın durur; aynı yere daha çok simge sığar. Yalnızca adada gösterilen program simgelerine uygulanır: ^ panelindekilere ve Windows'un kendi göstergelerine (ağ, ses, güvenlik) uygulanmaz.",
+  "tr": "Sağ adadaki tepsi simgeleri birbirine daha yakın durur; aynı yere daha çok simge sığar. Yalnızca adada gösterilen program simgelerine uygulanır: ^ panelindekilere ve Windows'un kendi göstergelerine (ağ, ses, güvenlik) uygulanmaz.",
+  "en": "The tray icons of the right island stand closer together; more icons fit in the same room. Applies only to the program icons shown on the island, not to those in the ^ panel or Windows' own indicators (network, sound, security)."
  },
  {
   "id": "26d86c97",

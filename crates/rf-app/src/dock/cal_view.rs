@@ -43,10 +43,14 @@ const HEAD_H: f32 = 24.0;
 const TIME_H: f32 = 52.0;
 const LINK_H: f32 = 40.0;
 const GAP: f32 = 8.0;
+/// A line of one of Windows' additional clocks, under the time.
+const OTHER_H: f32 = 22.0;
 
-/// The panel's height, logical px: the same whatever the month, as the grid always has six rows.
+/// The panel's height, logical px: the same whatever the month, as the grid always has six rows; a line more for each of Windows'
+/// additional clocks that is on (issue 767).
 pub fn height() -> f32 {
-    2.0 * PAD + DATE_H + NAV_H + HEAD_H + 6.0 * CELL_H + TIME_H + LINK_H + 4.0 * GAP
+    let others = clock::other_clocks().len() as f32;
+    2.0 * PAD + DATE_H + NAV_H + HEAD_H + 6.0 * CELL_H + TIME_H + LINK_H + 4.0 * GAP + others * OTHER_H
 }
 
 pub fn size() -> (f32, f32) {
@@ -188,8 +192,8 @@ impl CalView {
         if self.popup.is_none() && self.shown {
             // an island growing into this panel: its glass is a shape in the window that the growth moves (grow_host.rs)
             self.popup = Some(match super::grow_host::shape_for_attach(super::panel::CALENDAR, cx) {
-                Some((shape, radius)) => PopupGlass::start_panel_shaped(self.hwnd, dark, shape, radius),
-                None => PopupGlass::start_panel(self.hwnd, dark),
+                Some((shape, radius)) => PopupGlass::start_dock_panel_shaped(self.hwnd, dark, shape, radius),
+                None => PopupGlass::start_dock_panel(self.hwnd, dark),
             });
             self._watch = Some(glass_watch::watch(cx, |this: &mut Self| this.popup.as_mut()));
         }
@@ -251,6 +255,34 @@ impl CalView {
 
     fn time_text(&self) -> String {
         clock::format_pattern(&self.pattern, &clock::local_time(), &self.am, &self.pm)
+    }
+
+    /// Windows' additional clocks, a line each: the clock's name, and its time without the seconds (and the day, when it is another
+    /// day there).
+    fn render_others(&self, look: &Look) -> Vec<AnyElement> {
+        let today = clock::local_time();
+        let short = self.pattern.replace(":ss", "").replace(".ss", "");
+        clock::other_clocks()
+            .into_iter()
+            .filter_map(|c| {
+                let t = c.now()?;
+                let mut when = clock::format_pattern(&short, &t, &self.am, &self.pm);
+                if (t.year, t.month, t.day) != (today.year, today.month, today.day) {
+                    when = format!("{when}  {:02}.{:02}", t.day, t.month);
+                }
+                Some(
+                    h_flex()
+                        .h(px(OTHER_H))
+                        .flex_shrink_0()
+                        .justify_between()
+                        .items_center()
+                        .px_2()
+                        .child(div().text_color(look.pal.text_secondary().hsla()).truncate().child(c.name))
+                        .child(div().child(when))
+                        .into_any_element(),
+                )
+            })
+            .collect()
     }
 
     // ------------------------------------------------------------------ drawing the parts
@@ -399,7 +431,7 @@ impl Render for CalView {
         let lang = lang();
         // The island's glass is growing into this panel (`grow_host.rs`): the motion decides what is seen, the 120 ms easing stays out of it.
         let grown = super::grow_host::view_frame(super::panel::CALENDAR, cx);
-        let fill = glass_watch::panel_fill(look.dark, grown.map_or_else(|| self.popup.as_ref().is_none_or(|g| g.fallback()), |g| g.plain));
+        let fill = glass_watch::dock_panel_fill(look.dark, grown.map_or_else(|| self.popup.as_ref().is_none_or(|g| g.fallback()), |g| g.plain));
         let frame = match (self.anim, grown) {
             (_, Some(_)) | (None, None) => geo::Frame { opacity: 1.0, drop_px: 0.0, done: true },
             (Some((t, opening)), None) => geo::frame(t.elapsed().as_millis() as u32, opening, crate::settings::animations()),
@@ -429,6 +461,7 @@ impl Render for CalView {
                     .text_color(look.pal.text().hsla())
                     .child(self.time_text()),
             )
+            .children(self.render_others(&look))
             .child(self.render_link(&look, cx));
         div()
             .id("calendar-panel")

@@ -484,6 +484,13 @@ pub fn run(plan: &Plan, progress: &dyn Fn(Progress), cancel: &AtomicBool) -> any
         }
         open.push(OpenResults { test: t, apps: per_app });
     }
+    // a window an app opened after its measurement gave up on it is asked to close too
+    if !plan.open.is_empty() {
+        let left = rf_win::bench::close_test_windows();
+        if left > 0 {
+            log::info!("bench: closed {left} test window(s) left open");
+        }
+    }
 
     let mut engines = Engines::default();
     let scratch = root.join("scratch");
@@ -537,6 +544,13 @@ pub fn run(plan: &Plan, progress: &dyn Fn(Progress), cancel: &AtomicBool) -> any
     let when = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
     let r = Results { when, version: crate::installer::version(), machine, open, engines };
     let _ = std::fs::write(root.join("results.json"), serde_json::to_vec_pretty(&r).unwrap_or_default());
+    // the test folders (over a gigabyte) are not left behind: only the results stay; the next test makes them again
+    if let Ok(rd) = std::fs::read_dir(&root) {
+        for e in rd.flatten().filter(|e| e.file_name() != "results.json") {
+            let p = e.path();
+            let _ = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
+        }
+    }
     Ok(r)
 }
 
@@ -910,6 +924,11 @@ mod live_all {
                 row.insert(name.to_string(), serde_json::json!({ "ms": m.settled_ms, "window_ms": m.window_ms, "cpu_ms": m.cpu_ms, "memory_mb": m.private_ws >> 20, "runs": ms, "shared": m.shared }));
             }
             out.insert(t.folder().to_string(), serde_json::Value::Object(row));
+        }
+        // and any window still showing a test folder is asked to close (Files kept one open after a run)
+        let left = rf_win::bench::close_test_windows();
+        if left > 0 {
+            eprintln!("closed {left} test window(s) left open");
         }
         // the running copies the test made are ended: Arke's, Sigma's and the warm rustyfiles
         for (_, app, ..) in &entries {

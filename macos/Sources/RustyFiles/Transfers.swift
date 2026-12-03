@@ -214,7 +214,7 @@ final class Transfer: @unchecked Sendable {
         var steps: [Step] = []
         for src in sources {
             let s = src.standardizedFileURL, d = dest.standardizedFileURL
-            if d.path == s.path || d.path.hasPrefix(s.path + "/") {
+            if FileOps.isInside(d, s) {
                 throw FileOps.Failure(message: String(localized: "“\(src.lastPathComponent)” can’t be put inside itself."))
             }
             // moving an item into the folder it is already in does nothing

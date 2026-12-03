@@ -40,12 +40,21 @@ struct Slot {
     journaled: bool,
     /// A disk with a seek penalty (a hard drive): every walk of it waits until the PC is idle.
     spinning: bool,
+    /// A network share (SMB): walked like any root, but its watcher is not to be trusted — a
+    /// re-walk keeps it honest (see [`follow`]).
+    network: bool,
+    /// A re-walk of a network root is running on a thread of its own.
+    rescanning: AtomicBool,
 }
 
 /// How long nobody has touched the keyboard or mouse before a walk that can wait starts: a walk reads the whole drive (minutes and
 /// audible on a hard drive, a burst on every core on an SSD). WHY (Discord, 2026-11-23: fans at full speed for days on an older PC
 /// with hard drives, gone once rustyfiles was uninstalled).
 const IDLE_BEFORE_WALK: Duration = Duration::from_secs(60);
+
+/// How often a network root (SMB) is walked again whole: its change reports cannot be counted on
+/// (a watcher on a share may report nothing at all), so this is what keeps its index honest.
+const RESCAN_NETWORK: Duration = Duration::from_secs(30 * 60);
 
 /// Time since the last keyboard or mouse input in this session.
 fn idle_for() -> Duration {
@@ -105,6 +114,7 @@ pub fn start(roots: Vec<PathBuf>, dir: PathBuf) {
     for root in roots {
         let journaled = crate::usn::query(&root).is_some();
         let spinning = crate::drives::seek_penalty(&root) == Some(true);
+        let network = crate::drives::is_network_path(&root);
         let slot = Arc::new(Slot {
             file: file_for(&dir, &root),
             root,
@@ -114,6 +124,8 @@ pub fn start(roots: Vec<PathBuf>, dir: PathBuf) {
             changed_since_save: AtomicBool::new(false),
             journaled,
             spinning,
+            network,
+            rescanning: AtomicBool::new(false),
         });
         // NTFS: the change journal says which folders changed, once a second (cheaper than a
         // watcher on a whole drive, which a build floods with events, and it can't overflow)
@@ -217,7 +229,7 @@ fn run(slot: Arc<Slot>, cancel: Arc<AtomicBool>) {
             log::info!("indexer: {} caught up from the change journal in {:.2} s, {n} folders listed again", slot.root.display(), t.elapsed().as_secs_f32());
             slot.changed_since_save.store(true, Ordering::Relaxed);
             save(&slot);
-            follow(&slot, &cancel);
+            follow(slot, &cancel);
             return;
         }
         Some(Err(e)) => {
@@ -244,15 +256,21 @@ fn run(slot: Arc<Slot>, cancel: Arc<AtomicBool>) {
         slot.changed_since_save.store(true, Ordering::Relaxed);
         save(&slot);
     }
-    follow(&slot, &cancel);
+    follow(slot, &cancel);
 }
 
 /// 3. keeps up with changes until cancelled.
-fn follow(slot: &Slot, cancel: &AtomicBool) {
+fn follow(slot: Arc<Slot>, cancel: &Arc<AtomicBool>) {
     if slot.journaled {
-        return follow_journal(slot, cancel);
+        return follow_journal(&slot, cancel);
     }
     let mut last_save = Instant::now();
+    // A share's change reports are not to be trusted (many servers send few or none): once in
+    // a while the root is walked again on a thread of its own, so a forgotten rename or a
+    // dropped watch does not grow into a stale index. The index on hand keeps answering
+    // searches meanwhile, and an empty walk (the share away) changes nothing.
+    let rescan_period = slot.network.then_some(RESCAN_NETWORK);
+    let mut last_rescan = Instant::now();
     // The journal position one round ago: by now the watcher has reported every change
     // before it and the folders were listed again, so the saved index is current up to there
     // (a start reads from it; reading a little twice costs nothing).
@@ -271,10 +289,27 @@ fn follow(slot: &Slot, cancel: &AtomicBool) {
             }
         }
         seen = now;
+        if let Some(period) = rescan_period
+            && !slot.rescanning.swap(true, Ordering::Relaxed)
+            && last_rescan.elapsed() >= period
+        {
+            last_rescan = Instant::now();
+            let (s2, c2) = (slot.clone(), cancel.clone());
+            let _ = std::thread::Builder::new().name("rf-indexer".into()).spawn(move || {
+                let fresh = Index::build(&s2.root, &c2);
+                if !c2.load(Ordering::Relaxed) && !fresh.is_empty() {
+                    log::info!("indexer: {} re-walked, {} entries", s2.root.display(), fresh.live());
+                    *s2.index.write() = Some(fresh);
+                    s2.changed_since_save.store(true, Ordering::Relaxed);
+                    save(&s2);
+                }
+                s2.rescanning.store(false, Ordering::Relaxed);
+            });
+        }
         // the position alone every minute (a crash or a shutdown then costs little re-reading),
         // the whole index at most every ten minutes when it changed
         if !slot.changed_since_save.load(Ordering::Relaxed) && last_save.elapsed() > Duration::from_secs(60) {
-            save(slot);
+            save(slot.as_ref());
             last_save = Instant::now();
         } else if last_save.elapsed() > Duration::from_secs(600) {
             save(&slot);
@@ -342,6 +377,36 @@ pub fn local_roots(hard_drives: bool) -> Vec<PathBuf> {
         .filter(|d| d.kind == crate::drives::DriveKind::Fixed && matches!(d.fs.to_ascii_uppercase().as_str(), "NTFS" | "REFS"))
         // hard drives only when asked for (Settings): walking one is minutes of seeking that can be heard; unknown counts as an SSD
         .filter(|d| hard_drives || crate::drives::seek_penalty(&d.root) != Some(true))
+        .map(|d| d.root)
+        .collect()
+}
+
+/// The mapped network drives worth indexing: reachable SMB shares (a drive whose server did not
+/// answer lists with an empty file system and is skipped — indexing it would only fail). There
+/// is no change journal over SMB, so these are walked and watched (see [`follow`]).
+pub fn network_roots() -> Vec<PathBuf> {
+    crate::drives::list_drives()
+        .into_iter()
+        .filter(|d| d.kind == crate::drives::DriveKind::Network && !d.fs.is_empty())
+        .map(|d| d.root)
+        .collect()
+}
+
+/// The roots of the drive letters the user picked (Settings): every listed letter that is
+/// mounted, whatever its kind — a letter asked for by name is indexed even when it is a USB
+/// disk or a share. A letter that is not mounted now is left out (and comes back when it is).
+pub fn roots_for_letters(letters: &[String]) -> Vec<PathBuf> {
+    let want: HashSet<String> = letters
+        .iter()
+        .filter_map(|s| s.trim().trim_end_matches(':').trim_end_matches('\\').chars().next())
+        .map(|c| c.to_ascii_uppercase().to_string())
+        .collect();
+    if want.is_empty() {
+        return Vec::new();
+    }
+    crate::drives::list_drives()
+        .into_iter()
+        .filter(|d| want.contains(&d.letter.to_ascii_uppercase().to_string()))
         .map(|d| d.root)
         .collect()
 }
@@ -422,6 +487,8 @@ mod tests {
             changed_since_save: AtomicBool::new(false),
             journaled: true,
             spinning: false,
+            network: false,
+            rescanning: AtomicBool::new(false),
         });
         let cancel = Arc::new(AtomicBool::new(false));
         {

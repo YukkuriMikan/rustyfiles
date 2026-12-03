@@ -68,7 +68,62 @@ fn folder(path: &Path) -> anyhow::Result<IShellFolder> {
 }
 
 fn menu_for_items(owner: HWND, items: &[PathBuf]) -> anyhow::Result<IContextMenu> {
-    ui_object_for_items(owner, items)
+    let Some(parent) = items.first().and_then(|p| p.parent()) else { return ui_object_for_items(owner, items) };
+    if items.iter().all(|p| p.parent() == Some(parent)) {
+        match ui_object_for_items(owner, items) {
+            Ok(cm) => return Ok(cm),
+            // The signed-in user's profile folder (C:\Users\<name>) is parsed into Windows' own "user files" namespace, not as a
+            // child of C:\Users, and that folder refuses the foreign ID (E_INVALIDARG: no menu at all, issue 801). The item through
+            // its real parent, or several through the desktop, as below.
+            Err(e) if items.len() == 1 => {
+                log::debug!("context menu through the folder: {e}; through the item's own parent");
+                return menu_for_one(owner, &items[0]);
+            }
+            Err(e) => log::debug!("context menu through the folder: {e}; through the desktop"),
+        }
+    }
+    // Items of several folders: the desktop's own menu for full ID lists knows no file type, so it had only the rows every file
+    // gets (issue 743, 1.0.7: two PDFs from two folders lost WPS's "PDF merge"; two pictures lost Rotate and the editors). The
+    // default menu is built here with the FIRST item's associations, as File Explorer's search results do; the handlers still get
+    // every item, through the desktop's data object of the full ID lists.
+    match menu_across_folders(owner, items) {
+        Ok(cm) => Ok(cm),
+        Err(e) => {
+            log::debug!("context menu across folders with associations: {e}; the plain one");
+            ui_object_for_items(owner, items)
+        }
+    }
+}
+
+fn menu_across_folders(owner: HWND, items: &[PathBuf]) -> anyhow::Result<IContextMenu> {
+    use std::mem::ManuallyDrop;
+    use windows::Win32::UI::Shell::{DEFCONTEXTMENU, IQueryAssociations, SHBindToParent, SHCreateDefaultContextMenu, SHGetDesktopFolder};
+    let abs: Vec<Pidl> = items.iter().map(|p| parse(p)).collect::<anyhow::Result<_>>()?;
+    let assoc: IQueryAssociations = unsafe {
+        let mut last: *mut ITEMIDLIST = std::ptr::null_mut();
+        let sf: IShellFolder = SHBindToParent(abs[0].0, Some(&mut last))?;
+        sf.GetUIObjectOf(owner, &[last as *const ITEMIDLIST], None)?
+    };
+    let desktop = unsafe { SHGetDesktopFolder()? };
+    let mut full: Vec<*mut ITEMIDLIST> = abs.iter().map(|p| p.0).collect();
+    let mut dcm = DEFCONTEXTMENU {
+        hwnd: owner,
+        pcmcb: ManuallyDrop::new(None),
+        pidlFolder: std::ptr::null_mut(),
+        psf: ManuallyDrop::new(Some(desktop)),
+        cidl: full.len() as u32,
+        apidl: full.as_mut_ptr(),
+        punkAssociationInfo: ManuallyDrop::new(Some(assoc.cast()?)),
+        cKeys: 0,
+        aKeys: std::ptr::null(),
+    };
+    // SAFETY: `dcm` and the ID lists it points at (`abs`, `full`) live until the call returns; the menu keeps its own references.
+    let cm = unsafe { SHCreateDefaultContextMenu::<IContextMenu>(&dcm) };
+    unsafe {
+        ManuallyDrop::drop(&mut dcm.psf);
+        ManuallyDrop::drop(&mut dcm.punkAssociationInfo);
+    }
+    Ok(cm?)
 }
 
 /// The shell's object (`IContextMenu`, `IDataObject`, …) for `items`. Items of one folder go through that folder, with their own
@@ -1048,9 +1103,11 @@ mod items_of_several_folders {
             got.push(std::path::PathBuf::from(String::from_utf16_lossy(&buf[..len])));
         }
         unsafe { ReleaseStgMedium(&mut medium) };
+        // (each side in its full long form: the temp folder can come as an 8.3 short path, `RUNNER~1`, on one side and long on the other)
+        let canon = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()).to_string_lossy().to_lowercase();
+        let (got, want): (Vec<String>, Vec<String>) = (got.iter().map(|p| canon(p)).collect(), vec![canon(&a), canon(&b)]);
         let _ = std::fs::remove_dir_all(&root);
-        let canon = |p: &std::path::Path| p.to_string_lossy().to_lowercase();
-        assert_eq!(got.iter().map(|p| canon(p)).collect::<Vec<_>>(), vec![canon(&a), canon(&b)], "{got:?}");
+        assert_eq!(got, want);
     }
 }
 

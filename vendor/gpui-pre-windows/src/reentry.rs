@@ -35,6 +35,17 @@ const WM_MOUSEMOVE: u32 = 0x0200;
 const WM_MOUSELAST: u32 = 0x020E;
 const WM_NCMOUSEMOVE: u32 = 0x00A0;
 const WM_NCXBUTTONDBLCLK: u32 = 0x00AD;
+/// The pointer resting and leaving (`WM_MOUSEHOVER`, `WM_NCMOUSELEAVE`, `WM_MOUSELEAVE`): a leave that is lost leaves a hover on.
+const WM_MOUSEHOVER: u32 = 0x02A1;
+const WM_MOUSELEAVE: u32 = 0x02A3;
+/// The keys (`WM_KEYDOWN`, `WM_KEYUP`, `WM_SYSKEYDOWN`, `WM_SYSKEYUP`) and the characters made of them (`WM_CHAR`, `WM_DEADCHAR`,
+/// `WM_SYSCHAR`, `WM_SYSDEADCHAR`).
+const WM_KEYDOWN: u32 = 0x0100;
+const WM_SYSKEYUP: u32 = 0x0105;
+const WM_CHAR: u32 = 0x0102;
+const WM_DEADCHAR: u32 = 0x0103;
+const WM_SYSCHAR: u32 = 0x0106;
+const WM_SYSDEADCHAR: u32 = 0x0107;
 
 thread_local! {
     /// How many runnables are running on this thread, one inside the other.
@@ -71,9 +82,25 @@ pub(crate) fn in_task() -> bool {
     IN_TASK.with(|c| c.get() > 0)
 }
 
-/// A message of the pointer: over the client area or over the frame.
+/// A message of the pointer: over the client area or over the frame, and its resting and leaving.
 pub(crate) fn is_mouse_message(msg: u32) -> bool {
-    (WM_MOUSEMOVE..=WM_MOUSELAST).contains(&msg) || (WM_NCMOUSEMOVE..=WM_NCXBUTTONDBLCLK).contains(&msg)
+    (WM_MOUSEMOVE..=WM_MOUSELAST).contains(&msg) || (WM_NCMOUSEMOVE..=WM_NCXBUTTONDBLCLK).contains(&msg) || (WM_MOUSEHOVER..=WM_MOUSELEAVE).contains(&msg)
+}
+
+/// A key going down or up (with Alt too).
+///
+/// WHY they are kept as well (2026-12-02): a user's log (Discord, "Drag doesn't start when the window isn't focused") still had
+/// 34 "dispatching input ... RefCell already borrowed" lines in two days with the pointer's messages kept: input that reached a
+/// window while a task ran was still being dropped, and the keys were the input left unkept. A key lost there is a letter that
+/// never arrives or a shortcut that does nothing.
+pub(crate) fn is_key_message(msg: u32) -> bool {
+    (WM_KEYDOWN..=WM_SYSKEYUP).contains(&msg) && !is_char_message(msg)
+}
+
+/// A character made of a key (`TranslateMessage`). One that comes while a task runs is let go: its key is kept, and when the key
+/// comes back the main loop translates it again, so keeping the character too would type it twice.
+pub(crate) fn is_char_message(msg: u32) -> bool {
+    matches!(msg, WM_CHAR | WM_DEADCHAR | WM_SYSCHAR | WM_SYSDEADCHAR)
 }
 
 /// What a kept list looks like after one more message. A pointer move replaces the move just before it for the same window (only
@@ -125,6 +152,26 @@ mod tests {
         // WM_NCHITTEST, WM_SIZE, WM_MOVE, WM_KEYDOWN, WM_CHAR, WM_PAINT, WM_TIMER, our own messages
         for m in [0x0084u32, 0x0005, 0x0003, 0x0100, 0x0102, 0x000F, 0x0113, WM_GPUI_REPLAY_BOUNDS] {
             assert!(!is_mouse_message(m), "{m:#x}");
+        }
+        // the pointer resting and leaving
+        for m in [0x02A1u32, 0x02A2, 0x02A3] {
+            assert!(is_mouse_message(m), "{m:#x}");
+        }
+    }
+
+    #[test]
+    fn keys_are_kept_and_the_characters_made_of_them_are_not() {
+        // WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP
+        for m in [0x0100u32, 0x0101, 0x0104, 0x0105] {
+            assert!(is_key_message(m) && !is_char_message(m), "{m:#x}");
+        }
+        // WM_CHAR, WM_DEADCHAR, WM_SYSCHAR, WM_SYSDEADCHAR
+        for m in [0x0102u32, 0x0103, 0x0106, 0x0107] {
+            assert!(is_char_message(m) && !is_key_message(m), "{m:#x}");
+        }
+        // WM_UNICHAR, WM_IME_CHAR, the pointer, a size: neither
+        for m in [0x0109u32, 0x0286, 0x0200, 0x0005] {
+            assert!(!is_key_message(m) && !is_char_message(m), "{m:#x}");
         }
     }
 

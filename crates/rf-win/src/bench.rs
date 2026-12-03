@@ -638,6 +638,15 @@ pub fn shell_copy_quiet(sources: &[PathBuf], dest_dir: &Path) -> anyhow::Result<
 
 #[cfg(test)]
 mod tests {
+    /// Only the windows of the test folders are closed at the end of a run, whatever the app writes around the folder's name.
+    #[test]
+    fn only_test_folder_windows_count_as_left_over() {
+        assert!(super::is_test_title("rf-bench empty - Files"));
+        assert!(super::is_test_title("RF-BENCH 100000"));
+        assert!(!super::is_test_title("Documents - File Explorer"));
+        assert!(!super::is_test_title("bench notes.txt - Notepad"));
+    }
+
     /// Arke's program by its file name, its setup and other programs not.
     #[test]
     fn arke_is_known_by_its_file_name() {
@@ -784,6 +793,21 @@ pub fn process_memory(pid: u32) -> Option<(u64, u64, u32)> {
 }
 
 /// Asks a window to close, as Alt+F4 does.
+/// Asks every window still showing one of the test folders (their names start with "rf-bench") to close: the last step of a run, for
+/// a window an app opened after its measurement gave up on it (Files kept one open overnight on 2026-12-02). Only `WM_CLOSE`, and only
+/// to windows whose title names a test folder.
+pub fn close_test_windows() -> usize {
+    let left: Vec<Win> = windows().into_iter().filter(|w| is_test_title(&w.title)).collect();
+    for w in &left {
+        post_close(w.hwnd);
+    }
+    left.len()
+}
+
+fn is_test_title(title: &str) -> bool {
+    title.to_lowercase().contains("rf-bench")
+}
+
 pub fn post_close(hwnd_raw: isize) {
     use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
     unsafe {

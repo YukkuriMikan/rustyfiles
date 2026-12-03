@@ -120,20 +120,45 @@ pub fn selected_path(kind: TargetKind, hwnd: isize) -> Option<PathBuf> {
 /// The folder an Explorer window shows (a file-system folder only) and the item selected in it (issue 37). COM must be started
 /// on the calling thread.
 pub fn explorer_place(hwnd: isize) -> Option<crate::explorer_catch::Caught> {
+    match explorer_place_now(hwnd) {
+        ExplorerPlace::Folder(c) => Some(c),
+        _ => None,
+    }
+}
+
+/// What an Explorer window shows, as far as can be told now.
+pub enum ExplorerPlace {
+    /// Its view is not there yet (or the shell could not be asked): ask again a little later.
+    NotReady,
+    /// A place that is no file-system folder (This PC, Control Panel, a library's root): not for rustyfiles.
+    Elsewhere,
+    /// A file-system folder, and the item selected in it.
+    Folder(crate::explorer_catch::Caught),
+}
+
+/// [`explorer_place`], telling "not ready" from "no folder of ours" (issue 781: a window hidden while it is read is shown again at
+/// once when it is the latter, not after the whole wait).
+pub fn explorer_place_now(hwnd: isize) -> ExplorerPlace {
     use windows::Win32::UI::Shell::{IFolderView, IPersistFolder2, SHGetNameFromIDList};
-    let windows: IShellWindows = unsafe { CoCreateInstance(&ShellWindows, None, CLSCTX_ALL) }.ok()?;
-    let browser = explorer_browser(&windows, HWND(hwnd as *mut _))?;
-    let view = unsafe { browser.QueryActiveShellView() }.ok()?;
-    let fv: IFolderView = view.cast().ok()?;
-    let pf: IPersistFolder2 = unsafe { fv.GetFolder() }.ok()?;
-    let pidl = unsafe { pf.GetCurFolder() }.ok()?;
+    let read = || -> Option<(windows::Win32::UI::Shell::IShellView, *mut windows::Win32::UI::Shell::Common::ITEMIDLIST)> {
+        let windows: IShellWindows = unsafe { CoCreateInstance(&ShellWindows, None, CLSCTX_ALL) }.ok()?;
+        let browser = explorer_browser(&windows, HWND(hwnd as *mut _))?;
+        let view = unsafe { browser.QueryActiveShellView() }.ok()?;
+        let fv: IFolderView = view.cast().ok()?;
+        let pf: IPersistFolder2 = unsafe { fv.GetFolder() }.ok()?;
+        let pidl = unsafe { pf.GetCurFolder() }.ok()?;
+        Some((view, pidl))
+    };
+    let Some((view, pidl)) = read() else { return ExplorerPlace::NotReady };
     let name = unsafe { SHGetNameFromIDList(pidl, SIGDN_FILESYSPATH) };
     unsafe { CoTaskMemFree(Some(pidl as *const _)) };
-    let name = name.ok()?;
+    let Ok(name) = name else { return ExplorerPlace::Elsewhere };
     let folder = unsafe { name.to_string() }.ok();
     unsafe { CoTaskMemFree(Some(name.0 as *const _)) };
-    let folder = PathBuf::from(folder.filter(|s| !s.is_empty())?);
-    Some(crate::explorer_catch::Caught { folder, selected: first_selected(&view) })
+    match folder.filter(|s| !s.is_empty()) {
+        Some(f) => ExplorerPlace::Folder(crate::explorer_catch::Caught { folder: PathBuf::from(f), selected: first_selected(&view) }),
+        None => ExplorerPlace::Elsewhere,
+    }
 }
 
 /// The first selected item of a shell view, as a path.

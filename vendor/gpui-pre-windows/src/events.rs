@@ -180,9 +180,15 @@ impl WindowsWindowInner {
     ) -> LRESULT {
         // The app is in the middle of a task and cannot take this now (see `reentry`): the pointer's messages and the "read your
         // bounds again" note are kept and come back when the task has ended.
-        if crate::reentry::in_task() && (crate::reentry::is_mouse_message(msg) || msg == WM_GPUI_REPLAY_BOUNDS) {
-            crate::reentry::keep(handle, msg, wparam, lparam);
-            return LRESULT(0);
+        if crate::reentry::in_task() {
+            if crate::reentry::is_mouse_message(msg) || crate::reentry::is_key_message(msg) || msg == WM_GPUI_REPLAY_BOUNDS {
+                crate::reentry::keep(handle, msg, wparam, lparam);
+                return LRESULT(0);
+            }
+            // (made again from its key when the key comes back: see `reentry::is_char_message`)
+            if crate::reentry::is_char_message(msg) {
+                return LRESULT(0);
+            }
         }
         let handled = match msg {
             // `DefWindowProc` answers `MA_NOACTIVATE` for a left click on `HTCAPTION`.

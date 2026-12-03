@@ -270,7 +270,17 @@ pub fn program_frames(p: &Path, index: i32) -> Option<Vec<FrameInfo>> {
 /// Whether a program's file carries an icon of its own. A small launcher may have none: the shell then quietly answers with its
 /// generic document picture instead of failing, so the caller has to choose a better source itself.
 pub fn has_own_icon(p: &Path) -> bool {
+    // a picture file is an icon of its own (issue 785: a pin's custom .ico has no icon RESOURCES, was taken for a file without an
+    // icon, and gave way to the running window's while the app ran)
+    if is_picture_file(p) {
+        return p.is_file();
+    }
     program_frames(p, 0).is_some_and(|f| !f.is_empty())
+}
+
+/// Whether `p` names a picture (an `.ico`, `.png`, ...) rather than a program or a shortcut: an icon somebody chose for a pin.
+pub fn is_picture_file(p: &Path) -> bool {
+    p.extension().is_some_and(|e| ["ico", "png", "bmp", "jpg", "jpeg", "gif", "webp"].iter().any(|x| e.eq_ignore_ascii_case(x)))
 }
 
 /// What the remembered answer belongs to: the file and the time it was last changed, so an updated launcher is probed again.

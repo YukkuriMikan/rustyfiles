@@ -329,6 +329,53 @@ fn backdrop_luma_is_the_brightness_under_the_glass() {
     });
 }
 
+/// A half float, for the HDR test below (normal numbers only, rounded toward zero: enough for these values).
+fn half(v: f32) -> u16 {
+    if v == 0.0 {
+        return 0;
+    }
+    let b = v.to_bits();
+    let sign = ((b >> 16) & 0x8000) as u16;
+    let exp = ((b >> 23) & 0xff) as i32 - 127 + 15;
+    let man = ((b >> 13) & 0x3ff) as u16;
+    sign | ((exp.clamp(1, 30) as u16) << 10) | man
+}
+
+/// An HDR desktop (half floats, linear scRGB, 1.0 = 80 nits) is read as the picture an 8 bit desktop would show: its SDR white level is
+/// white, black stays black, a mid grey stays mid grey, and what is brighter than SDR white is clipped to white (until 1.0.7 the
+/// glass gave up on an HDR desktop and fell back).
+#[test]
+fn an_hdr_backdrop_reads_as_the_sdr_picture_it_shows() {
+    if !can_draw() {
+        return;
+    }
+    let (sw, sh) = (700u32, 600u32);
+    let geo = Geometry { w: 300, h: 200, origin: (100, 100), scale: 1.0, radius_px: 8.0, cut_corners: true, shape: None, shadow: None };
+    let look = Look::regular(false, &LookParams::DEFAULT);
+    with_renderer(true, |r| unsafe {
+        let region = Region::new(&r.g, geo.w, geo.h, region_pad(geo.scale)).expect("region");
+        let white_level = 2.5; // 200 nits
+        let luma_of = |linear: f32| {
+            let src = Source::new_hdr(&r.g, sw, sh, white_level).expect("hdr source");
+            let c = half(linear * white_level);
+            let one = half(1.0);
+            let px: Vec<u16> = (0..sw * sh).flat_map(|_| [c, c, c, one]).collect();
+            r.g.ctx.UpdateSubresource(&src.tex, 0, None, px.as_ptr() as *const core::ffi::c_void, sw * 8, 0);
+            prep(r, &region, &src, &geo, &look, false);
+            region.read_back(&r.g, geo.glass_rect()).expect("read back").luma.expect("a glass has texels")
+        };
+        let white = luma_of(1.0);
+        let black = luma_of(0.0);
+        // sRGB 128 is 0.2158 linear
+        let grey = luma_of(0.2158);
+        let brighter = luma_of(3.0);
+        assert!(white > 0.97, "SDR white of an HDR desktop: {white}");
+        assert!(black < 0.03, "black of an HDR desktop: {black}");
+        assert!((grey - 128.0 / 255.0).abs() < 0.03, "mid grey of an HDR desktop: {grey}");
+        assert!(brighter > 0.97, "brighter than SDR white is clipped: {brighter}");
+    });
+}
+
 /// The value the app reads: unknown until the engine has measured, only for a window the app still holds, gone with the glass.
 #[test]
 fn the_brightness_is_unknown_until_measured_and_goes_with_the_glass() {

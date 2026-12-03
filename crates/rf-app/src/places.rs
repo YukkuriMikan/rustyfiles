@@ -41,6 +41,34 @@ pub fn set_drive_place_icon(path: std::path::PathBuf, key: &'static str, cx: &mu
 }
 
 /// Drive display name with the generic fallback labels translated ("Yerel Disk (C:)").
+/// The names pinned folders are shown with: a name two or more of them share gets its parent folder after it ("work (Clients)",
+/// "work (Projects)"), so that each says where it is (a Discord report: two pins named "work" could not be told apart).
+pub fn pin_labels(pins: &[(String, &std::path::Path)]) -> Vec<String> {
+    pins.iter()
+        .map(|(title, path)| {
+            let shared = pins.iter().filter(|(t, _)| t == title).count() > 1;
+            match path.parent().and_then(|p| p.file_name()).filter(|_| shared) {
+                Some(parent) => format!("{title} ({})", parent.to_string_lossy()),
+                None => title.clone(),
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod pin_label_tests {
+    use std::path::Path;
+
+    #[test]
+    fn only_names_shared_by_two_pins_get_their_parent() {
+        let pins = [("work".to_string(), Path::new(r"C:\Clients\work")), ("work".to_string(), Path::new(r"D:\Projects\work")), ("Music".to_string(), Path::new(r"C:\Users\a\Music"))];
+        assert_eq!(super::pin_labels(&pins), ["work (Clients)", "work (Projects)", "Music"]);
+        // a drive's root has no parent to name
+        let roots = [("D:".to_string(), Path::new(r"D:\")), ("D:".to_string(), Path::new(r"D:\"))];
+        assert_eq!(super::pin_labels(&roots), ["D:", "D:"]);
+    }
+}
+
 pub fn drive_name(d: &Drive) -> String {
     if d.label.is_empty() {
         let kind = match d.kind {
@@ -608,6 +636,19 @@ impl Places {
             let pin_paths: Vec<PathBuf> = pinned.iter().flat_map(|p| crate::nav_touch::label_paths(&p.path)).collect();
             let pin_names = cx.background_spawn(async move { rf_win::localized::warm(pin_paths) });
             let _ = this.update(cx, |p, cx| {
+                // A drive that is gone from the system (unplugged, ejected elsewhere) takes the panes on it Home, as our own eject does
+                // (issue 764: Explorer closes such tabs; going Home keeps the window's tabs as they were). A drive only hidden from the
+                // list is still there and is left alone.
+                let gone: Vec<char> = p
+                    .drives
+                    .iter()
+                    .map(|d| d.letter)
+                    .filter(|l| !drives.iter().any(|d| d.letter == *l) && !rf_win::drives::letter_present(*l))
+                    .collect();
+                for letter in gone {
+                    log::info!("places: {letter}: is gone; panes on it go Home");
+                    crate::workspace::release_drive(letter, cx);
+                }
                 p.pinned = pinned;
                 p.drives = drives;
                 p.libraries = libraries;

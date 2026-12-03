@@ -14,7 +14,7 @@ use windows::Win32::Graphics::Direct3D::{
     D3D_FEATURE_LEVEL_11_1, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, D3D_SRV_DIMENSION_TEXTURE2D, ID3DBlob,
 };
 use windows::Win32::Graphics::Direct3D11::*;
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::IDXGIAdapter;
 use windows::core::{Interface, PCSTR};
 
@@ -636,6 +636,9 @@ pub(super) struct Source {
     pub srv: ID3D11ShaderResourceView,
     pub w: u32,
     pub h: u32,
+    /// An HDR desktop's picture (half floats, linear scRGB): the SDR white level over 80 nits, which the crop pass divides by before
+    /// it encodes sRGB. `None`: an 8 bit sRGB picture.
+    pub hdr: Option<f32>,
 }
 
 impl Source {
@@ -645,7 +648,28 @@ impl Source {
             g.ctx.UpdateSubresource(&tex, 0, None, d.as_ptr() as *const c_void, w * 4, 0);
         }
         let srv = srv_mip(g, &tex, DXGI_FORMAT_B8G8R8A8_UNORM, 0, 1)?;
-        Ok(Source { tex, srv, w, h })
+        Ok(Source { tex, srv, w, h, hdr: None })
+    }
+
+    /// A mirror for an HDR desktop: the duplicated frames are copied in as they come (FP16), and the crop pass tone maps them.
+    pub(super) unsafe fn new_hdr(g: &Gpu, w: u32, h: u32, sdr_white: f32) -> R<Source> {
+        let tex = tex2d(g, w, h, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_SHADER_RESOURCE.0 as u32)?;
+        let srv = srv_mip(g, &tex, DXGI_FORMAT_R16G16B16A16_FLOAT, 0, 1)?;
+        Ok(Source { tex, srv, w, h, hdr: Some(sdr_white) })
+    }
+}
+
+/// The crop pass's word for a source: `opt[2]` 1 for an HDR picture, `opt[3]` its SDR white level over 80 nits.
+fn mark_source(opt: &mut [f32; 4], src: &Source) {
+    match src.hdr {
+        Some(white) => {
+            opt[2] = 1.0;
+            opt[3] = white;
+        }
+        None => {
+            opt[2] = 0.0;
+            opt[3] = 1.0;
+        }
     }
 }
 
@@ -835,6 +859,7 @@ pub(super) fn other_monitor_crop(origin: (i32, i32), pad: u32, region: (u32, u32
 /// are those pictures with their top left minus this monitor's, desktop px.
 pub(super) unsafe fn prep_with(r: &Renderer, region: &Region, src: &Source, extra: &[(&Source, (i32, i32))], geo: &Geometry, look: &Look, check: bool) -> Prepared {
     let mut cb = make_cb(geo, look, (src.w, src.h), region, check);
+    mark_source(&mut cb.opt, src);
     r.pass(&r.ps_crop, &region.rtv[0], region.w, region.h, &src.srv, &cb);
     if !extra.is_empty() {
         let c = &r.g.ctx;
@@ -842,6 +867,7 @@ pub(super) unsafe fn prep_with(r: &Renderer, region: &Region, src: &Source, extr
             let Some((reg, [x0, y0, x1, y1])) = other_monitor_crop(geo.origin, region.pad, (region.w, region.h), *delta, (other.w, other.h)) else { continue };
             let mut ocb = cb;
             ocb.reg = [reg[0], reg[1], other.w as f32, other.h as f32];
+            mark_source(&mut ocb.opt, other);
             c.RSSetState(&r.scissor);
             c.RSSetScissorRects(Some(&[RECT { left: x0 as i32, top: y0 as i32, right: x1 as i32, bottom: y1 as i32 }]));
             r.pass(&r.ps_crop, &region.rtv[0], region.w, region.h, &other.srv, &ocb);

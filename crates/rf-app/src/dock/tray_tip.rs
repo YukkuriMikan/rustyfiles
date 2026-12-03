@@ -252,7 +252,11 @@ fn show_now(key: IconKey, started: Instant, cx: &mut App) {
         return;
     };
     let size = rules::size(&anchor.text);
-    let rect = rules::rect((anchor.rect.left + anchor.rect.right) / 2, anchor.clear_top.min(anchor.rect.top), anchor.rect.bottom, size, scale, work);
+    let rect = if host::vertical(cx) && let Some(glass) = host::current_glass_rect_on(host::MonId::HOME, host::Kind::Right, cx).filter(|g| g.covers(&anchor.rect)) {
+        rf_win::dock::preview::beside_icon((anchor.rect.top + anchor.rect.bottom) / 2, glass.left, size, scale, host::size_on(host::MonId::HOME, cx), work)
+    } else {
+        rules::rect((anchor.rect.left + anchor.rect.right) / 2, anchor.clear_top.min(anchor.rect.top), anchor.rect.bottom, size, scale, work)
+    };
     let dark = island_glass.borrow().dark();
     let text = anchor.text.clone();
     let _ = handle.update(cx, |v, _, cx| v.set_text(text, cx));
@@ -357,7 +361,7 @@ impl TipView {
     /// The window is on the screen: the glass goes on.
     fn on_shown(&mut self, dark: bool, cx: &mut Context<Self>) {
         if self.popup.is_none() && self.shown {
-            self.popup = Some(PopupGlass::start_panel(self.hwnd, dark));
+            self.popup = Some(PopupGlass::start_dock_panel(self.hwnd, dark));
             self._watch = Some(glass_watch::watch(cx, |this: &mut Self| this.popup.as_mut()));
         }
         cx.notify();
@@ -381,7 +385,7 @@ impl Render for TipView {
         }
         let (pal, _) = host::frame_palette(&self.island, window);
         let dark = pal.mix < 0.5;
-        let fill = glass_watch::panel_fill(dark, self.popup.as_ref().is_none_or(|g| g.fallback()));
+        let fill = glass_watch::dock_panel_fill(dark, self.popup.as_ref().is_none_or(|g| g.fallback()));
         div()
             .size_full()
             .bg(fill)
