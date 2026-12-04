@@ -43,6 +43,11 @@ unsafe fn alloc(bytes: &[u8]) -> anyhow::Result<HGLOBAL> {
     unsafe {
         let h = GlobalAlloc(GMEM_MOVEABLE, bytes.len())?;
         let p = GlobalLock(h) as *mut u8;
+        if p.is_null() {
+            let error = windows::core::Error::from_thread();
+            let _ = windows::Win32::Foundation::GlobalFree(Some(h));
+            return Err(error.into());
+        }
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
         let _ = GlobalUnlock(h);
         Ok(h)
@@ -61,8 +66,8 @@ pub fn sequence() -> u32 {
     unsafe { GetClipboardSequenceNumber() }
 }
 
-/// Puts files on the clipboard for copy or cut. `owner` must be a real window (any thread).
-pub fn set_files(owner: HWND, paths: &[PathBuf], kind: Transfer) -> anyhow::Result<()> {
+/// Allocates a Unicode CF_HDROP file list for the clipboard or an OLE data object.
+pub(crate) fn file_drop_handle(paths: &[PathBuf]) -> anyhow::Result<HGLOBAL> {
     let header = DROPFILES {
         pFiles: std::mem::size_of::<DROPFILES>() as u32,
         pt: POINT::default(),
@@ -79,6 +84,11 @@ pub fn set_files(owner: HWND, paths: &[PathBuf], kind: Transfer) -> anyhow::Resu
         }
     }
     bytes.extend_from_slice(&[0, 0]);
+    unsafe { alloc(&bytes) }
+}
+
+/// Puts files on the clipboard for copy or cut. `owner` must be a real window (any thread).
+pub fn set_files(owner: HWND, paths: &[PathBuf], kind: Transfer) -> anyhow::Result<()> {
     let effect = match kind {
         // (as Explorer's own copy: copy, and a shortcut is allowed, which is what "Paste shortcut" asks for)
         Transfer::Copy => DROPEFFECT_COPY | DROPEFFECT_LINK,
@@ -87,7 +97,7 @@ pub fn set_files(owner: HWND, paths: &[PathBuf], kind: Transfer) -> anyhow::Resu
     let _g = open(owner)?;
     unsafe {
         EmptyClipboard()?;
-        let h = alloc(&bytes)?;
+        let h = file_drop_handle(paths)?;
         SetClipboardData(CF_HDROP.0 as u32, Some(HANDLE(h.0)))?;
         let fmt = RegisterClipboardFormatW(w!("Preferred DropEffect"));
         let h2 = alloc(&effect.to_le_bytes())?;

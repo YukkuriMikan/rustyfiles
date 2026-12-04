@@ -38,10 +38,43 @@ pub(crate) fn parse(path: &Path) -> anyhow::Result<Pidl> {
 }
 
 /// Shell data object for the whole selection, including drive roots and search results from different folders.
-/// Bind the parent only once for same-folder selections.
 pub fn data_object(items: &[PathBuf]) -> anyhow::Result<IDataObject> {
-    use windows::Win32::UI::Shell::{ILFindLastID, IShellFolder, SHCreateDataObject, SHGetDesktopFolder};
     anyhow::ensure!(!items.is_empty(), "no items");
+    shell_data_object(items).or_else(|error| {
+        // The Fonts shell folder rejects physical filenames, including installed .otf files.
+        // External drop targets can still read the complete selection as filesystem paths.
+        if items.iter().all(|p| p.is_absolute() && p.symlink_metadata().is_ok()) {
+            file_drop_data_object(items)
+        } else {
+            Err(error)
+        }
+    })
+}
+
+fn file_drop_data_object(items: &[PathBuf]) -> anyhow::Result<IDataObject> {
+    use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL};
+    use windows::Win32::System::Ole::{CF_HDROP, ReleaseStgMedium};
+    use windows::Win32::UI::Shell::SHCreateDataObject;
+    let object: IDataObject = unsafe { SHCreateDataObject(None, None, None)? };
+    let format = FORMATETC { cfFormat: CF_HDROP.0, dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32, ..Default::default() };
+    let mut medium = STGMEDIUM {
+        tymed: TYMED_HGLOBAL.0 as u32,
+        u: STGMEDIUM_0 { hGlobal: crate::clipboard::file_drop_handle(items)? },
+        pUnkForRelease: Default::default(),
+    };
+    unsafe {
+        let result = object.SetData(&format, &medium, true);
+        if let Err(e) = result {
+            ReleaseStgMedium(&mut medium);
+            return Err(e.into());
+        }
+    }
+    Ok(object)
+}
+
+/// Bind the parent only once for same-folder selections.
+fn shell_data_object(items: &[PathBuf]) -> anyhow::Result<IDataObject> {
+    use windows::Win32::UI::Shell::{ILFindLastID, IShellFolder, SHCreateDataObject, SHGetDesktopFolder};
     let parent = items[0].parent();
     if parent.is_none() || !items.iter().all(|p| p.parent() == parent) {
         let abs: Vec<Pidl> = items.iter().map(|p| parse(p)).collect::<anyhow::Result<_>>()?;
@@ -348,5 +381,34 @@ mod tests {
         crate::shell::ensure_com();
         assert!(data_object(&[d.join("a.txt")]).is_ok());
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn installed_fonts_can_be_dragged_as_files() {
+        use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL};
+        use windows::Win32::System::Ole::{CF_HDROP, ReleaseStgMedium};
+        use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
+        use std::os::windows::ffi::OsStringExt;
+
+        crate::shell::ensure_com();
+        let windows = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        let font = std::fs::read_dir(windows.join("Fonts")).unwrap().filter_map(Result::ok).map(|e| e.path())
+            .find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("otf") || e.eq_ignore_ascii_case("ttf"))).unwrap();
+        for paths in [vec![font.clone()], vec![windows.join("System32").join("cmd.exe"), font]] {
+            let data = data_object(&paths).unwrap();
+            let format = FORMATETC { cfFormat: CF_HDROP.0, dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32, ..Default::default() };
+            let mut medium = unsafe { data.GetData(&format) }.unwrap();
+            let drop = HDROP(unsafe { medium.u.hGlobal.0 });
+            let count = unsafe { DragQueryFileW(drop, u32::MAX, None) };
+            let mut received = Vec::new();
+            for i in 0..count {
+                let len = unsafe { DragQueryFileW(drop, i, None) } as usize;
+                let mut buf = vec![0; len + 1];
+                unsafe { DragQueryFileW(drop, i, Some(&mut buf)) };
+                received.push(PathBuf::from(std::ffi::OsString::from_wide(&buf[..len])));
+            }
+            unsafe { ReleaseStgMedium(&mut medium) };
+            assert_eq!(received, paths);
+        }
     }
 }
