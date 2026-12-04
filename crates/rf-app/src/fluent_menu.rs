@@ -39,22 +39,20 @@ pub enum MenuCommand {
 }
 
 impl MenuCommand {
-    fn letter(self) -> &'static str {
+    fn access_key(self) -> char {
         match self {
-            Self::New => "W",
-            Self::NewFolder => "F",
-            Self::Properties => "R",
-            Self::Delete => "D",
+            Self::New => 'w',
+            Self::NewFolder => 'f',
+            Self::Properties => 'r',
+            Self::Delete => 'd',
         }
     }
 
+    /// Single letters go through the menu's normal mnemonic matching, including IME input
+    /// and cycling when two commands share a letter.
     fn from_key(key: &str, mods: Modifiers) -> Option<Self> {
-        if !mods.modified() {
-            if key == "delete" {
-                return Some(Self::Delete);
-            }
-            return [Self::New, Self::NewFolder, Self::Properties, Self::Delete]
-                .into_iter().find(|cmd| key.eq_ignore_ascii_case(cmd.letter()));
+        if key == "delete" && !mods.modified() {
+            return Some(Self::Delete);
         }
         if key == "enter" && mods == (Modifiers { alt: true, ..Default::default() }) {
             return Some(Self::Properties);
@@ -175,8 +173,9 @@ impl Item {
         self
     }
     pub fn bind(mut self, binding: MenuCommand) -> Self {
-        if let Item::Action { command, .. } = &mut self {
+        if let Item::Action { command, mnemonic, .. } = &mut self {
             *command = Some(binding);
+            mnemonic.get_or_insert(binding.access_key());
         }
         self
     }
@@ -190,8 +189,8 @@ impl Item {
     }
 
     fn display_label(&self, text: &SharedString) -> SharedString {
-        if let Some(cmd) = self.command() {
-            let suffix = format!("({})", cmd.letter());
+        if self.command().is_some() && let Some(key) = self.mnemonic_char() {
+            let suffix = format!("({})", key.to_ascii_uppercase());
             if !text.ends_with(&suffix) {
                 return format!("{text} {suffix}").into();
             }
@@ -255,7 +254,8 @@ impl Quick {
     }
 
     pub fn bind(mut self, command: MenuCommand) -> Self {
-        self.tip = format!("{}  [{}]", self.tip, command.letter()).into();
+        let key = self.key.get_or_insert(command.access_key());
+        self.tip = format!("{}  [{}]", self.tip, key.to_ascii_uppercase()).into();
         self.command = Some(command);
         self
     }
@@ -1203,7 +1203,7 @@ impl MenuView {
             let lv = levels.len() - 1;
             let items = &levels[lv];
             // Ctrl+Shift+N can also reach Folder directly from the root of the background menu.
-            let run = if command == MenuCommand::NewFolder && mods.control && lv == 0 {
+            let run = if command == MenuCommand::NewFolder && lv == 0 {
                 items.iter().find(|i| i.command() == Some(MenuCommand::New)).and_then(|new| self.sub_items(new))
                     .and_then(|children| action_for(&children, command))
             } else {
@@ -1215,20 +1215,9 @@ impl MenuView {
             if let Some(run) = run {
                 self.hover_gen += 1;
                 if !ev.is_held { run_in_main(run, window, cx); }
-                cx.stop_propagation();
-                return;
             }
-            if command == MenuCommand::New && let Some(ix) = items.iter().position(|i| i.command() == Some(command)) {
-                self.hover_gen += 1;
-                self.activate_as(lv, ix, true, window, cx);
-                cx.stop_propagation();
-                return;
-            }
-            if mods.control || mods.alt || key == "delete" {
-                cx.stop_propagation();
-                return;
-            }
-            // A shell extension may use this letter when the Explorer command is absent.
+            cx.stop_propagation();
+            return;
         }
         match key {
             "escape" => close(window, cx),
@@ -1957,13 +1946,17 @@ mod tests {
         use super::{MenuCommand, Modifiers, action_for};
         let plain = Modifiers::default();
         for cmd in [MenuCommand::New, MenuCommand::NewFolder, MenuCommand::Delete, MenuCommand::Properties] {
-            assert_eq!(MenuCommand::from_key(&cmd.letter().to_lowercase(), plain), Some(cmd));
+            assert_eq!(MenuCommand::from_key(&cmd.access_key().to_string(), plain), None);
         }
         assert_eq!(MenuCommand::from_key("delete", plain), Some(MenuCommand::Delete));
         assert_eq!(MenuCommand::from_key("delete", Modifiers { shift: true, ..plain }), None);
         assert_eq!(MenuCommand::from_key("d", Modifiers { control: true, ..plain }), None);
         assert_eq!(MenuCommand::from_key("enter", Modifiers { alt: true, ..plain }), Some(MenuCommand::Properties));
         assert_eq!(MenuCommand::from_key("n", Modifiers { control: true, shift: true, ..plain }), Some(MenuCommand::NewFolder));
+        let shell_row = Item::action("Properties", MenuIcon::None, |_, _| {}).mnemonic(Some('p')).bind(MenuCommand::Properties);
+        assert_eq!(shell_row.mnemonic_char(), Some('p'), "keep the shell's own access key");
+        let rows = [Item::action("Folder", MenuIcon::None, |_, _| {}).bind(MenuCommand::NewFolder)];
+        assert_eq!(mnemonic_match(&rows, None, 'f'), MnemonicMatch::Activate(0));
         let row = Item::action("Delete", MenuIcon::None, |_, _| {}).bind(MenuCommand::Delete);
         assert!(action_for(std::slice::from_ref(&row), MenuCommand::Delete).is_some());
         assert!(action_for(&[row.enabled(false)], MenuCommand::Delete).is_none());

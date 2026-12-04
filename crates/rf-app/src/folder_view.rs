@@ -7572,6 +7572,7 @@ impl FolderView {
         .size_full();
         div()
             .id("home")
+            .on_mouse_move(cx.listener(Self::right_motion))
             .size_full()
             .relative()
             .overflow_y_scroll()
@@ -8332,7 +8333,6 @@ impl Render for FolderView {
         div()
             .id("folder-view")
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.right_press.clear()))
-            .on_mouse_move(cx.listener(Self::right_motion))
             .on_mouse_up(MouseButton::Right, cx.listener(Self::right_release))
             .on_mouse_up_out(MouseButton::Right, cx.listener(|this, _, _, _| this.right_press.clear()))
             .key_context(FOLDER_CTX)
