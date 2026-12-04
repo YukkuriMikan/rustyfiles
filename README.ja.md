@@ -13,7 +13,7 @@
 
 <p align="center"><sub>これは翻訳です。正確な内容は英語版の <a href="README.md">README</a> を参照してください。</sub></p>
 
-<img alt="rustyfiles: Windows と macOS のためのファイルマネージャー。フリーズしない。Rust で書かれている。10万ファイルのフォルダーを開いた rustyfiles のウィンドウを描いたもので、281 ms で開いた" src="docs/readme/cover.png" width="100%">
+<img alt="rustyfiles: Windows と macOS のためのファイルマネージャー。フリーズしない。Rust で書かれている。10万ファイルのフォルダーを開いた rustyfiles のウィンドウを描いたもので、105 ms で開いた" src="docs/readme/cover.png" width="100%">
 
 <p align="center">
   <b>ディスクを待つことのないファイルマネージャー。</b><br>
@@ -36,7 +36,10 @@
   <br>
   <a href="https://rustyfiles.com"><img alt="ウェブサイト" src="https://img.shields.io/badge/rustyfiles.com-232326?style=flat-square&logo=googlechrome&logoColor=white"></a>
   <a href="https://discord.gg/K2banZ36zJ"><img alt="Discord に参加" src="https://img.shields.io/badge/Discord-5865F2?style=flat-square&logo=discord&logoColor=white"></a>
+  <a href="https://github.com/sponsors/gelenmedya"><img alt="GitHub でスポンサーになる" src="https://img.shields.io/badge/Sponsor-EA4AAA?style=flat-square&logo=githubsponsors&logoColor=white"></a>
   <a href="https://www.buymeacoffee.com/ozerguzel"><img alt="コーヒーをおごる" src="https://img.shields.io/badge/Buy_me_a_coffee-FFDD00?style=flat-square&logo=buymeacoffee&logoColor=black"></a>
+  <br>
+  <sub>一人で開発しています。rustyfiles が毎日使うファイルマネージャーになったら、ぜひ支援をご検討ください。</sub>
 </p>
 
 <table>
@@ -49,7 +52,7 @@
     <td width="33%" valign="top">
       <b>Explorer の仕事を、より速く</b><br>
       タブ、デュアルペイン、書庫のフォルダー化、即時検索のための名前インデックス、一括名前変更、元に戻す操作、
-      そして独自のコピーエンジン。小さいファイルでは14倍速い。
+      そして独自のコピーエンジン。小さいファイルでは17倍速い。
     </td>
     <td width="33%" valign="top">
       <b>無料で、あなたのもの</b><br>
@@ -68,27 +71,28 @@
 
 ## 速さ
 
-<img alt="rustyfiles の一覧で描いた速度テスト。100,000 ファイルのフォルダーを開くのに rustyfiles は 281 ms、File Explorer は 2,318 ms（8倍速い）。2,000 枚の写真のフォルダーは 278 ms 対 2,177 ms（8倍）。10,000 個の小さいファイルのコピーは 1.8 秒 対 25.6 秒（14倍）。10,000 ファイルの ZIP の展開は 3.6 秒 対 32.4 秒（9倍）" src="docs/readme/speed.png" width="100%">
+<img alt="フォルダーを開く速さ: rustyfiles と File Explorer、Files、Arke、Sigma の比較" src="docs/readme/compare-speed.png" width="100%">
 
-10万ファイルのフォルダーは 281 ms で開きます（File Explorer: 2.3 秒）。数値はアプリに組み込まれた速度テスト（設定 › 速度テスト）から取ったもので、お使いの PC でも確かめられます。
+100,000 ファイルのフォルダーは、rustyfiles がバックグラウンドで動いていれば（設定 › 詳細設定）105 ms、アプリのコールドスタートからでも 211 ms で開きます。
+File Explorer は 1.15 秒かかります。数値はアプリに組み込まれた速度テスト（設定 › 速度テスト）から取ったもので、お使いの PC でも確かめられます。
 
 <details>
 <summary><b>すべての測定値と、その取り方</b></summary>
 
 #### フォルダーを開く
 
-アプリを起動してから、新しいウィンドウでフォルダーの一覧が動かなくなるまでの時間。フォルダーは OS のファイルキャッシュに入っている状態です。ウォームアップの後の3回の中央値。
+アプリを起動してから、新しいウィンドウでフォルダーの一覧が動かなくなるまでの時間。ウォームアップの後の3回の中央値で、どのアプリでも、フォルダーとプログラムはすでに Windows のファイルキャッシュに入っている状態です。「バックグラウンド」: アプリのプロセスがすでに動いていた状態で、rustyfiles、Arke、Files は初期設定でプロセスを残します（rustyfiles: 設定 › 詳細設定 › ウィンドウを閉じてもバックグラウンドで実行を続ける）。「新規起動」: そのアプリのプロセスが1つも動いていない状態。
 
-| フォルダー | rustyfiles | File Explorer | [Files](https://files.community) |
-|---|--:|--:|--:|
-| 空のフォルダー | 281 ms | 1,006 ms | 813 ms |
-| 1,000 ファイル | 284 ms | 2,214 ms | 1,893 ms |
-| 10,000 ファイル | 286 ms | 2,221 ms | 1,053 ms |
-| 100,000 ファイル | 281 ms | 2,318 ms | 4,069 ms |
-| 2,000 枚の写真（サムネイル） | 278 ms | 2,177 ms | 1,075 ms |
-| 10,000 ファイルを一覧した後のメモリ | 39 MB | 69 MB | 204 MB |
+| フォルダー | rustyfiles（バックグラウンド） | rustyfiles（新規起動） | File Explorer | [Files](https://files.community)（バックグラウンド） | [Arke](https://github.com/Koimsurai/Arke)（バックグラウンド） | Arke（新規起動） | [Explorer++](https://explorerplusplus.com) | [Double Commander](https://doublecmd.sourceforge.io) |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|
+| 空のフォルダー | **57 ms** | 198 ms | 973 ms | 471 ms | 95 ms | 348 ms | 494 ms | 544 ms |
+| 1,000 ファイル | 96 ms | 209 ms | 1,147 ms | 1,444 ms | **76 ms** | 334 ms | 824 ms | 590 ms |
+| 10,000 ファイル | 93 ms | 221 ms | 1,088 ms | 878 ms | **77 ms** | 336 ms | 1,986 ms | 589 ms |
+| 100,000 ファイル | **105 ms** | 211 ms | 1,148 ms | 3,661 ms | 107 ms | 358 ms | 14,913 ms | 1,395 ms |
+| 2,000 枚の写真 | 99 ms | 201 ms | 1,152 ms | 1,230 ms | **91 ms** | 352 ms | 839 ms | 548 ms |
+| 100,000 ファイルを一覧した後のメモリ | 52 MB | 62 MB | 87 MB | 301 MB | 51 MB | 64 MB | 226 MB | 140 MB |
 
-1台のマシン（Ryzen 7 9800X3D、NVMe SSD、Windows 11）で、2026-11-16 に計測。rustyfiles は 0.8.6、Files は 4.3。rustyfiles と Explorer はそれぞれ新しいプロセスを起動しました。Files はすでにバックグラウンドで動いていたため、その時間はコールドスタートのものではありません。また Files は一覧を段階的に埋めるので、時間は画面が変化しなくなるまで数えています。メモリはタスクマネージャーが表示するプライベートワーキングセットです。「バックグラウンドで実行し続ける」をオンにすると、新しい rustyfiles のウィンドウはプロセスを起動せず、一覧表示されたフォルダーを 93〜168 ms で表示しました（2026-11-06、以前のバージョン）。
+[Sigma File Manager](https://github.com/aleksey-hoffman/sigma-file-manager) は 346 ms で起動します。開くフォルダーを指定できないため、専用の行はありません。1台のマシン（Ryzen 7 9800X3D、32 GB、NVMe SSD、Windows 11）で、2026-12-02 に計測。rustyfiles は 1.0.7、Files は 4.3、Arke は 0.11、Explorer++ と Double Commander は現行のリリースです。メモリはウィンドウ自身のプロセスのプライベートワーキングセット（タスクマネージャーの数値）で、複数のプロセスを持つアプリでは、そのプロセスだけを数えています。
 
 #### 変化し続ける10万ファイルのフォルダー
 
@@ -160,19 +164,31 @@ rustyfiles はローカルドライブの名前インデックスを保持し、
 | 400 MB ソリッド | 0.95 s | **0.21 s**（4.5×） |
 | 400 MB、520 ファイル | 1.03 s | **0.063 s**（16×） |
 
-#### コピーと展開
+#### コピー
 
-Windows 標準との比較（rustyfiles 0.8.6、2026-11-16）:
+<img alt="コピーの速さ: rustyfiles と File Explorer、robocopy、FastCopy、TeraCopy の比較" src="docs/readme/copy-speed.png" width="100%">
 
-| | Windows | rustyfiles |
+1つの NVMe SSD からもう1つへ（C: から E:）。各ツールが完了を表示するまでの時間の、3回の中央値:
+
+|  | rustyfiles | File Explorer / Files（Windows のエンジン） | robocopy /MT:16 | FastCopy 5.12 | TeraCopy |
+|---|--:|--:|--:|--:|--:|
+| 小さいファイル 10,000 個（40 MB） | **1.0 s** | 17.0 s | **1.0 s** | 5.1 s | 5.3 s |
+| 写真とクリップ 150 個（3.3 GB） | **0.70 s** | 1.32 s | 0.82 s | 0.98 s | 3.02 s |
+| 4.3 GB のファイル1つ | 1.53 s | 1.92 s | 1.66 s | **1.35 s** | 3.41 s |
+| 小さいファイル 10,000 個を DRAM なしの SSD へ（exFAT） | 3.9 s | 44.9 s | **2.0 s** | 32.5 s | 17.4 s |
+
+回転式ディスク（USB ケース入りも含む）では、rustyfiles は File Explorer と同じように1度に1ファイルずつコピーします。
+
+#### 削除と展開
+
+|  | rustyfiles | Windows のエンジン（File Explorer） |
 |---|--:|--:|
-| 100 フォルダーに分かれた小さいファイル 10,000 個をコピー（41 MB） | 25.6 s | **1.8 s**（14×） |
-| 1 GB のファイル1つをコピー | 0.61 s | 0.44 s |
-| 10,000 ファイルの ZIP を展開 | 32.4 s | **3.6 s**（9×） |
+| 20,000 ファイルをごみ箱へ | **0.03 s** | 2.7 s |
+| 10,000 ファイルの ZIP を展開 | **3.2 s** | 26.2 s |
 
-小さいファイルのコピーは複数のフォルダーに分散させます。1つのフォルダーに書き込むスレッドは互いを待つためです。大きな1ファイルの速さはエンジンではなくディスクで制限されます。名前の衝突は自分で処理します（置き換え、スキップ、両方残す）。一時停止と再開ができ、すべてのコピーをバイト単位で検証でき、速度に上限を設けられます。コピーのテストスクリプトは `crates/rf-win/examples/copybench.rs` です。
+コピーエンジンは、名前の衝突を自分で処理し（置き換え、スキップ、両方残す）、一時停止と再開ができ、すべてのコピーをバイト単位で検証でき、速度に上限を設けられます。コピーのテストスクリプトは `crates/rf-win/examples/copybench.rs` です。
 
-すべての数値: 1台のマシン（Ryzen 7 9800X3D、NVMe SSD、Windows 11）、2026年11月。
+すべての数値: 1台のマシン（Ryzen 7 9800X3D、32 GB、NVMe SSD、Windows 11）、2026年11月と12月。
 
 </details>
 

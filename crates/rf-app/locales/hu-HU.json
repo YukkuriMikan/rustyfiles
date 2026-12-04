@@ -2511,5 +2511,13 @@
  "e0782fe3": "A hálózati meghajtók (SMB-megosztások) akkor kerülnek indexelésre, ha itt ki vannak jelölve: a változásokat figyeljük, az indexet pedig időnként újra bejárjuk. Ha nincs meghajtó kijelölve, a helyi meghajtók automatikusan indexelésre kerülnek.",
  "c37c3a51": "Keresés mindenhol",
  "3aae437a": "A jobb sziget értesítési területének ikonjai megtartják szokásos méretüket, és két sorban állnak: ugyanakkora szélességben kétszer annyi fér el. Csak a szigeten megjelenő programikonokra vonatkozik, a ^ panelben lévőkre és a Windows saját jelzőire (hálózat, hang, biztonság) nem.",
- "2e8c7ea1": "A jobb oldali sziget értesítésiterület-ikonjai közelebb kerülnek egymáshoz; ugyanazon a helyen több ikon fér el. Csak a szigeten megjelenő programikonokra vonatkozik, a ^ panelben lévőkre és a Windows saját jelzőire (hálózat, hang, biztonság) nem."
+ "2e8c7ea1": "A jobb oldali sziget értesítésiterület-ikonjai közelebb kerülnek egymáshoz; ugyanazon a helyen több ikon fér el. Csak a szigeten megjelenő programikonokra vonatkozik, a ^ panelben lévőkre és a Windows saját jelzőire (hálózat, hang, biztonság) nem.",
+ "8b74d71b": "Felhőmappák",
+ "2716175c": "Az olyan felhőmappák, mint a OneDrive, itt választhatók ki: a kiválasztott mappa saját indexet kap, a ki nem választottat pedig kihagyja a meghajtó bejárása.",
+ "89ba9e89": "Miniatűrök megjelenítése a Lista elrendezésben is",
+ "1c183f80": "Osztott panel: mindkét panel mappái a lapon",
+ "7cf1d9e4": "Az alkalmazások által a tálcagombokra tett jelvények megjelenítése",
+ "85389958": "Egy csevegés olvasatlan üzeneteinek száma például megjelenik az ikonján a Dockban. A tálcaikonok szükségesek hozzá; egy már futó alkalmazás az újraindítása után mutatja a jelvényét.",
+ "9abb8662": "Az osztott paneles lap a címében mindkét panel mappáját mutatja, elöl a bal oldalit; az aktív panel része ki van emelve",
+ "551b5dda": "Ez az ablak a(z) „{name}” munkamenet: a Mentés frissíti az ablak lapjaival. Új munkamenet mentéséhez írjon be másik nevet."
 }

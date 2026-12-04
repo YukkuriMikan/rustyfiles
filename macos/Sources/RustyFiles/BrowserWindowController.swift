@@ -3,7 +3,19 @@ import AppKit
 /// One tab: its folder, its own back/forward history, and what to restore when it comes back.
 @MainActor
 final class BrowserTab {
-    var url: URL
+    var url: URL {
+        didSet { if url != oldValue { stopDiskScan() } }
+    }
+
+    func stopDiskScan() {
+        disk?.cancel()
+        disk = nil
+    }
+
+    func stopDiskScansInBothPanes() {
+        stopDiskScan()
+        right?.stopDiskScan()
+    }
     var back: [URL] = []
     var forward: [URL] = []
     var folder: Folder?
@@ -294,7 +306,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     /// Edit › Undo and Redo, ⌘Z and ⇧⌘Z, work on file operations (text being edited keeps its own).
     func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? { FileUndo.shared.manager }
 
-    func windowWillClose(_ notification: Notification) { onClose?(self) }
+    func windowWillClose(_ notification: Notification) {
+        tabs.forEach { $0.stopDiskScansInBothPanes() }
+        onClose?(self)
+    }
 
     /// A setting changed: the list takes what concerns it; colours redraw everywhere (and
     /// lenses find their places again, or go, when the material changed).
@@ -494,6 +509,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         if t.right != nil {
             saveTabState()
             t.right?.search?.cancel()
+            t.right?.stopDiskScan()
             t.right = nil
             rightActive = false
             leftList.card.isActivePane = false
@@ -628,6 +644,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     func restore(_ addresses: [String], active a: Int) {
         let urls = addresses.compactMap(Sessions.url)
         guard !urls.isEmpty else { return }
+        tabs.forEach { $0.stopDiskScansInBothPanes() }
         tabs = urls.map { BrowserTab(url: $0) }
         active = min(max(a, 0), tabs.count - 1)
         load(tab)
@@ -687,6 +704,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         saveTabState()
         let current = tabs[active]
         closedTabs += indices.map { tabs[$0].url }
+        indices.forEach { tabs[$0].stopDiskScansInBothPanes() }
         tabs = keep.map { tabs[$0] }
         active = tabs.firstIndex { $0 === current } ?? min(keep.firstIndex { $0 > indices.min()! } ?? 0, tabs.count - 1)
         showTab()
@@ -806,6 +824,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         }
         if i == active { saveTabState() }
         closedTabs.append(tabs[i].url)
+        tabs[i].stopDiskScansInBothPanes()
         tabs.remove(at: i)
         if i < active || active >= tabs.count { active = max(active - 1, 0) }
         showTab()
@@ -992,17 +1011,53 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         refreshPane(t)
     }
 
-    /// Ejects a disk; a tab showing it goes Home.
-    func eject(_ volume: URL) {
-        let path = volume.standardizedFileURL.path
-        for t in tabs where t.url.path == path || t.url.path.hasPrefix(path + "/") {
-            if t === tab { goHome(nil) } else { t.url = FileManager.default.homeDirectoryForCurrentUser }
+    /// Move views of an unmounted volume to Home, including inactive tabs and the other pane.
+    func volumeDidUnmount(_ volume: URL) {
+        guard volume.isFileURL else { return }
+        let mount = volume.standardizedFileURL.path
+        guard mount != "/" else { return }
+        func isOnVolume(_ url: URL) -> Bool {
+            guard url.isFileURL else { return false }
+            let path = url.standardizedFileURL.path
+            return path == mount || path.hasPrefix(mount + "/")
         }
+        func isAffected(_ t: BrowserTab) -> Bool {
+            isOnVolume(t.diskRoot ?? t.searchSpec?.root ?? ArchivePlace.locate(t.url)?.archive ?? t.url)
+        }
+        var changed = false
+        for t in tabs.flatMap({ [$0] + ($0.right.map { [$0] } ?? []) }) where isAffected(t) {
+            t.search?.cancel()
+            t.search = nil
+            t.url = BrowserTab.homeURL
+            t.folder = nil
+            t.archive = nil
+            t.error = nil
+            t.selection = []
+            t.scrollY = nil
+            t.forward.removeAll()
+            t.back.removeAll(where: isOnVolume)
+            if t === tab { navBar.omnibar.end() }
+            load(t)
+            changed = true
+        }
+        if changed { refreshTabs() }
+    }
+
+    /// Failed ejects don't change the current location; successful unmounts notify all windows.
+    func eject(_ volume: URL) {
+        // The directory watcher holds an open descriptor that can prevent ejecting.
         watcher = nil
         Task.detached(priority: .userInitiated) {
             let result = Result { try NSWorkspace.shared.unmountAndEjectDevice(at: volume) }
-            if case .failure(let e) = result {
-                await MainActor.run { [weak self] in self?.showError(e.localizedDescription) }
+            await MainActor.run { [weak self] in
+                switch result {
+                case .success:
+                    for controller in AppDelegate.shared.controllers { controller.volumeDidUnmount(volume) }
+                    self?.watch()
+                case .failure(let error):
+                    self?.watch()
+                    self?.showError(error.localizedDescription)
+                }
             }
         }
     }

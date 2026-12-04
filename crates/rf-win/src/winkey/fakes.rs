@@ -2,12 +2,12 @@
 //! keyboard probe whose keys the test presses, and a feed that cannot be installed. They send nothing and read nothing.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use parking_lot::Mutex;
 
 use super::mask::MaskSender;
-use super::service::KeyProbe;
+use super::service::{Canary, KeyProbe};
 use crate::switcher::hook::{KeyFeed, OnRaw};
 
 /// Counts the masks it was asked to send.
@@ -68,5 +68,41 @@ impl KeyFeed for RefusingFeed {
     fn stop(&mut self) {}
     fn running(&self) -> bool {
         false
+    }
+}
+
+/// A canary hook whose events the test strikes, and which counts its own starts and stops.
+#[derive(Default)]
+pub struct FakeCanary {
+    events: AtomicU64,
+    starts: AtomicU32,
+    stops: AtomicU32,
+}
+
+impl FakeCanary {
+    /// Keys were struck that the test wants the canary to have heard.
+    pub fn advance(&self) {
+        self.events.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn started(&self) -> u32 {
+        self.starts.load(Ordering::Relaxed)
+    }
+
+    pub fn stopped(&self) -> u32 {
+        self.stops.load(Ordering::Relaxed)
+    }
+}
+
+impl Canary for FakeCanary {
+    fn start(&mut self) -> anyhow::Result<()> {
+        self.starts.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+    fn stop(&mut self) {
+        self.stops.fetch_add(1, Ordering::Relaxed);
+    }
+    fn events(&self) -> u64 {
+        self.events.load(Ordering::Relaxed)
     }
 }

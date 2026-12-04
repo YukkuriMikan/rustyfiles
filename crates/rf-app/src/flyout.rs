@@ -74,7 +74,7 @@ pub fn toggle(key: &'static str, pos: Point<Pixels>, width: f32, body: Body, exp
     // Settings › Appearance › the popup menus' material, when it is not Automatic: this flyout follows it as the menus do (issue
     // 380); an opaque one is drawn as the Explorer look's card
     let material = cx.global::<crate::settings::Settings>().menu_material;
-    let chosen = material.for_panel(crate::glass::liquid(crate::look::window::hwnd_of(owner)), explorer_style, crate::settings::materials_available());
+    let chosen = material.for_panel(crate::glass::liquid(crate::look::window::hwnd_of(owner)), explorer_style, crate::settings::materials_available(), crate::settings::glass_available());
     let (liquid, explorer_style, backdrop) = match chosen {
         Some((liquid, bg, opaque)) => (liquid, opaque, bg),
         None => (liquid, explorer_style, if explorer_style { WindowBackgroundAppearance::Opaque } else { crate::theme::popup_material(liquid) }),

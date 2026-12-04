@@ -250,6 +250,13 @@ impl Actions for GpuiActions<'_> {
         // places do (the running rustyfiles takes it, none running starts one; "This PC" is a place we show ourselves, so this never
         // goes to Explorer)
         if ROLE.get() == Some(&Role::Main) {
+            // With Settings › "Open folders from other programs in a new window" off, a window that is open takes it as a tab, as it
+            // does when the dock hands Win+E over: the same way in, so the setting holds whichever process caught the key (it was
+            // a new window every time here).
+            if !self.cx.global::<crate::settings::Settings>().launch_in_new_window {
+                crate::workspace::route_ipc_shown("shell:MyComputerFolder".to_string(), self.cx);
+                return;
+            }
             // (in front: this program is not the one in front when the key comes, issue 367)
             if let Some(rf_win::switcher::activate::Outcome::Flashed) = crate::open_main_window_in_front(None, self.cx) {
                 log::info!("win+e: Windows would not let the new window come to the front; its taskbar button flashes");
@@ -526,6 +533,7 @@ mod tests {
     // (explicit names: `super::*` would bring in the toolkit's own `test` attribute, which replaces the standard one)
     use super::{Actions, Settings, combos_wanted, handle, is_windows_start, log_only_from, ready_line, wanted};
     use rf_win::switcher::chord::{Effect, Scope};
+    use rf_win::winkey::fakes::FakeCanary;
     use rf_win::winkey::{Deliver, KeyService, Posted, Shared};
     use std::sync::Arc;
     use std::time::Duration;
@@ -729,7 +737,7 @@ mod tests {
         let clock = Arc::new(Clock::manual());
         clock.set(50);
         let mask = Arc::new(FakeMask::default());
-        let mut svc = KeyService::new(FakeFeed::default(), mask.clone(), Box::new(SharedProbe(Arc::new(FakeProbe::default()))), deliver, clock, false);
+        let mut svc = KeyService::new(FakeFeed::default(), mask.clone(), Box::new(SharedProbe(Arc::new(FakeProbe::default()))), Box::new(FakeCanary::default()), deliver, clock, false);
         svc.set_wanted(false, true).unwrap();
         let shared = svc.shared().unwrap();
         let f = svc.feed_mut();
@@ -760,7 +768,7 @@ mod tests {
         let deliver: Deliver = Arc::new(move |p| g.lock().push(p));
         let clock = Arc::new(Clock::manual());
         clock.set(50);
-        let mut svc = KeyService::new(FakeFeed::default(), Arc::new(FakeMask::default()), Box::new(SharedProbe(Arc::new(FakeProbe::default()))), deliver, clock, false);
+        let mut svc = KeyService::new(FakeFeed::default(), Arc::new(FakeMask::default()), Box::new(SharedProbe(Arc::new(FakeProbe::default()))), Box::new(FakeCanary::default()), deliver, clock, false);
         svc.set_wanted(true, true).unwrap();
         let shared = svc.shared().unwrap();
         svc.feed_mut().push_raw(VK_LMENU, 0x38, LLKHF_ALTDOWN, true);

@@ -5,8 +5,9 @@
 //! out of sight, so the Dock is the first bar seen.
 //!
 //! The rule: [`engage`] (the hide is wanted) notes the user's own value once, in `taskbar-autohide-before` in the settings folder,
-//! and turns auto-hide on; [`release`] (the hide was turned off, or rustyfiles is uninstalled) puts the noted value back and
-//! removes the note. A shutdown does neither: the setting has to stay on for the next sign-in. A crash leaves auto-hide on, which
+//! and turns auto-hide on; [`release`] (the hide was turned off, the Dock was switched off or told to stop, or rustyfiles is
+//! uninstalled) puts the noted value back and removes the note. A plain shutdown (signing out, the PC going down) does neither:
+//! the setting has to stay on for the next sign-in. A crash leaves auto-hide on, which
 //! is harmless (the taskbar still slides up at the screen's edge) and is undone the next time the hide is turned off.
 //!
 //! The change goes through `SHAppBarMessage(ABM_SETSTATE)`, as the Settings app's switch does (Explorer keeps it in its own

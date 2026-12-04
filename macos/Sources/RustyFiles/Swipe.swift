@@ -62,6 +62,19 @@ final class SwipeScrollView: NSScrollView {
         onSwipe?(back)
     }
 
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        // Blank viewport space outside the document still belongs to the file pane.
+        // Leave scrollers, controls, and ordinary item clicks on their native paths.
+        if hit === contentView || hit === self,
+           contentView.frame.contains(convert(point, from: superview)),
+           NSApp.currentEvent?.type == .leftMouseDown,
+           let documentView, documentView is FileTableView || documentView is TileCollectionView {
+            return documentView
+        }
+        return hit
+    }
+
     override func menu(for event: NSEvent) -> NSMenu? {
         emptyMenu?() ?? super.menu(for: event)
     }

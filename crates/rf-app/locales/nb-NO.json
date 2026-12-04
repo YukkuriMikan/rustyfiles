@@ -2511,5 +2511,13 @@
  "e0782fe3": "Nettverksstasjoner (SMB-delinger) indekseres når de velges her: endringer overvåkes, og indeksen gjennomsøkes på nytt nå og da. Når ingen stasjon er valgt, indekseres lokale stasjoner automatisk.",
  "c37c3a51": "Søk overalt",
  "3aae437a": "Ikonene i systemstatusfeltet på høyre øy beholder vanlig størrelse og står i to rader: dobbelt så mange får plass i samme bredde. Gjelder bare programikonene som vises på øya, ikke de i ^-panelet eller Windows' egne indikatorer (nettverk, lyd, sikkerhet).",
- "2e8c7ea1": "Ikonene i varslingsområdet på den høyre øya står tettere sammen; flere ikoner får plass på samme område. Gjelder bare programikonene som vises på øya, ikke de i ^-panelet eller Windows' egne indikatorer (nettverk, lyd, sikkerhet)."
+ "2e8c7ea1": "Ikonene i varslingsområdet på den høyre øya står tettere sammen; flere ikoner får plass på samme område. Gjelder bare programikonene som vises på øya, ikke de i ^-panelet eller Windows' egne indikatorer (nettverk, lyd, sikkerhet).",
+ "8b74d71b": "Skymapper",
+ "2716175c": "Skymapper som OneDrive velges her: en valgt mappe får sin egen indeks, og en som ikke er valgt, hoppes over når stasjonen gjennomgås.",
+ "89ba9e89": "Vis miniatyrbilder også i oppsettet Liste",
+ "1c183f80": "To ruter: begge ruters mapper på fanen",
+ "7cf1d9e4": "Vis merkene apper setter på knappene sine på oppgavelinjen",
+ "85389958": "Antall uleste i en chat vises for eksempel på ikonet i Dock. Krever systemfeltikonene; en app som allerede kjørte, viser merket etter omstart.",
+ "9abb8662": "En fane med to ruter viser begge ruters mapper i tittelen, venstre rute først; delen for den aktive ruten utheves",
+ "551b5dda": "Dette vinduet er økten «{name}»: Lagre oppdaterer den med fanene i dette vinduet. Skriv et annet navn for å lagre en ny økt."
 }

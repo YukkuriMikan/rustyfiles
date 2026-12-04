@@ -13,7 +13,7 @@
 
 <p align="center"><sub>Esta é uma tradução; a referência é o <a href="README.md">README</a> em inglês.</sub></p>
 
-<img alt="rustyfiles: um gerenciador de arquivos para Windows e macOS que nunca trava. Escrito em Rust. Desenhado como uma janela do rustyfiles sobre uma pasta de 100.000 arquivos, aberta em 281 ms" src="docs/readme/cover.png" width="100%">
+<img alt="rustyfiles: um gerenciador de arquivos para Windows e macOS que nunca trava. Escrito em Rust. Desenhado como uma janela do rustyfiles sobre uma pasta de 100.000 arquivos, aberta em 105 ms" src="docs/readme/cover.png" width="100%">
 
 <p align="center">
   <b>Um gerenciador de arquivos que nunca espera pelo disco.</b><br>
@@ -36,7 +36,10 @@
   <br>
   <a href="https://rustyfiles.com"><img alt="Site" src="https://img.shields.io/badge/rustyfiles.com-232326?style=flat-square&logo=googlechrome&logoColor=white"></a>
   <a href="https://discord.gg/K2banZ36zJ"><img alt="Entre no Discord" src="https://img.shields.io/badge/Discord-5865F2?style=flat-square&logo=discord&logoColor=white"></a>
+  <a href="https://github.com/sponsors/gelenmedya"><img alt="Patrocinar no GitHub" src="https://img.shields.io/badge/Sponsor-EA4AAA?style=flat-square&logo=githubsponsors&logoColor=white"></a>
   <a href="https://www.buymeacoffee.com/ozerguzel"><img alt="Me pague um café" src="https://img.shields.io/badge/Buy_me_a_coffee-FFDD00?style=flat-square&logo=buymeacoffee&logoColor=black"></a>
+  <br>
+  <sub>Feito por uma só pessoa. Se o rustyfiles virar o seu gerenciador de arquivos do dia a dia, considere apoiá-lo.</sub>
 </p>
 
 <table>
@@ -49,7 +52,7 @@
     <td width="33%" valign="top">
       <b>O trabalho do Explorador, mais rápido</b><br>
       Abas, painel duplo, arquivos compactados como pastas, um índice de nomes para busca instantânea, renomeação em lote, desfazer,
-      e um motor de cópia próprio: 14 vezes mais rápido em arquivos pequenos.
+      e um motor de cópia próprio: 17 vezes mais rápido em arquivos pequenos.
     </td>
     <td width="33%" valign="top">
       <b>Gratuito e seu</b><br>
@@ -68,34 +71,28 @@
 
 ## Velocidade
 
-<img alt="Um teste de velocidade desenhado como uma lista do rustyfiles: abrir uma pasta de 100.000 arquivos leva 281 ms no rustyfiles e 2,318 ms no Explorador de Arquivos (8 vezes mais rápido); uma pasta de 2.000 imagens, 278 ms contra 2,177 ms (8 vezes); copiar 10.000 arquivos pequenos, 1.8 s contra 25.6 s (14 vezes); extrair um ZIP de 10.000 arquivos, 3.6 s contra 32.4 s (9 vezes)" src="docs/readme/speed.png" width="100%">
+<img alt="Abrindo pastas: rustyfiles contra o Explorador de Arquivos, Files, Arke e Sigma" src="docs/readme/compare-speed.png" width="100%">
 
-Uma pasta de 100.000 arquivos abre em 281 ms (Explorador de Arquivos: 2.3 s). Os números vêm do teste de
-velocidade integrado ao app, Configurações › Teste de velocidade, para que você possa conferi-los no seu próprio PC.
+Uma pasta de 100.000 arquivos abre em 105 ms enquanto o rustyfiles roda em segundo plano (Configurações › Avançado), e em 211 ms
+de uma inicialização a frio do app; o Explorador de Arquivos leva 1.15 s. Os números vêm do teste de velocidade integrado ao app, Configurações › Teste de velocidade, para que você possa conferi-los no seu próprio PC.
 
 <details>
 <summary><b>Todas as medições e como foram feitas</b></summary>
 
 #### Abrindo uma pasta
 
-Tempo desde o início do app até a lista da pasta ficar parada, em uma janela nova, com a pasta já
-no cache de arquivos do sistema. Mediana de três execuções após um aquecimento.
+Tempo desde o início do app até a lista da pasta ficar parada, em uma janela nova. Mediana de três execuções após um aquecimento; a pasta e os programas já estão no cache de arquivos do Windows em todos os apps. "Em segundo plano": o processo do app já estava em execução, como o rustyfiles, o Arke e o Files o mantêm por padrão (rustyfiles: Configurações › Avançado › Continuar em execução em segundo plano quando a janela for fechada). "Do zero": nenhum processo do app estava em execução.
 
-| Pasta | rustyfiles | Explorador de Arquivos | [Files](https://files.community) |
-|---|--:|--:|--:|
-| Pasta vazia | 281 ms | 1,006 ms | 813 ms |
-| 1.000 arquivos | 284 ms | 2,214 ms | 1,893 ms |
-| 10.000 arquivos | 286 ms | 2,221 ms | 1,053 ms |
-| 100.000 arquivos | 281 ms | 2,318 ms | 4,069 ms |
-| 2.000 imagens (miniaturas) | 278 ms | 2,177 ms | 1,075 ms |
-| Memória após listar 10.000 arquivos | 39 MB | 69 MB | 204 MB |
+| Pasta | rustyfiles, em segundo plano | rustyfiles, do zero | Explorador de Arquivos | [Files](https://files.community) (em segundo plano) | [Arke](https://github.com/Koimsurai/Arke), em segundo plano | Arke, do zero | [Explorer++](https://explorerplusplus.com) | [Double Commander](https://doublecmd.sourceforge.io) |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|
+| Pasta vazia | **57 ms** | 198 ms | 973 ms | 471 ms | 95 ms | 348 ms | 494 ms | 544 ms |
+| 1.000 arquivos | 96 ms | 209 ms | 1,147 ms | 1,444 ms | **76 ms** | 334 ms | 824 ms | 590 ms |
+| 10.000 arquivos | 93 ms | 221 ms | 1,088 ms | 878 ms | **77 ms** | 336 ms | 1,986 ms | 589 ms |
+| 100.000 arquivos | **105 ms** | 211 ms | 1,148 ms | 3,661 ms | 107 ms | 358 ms | 14,913 ms | 1,395 ms |
+| 2.000 imagens | 99 ms | 201 ms | 1,152 ms | 1,230 ms | **91 ms** | 352 ms | 839 ms | 548 ms |
+| Memória após listar 100.000 arquivos | 52 MB | 62 MB | 87 MB | 301 MB | 51 MB | 64 MB | 226 MB | 140 MB |
 
-Medido em uma máquina (Ryzen 7 9800X3D, SSD NVMe, Windows 11) em 2026-11-16, com o rustyfiles
-0.8.6 e o Files 4.3. O rustyfiles e o Explorador iniciaram cada um um processo novo. O Files já estava
-rodando em segundo plano, então seus tempos não são de um início a frio; ele também preenche a lista em
-etapas, e o tempo conta até a imagem parar de mudar. Memória é o conjunto de trabalho privado, o número que o
-Gerenciador de Tarefas mostra. Com "continuar executando em segundo plano" ligado, uma nova janela do rustyfiles não
-inicia nenhum processo e mostrou uma pasta listada em 93–168 ms (2026-11-06, uma versão anterior).
+[Sigma File Manager](https://github.com/aleksey-hoffman/sigma-file-manager) inicia em 346 ms; não dá para dizer a ele qual pasta abrir, então ele não tem uma linha própria. Medido em uma máquina (Ryzen 7 9800X3D, 32 GB, SSD NVMe, Windows 11) em 2026-12-02, com rustyfiles 1.0.7, Files 4.3, Arke 0.11, Explorer++ e Double Commander (versões atuais). Memória é o conjunto de trabalho privado do processo da própria janela (o número do Gerenciador de Tarefas); em apps com vários processos, conta só esse.
 
 #### Uma pasta de 100.000 arquivos que não para de mudar
 
@@ -179,21 +176,31 @@ UnRAR oficial (decodificar e verificar cada CRC, arquivos no cache do sistema):
 | 400 MB sólido | 0.95 s | **0.21 s** (4.5×) |
 | 400 MB, 520 arquivos | 1.03 s | **0.063 s** (16×) |
 
-#### Copiar e extrair
+#### Copiando
 
-Nossos próprios motores contra os do Windows (rustyfiles 0.8.6, 2026-11-16):
+<img alt="Copiando: rustyfiles contra o Explorador de Arquivos, robocopy, FastCopy e TeraCopy" src="docs/readme/copy-speed.png" width="100%">
 
-| | Windows | rustyfiles |
+De um SSD NVMe para outro (C: para E:), cada ferramenta até dizer que terminou, mediana de três execuções:
+
+|  | rustyfiles | Explorador de Arquivos / Files (motor do Windows) | robocopy /MT:16 | FastCopy 5.12 | TeraCopy |
+|---|--:|--:|--:|--:|--:|
+| 10.000 arquivos pequenos (40 MB) | **1.0 s** | 17.0 s | **1.0 s** | 5.1 s | 5.3 s |
+| 150 fotos e clipes (3.3 GB) | **0.70 s** | 1.32 s | 0.82 s | 0.98 s | 3.02 s |
+| Um arquivo de 4.3 GB | 1.53 s | 1.92 s | 1.66 s | **1.35 s** | 3.41 s |
+| 10.000 arquivos pequenos para um SSD sem DRAM (exFAT) | 3.9 s | 44.9 s | **2.0 s** | 32.5 s | 17.4 s |
+
+Em um disco giratório (também em uma caixa USB), o rustyfiles copia um arquivo por vez, como o Explorador de Arquivos.
+
+#### Excluindo e extraindo
+
+|  | rustyfiles | Motor do Windows (Explorador de Arquivos) |
 |---|--:|--:|
-| Copiar 10.000 arquivos pequenos em 100 pastas (41 MB) | 25.6 s | **1.8 s** (14×) |
-| Copiar um arquivo de 1 GB | 0.61 s | 0.44 s |
-| Extrair um ZIP de 10.000 arquivos | 32.4 s | **3.6 s** (9×) |
+| 20.000 arquivos para a Lixeira | **0.03 s** | 2.7 s |
+| Extraindo um ZIP de 10.000 arquivos | **3.2 s** | 26.2 s |
 
-A cópia espalha arquivos pequenos por várias pastas, porque threads gravando numa mesma pasta esperam umas pelas outras; um único arquivo grande é limitado pelo disco, não pelo motor. Ele resolve conflitos de nomes por conta própria
-(substituir, pular ou manter os dois), pausa e retoma, pode verificar cada cópia byte a byte e pode limitar
-a velocidade. O script de teste de cópia é `crates/rf-win/examples/copybench.rs`.
+O motor de cópia resolve conflitos de nomes por conta própria (substituir, pular ou manter os dois), pausa e retoma, pode verificar cada cópia byte a byte e pode limitar a velocidade. O script de teste de cópia é `crates/rf-win/examples/copybench.rs`.
 
-Todos os números: uma máquina (Ryzen 7 9800X3D, SSD NVMe, Windows 11), novembro de 2026.
+Todos os números: uma máquina (Ryzen 7 9800X3D, 32 GB, SSD NVMe, Windows 11), novembro e dezembro de 2026.
 
 </details>
 

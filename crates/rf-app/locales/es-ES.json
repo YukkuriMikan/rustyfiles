@@ -2511,5 +2511,13 @@
  "e0782fe3": "Las unidades de red (recursos compartidos SMB) se indexan cuando se eligen aquí: se vigilan los cambios y el índice se vuelve a recorrer de vez en cuando. Si no se elige ninguna unidad, las unidades locales se indexan automáticamente.",
  "c37c3a51": "Buscar en todas partes",
  "3aae437a": "Los iconos de la bandeja de la isla derecha conservan su tamaño habitual y se colocan en dos filas: caben el doble en el mismo ancho. Solo se aplica a los iconos de programas que se muestran en la isla, no a los del panel ^ ni a los indicadores propios de Windows (red, sonido, seguridad).",
- "2e8c7ea1": "Los iconos de la bandeja de la isla derecha quedan más juntos; caben más iconos en el mismo espacio. Solo se aplica a los iconos de programas que se muestran en la isla, no a los del panel ^ ni a los indicadores propios de Windows (red, sonido, seguridad)."
+ "2e8c7ea1": "Los iconos de la bandeja de la isla derecha quedan más juntos; caben más iconos en el mismo espacio. Solo se aplica a los iconos de programas que se muestran en la isla, no a los del panel ^ ni a los indicadores propios de Windows (red, sonido, seguridad).",
+ "8b74d71b": "Carpetas en la nube",
+ "2716175c": "Las carpetas en la nube como OneDrive se eligen aquí: una carpeta elegida tiene su propio índice y una no elegida se omite al recorrer su unidad.",
+ "89ba9e89": "Mostrar miniaturas también en el diseño Lista",
+ "1c183f80": "Panel doble: carpetas de ambos paneles en la pestaña",
+ "7cf1d9e4": "Mostrar las insignias que las aplicaciones ponen en sus botones de la barra de tareas",
+ "85389958": "El número de mensajes sin leer de un chat, por ejemplo, aparece en su icono en el Dock. Necesita los iconos de la bandeja; una aplicación que ya estaba en ejecución muestra su insignia tras reiniciarla.",
+ "9abb8662": "Una pestaña de panel doble muestra en su título las carpetas de ambos paneles, primero el izquierdo; la parte del panel activo se resalta",
+ "551b5dda": "Esta ventana es la sesión «{name}»: Guardar la actualiza con las pestañas de esta ventana. Escribe otro nombre para guardar una sesión nueva."
 }

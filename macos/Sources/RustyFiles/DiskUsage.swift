@@ -16,6 +16,7 @@ final class DiskUsageView: FlippedView {
     private var cells: [(rect: NSRect, item: DiskItem, head: Bool)] = []
     private var hot: [UInt32]?
     private var timer: Timer?
+    private var stopped = false
 
     private let up = IconButton(icon: "arrow-up", size: NSSize(width: 28, height: 28), iconSize: 15, tooltip: String(localized: "Up"))
     private let rescan = PlainButton(String(localized: "Scan again"), action: nil)
@@ -26,7 +27,16 @@ final class DiskUsageView: FlippedView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         up.action = { [weak self] _ in self?.goUp() }
-        rescan.action = { [weak self] in self?.restart() }
+        rescan.action = { [weak self] in
+            guard let self else { return }
+            if let scan = self.scan, !self.stopped, !scan.isDone() {
+                scan.cancel()
+                self.stopped = true
+                self.refresh()
+            } else {
+                self.restart()
+            }
+        }
         list.owner = self
         map.owner = self
         listScroll.documentView = list
@@ -43,8 +53,9 @@ final class DiskUsageView: FlippedView {
 
     /// Shows the disk usage of `root`, with the walk the tab keeps (made when it has none).
     func show(_ root: URL, scan existing: DiskScan?) -> DiskScan {
-        if self.root != root || scan !== existing {
+        if scan == nil || self.root != root || scan !== existing {
             self.root = root
+            stopped = existing?.isCancelled() == true
             cur = []
             scan = existing ?? DiskScan.start(root: root.path)
         }
@@ -56,6 +67,7 @@ final class DiskUsageView: FlippedView {
         guard let root else { return }
         scan?.cancel()
         scan = DiskScan.start(root: root.path)
+        stopped = false
         cur = []
         onRescan?(scan!)
         refresh()
@@ -70,10 +82,14 @@ final class DiskUsageView: FlippedView {
         version += 1
         timer?.invalidate()
         guard let scan else { return }
-        if !scan.isDone() {
+        let scanning = !stopped && !scan.isDone()
+        rescan.title = scanning ? String(localized: "Stop scan") : String(localized: "Scan again")
+        if stopped || scanning {
             items = []
             current = nil
-            timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: false) { [weak self] _ in MainActor.assumeIsolated { self?.refresh() } }
+            if scanning {
+                timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: false) { [weak self] _ in MainActor.assumeIsolated { self?.refresh() } }
+            }
         } else {
             current = scan.item(id: cur)
             items = scan.children(id: cur)
@@ -88,6 +104,12 @@ final class DiskUsageView: FlippedView {
     override func viewDidHide() {
         super.viewDidHide()
         timer?.invalidate()
+        timer = nil
+        scan = nil
+        items = []
+        current = nil
+        cells = []
+        hot = nil
     }
 
     override func viewDidUnhide() {
@@ -158,7 +180,10 @@ final class DiskUsageView: FlippedView {
         let x: CGFloat = 52
         let title: String
         let detail: String
-        if let scan, !scan.isDone() {
+        if stopped {
+            title = String(localized: "Disk usage — \(root?.lastPathComponent ?? "")")
+            detail = String(localized: "Scan stopped")
+        } else if let scan, !scan.isDone() {
             title = String(localized: "Disk usage — \(root?.lastPathComponent ?? "")")
             detail = String(localized: "Looking through… \(Int(scan.entries()).formatted()) items, \(formatSize(bytes: scan.bytes()))")
         } else if let current {

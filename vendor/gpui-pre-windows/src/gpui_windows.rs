@@ -26,6 +26,18 @@ mod vsync;
 mod window;
 mod wrapper;
 
+/// The app's own light / dark for every window's frame and system backdrop (`None`: follow Windows). Windows made afterwards get it
+/// before they are first shown, and a change of Windows' appearance no longer overrides it; the app sets it again on windows that
+/// are already open. `Window::appearance` keeps reporting the system's appearance.
+pub fn set_frame_dark(dark: Option<bool>) {
+    let v = match dark {
+        None => 0,
+        Some(false) => 1,
+        Some(true) => 2,
+    };
+    util::FRAME_DARK.store(v, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub(crate) use clipboard::*;
 pub(crate) use destination_list::*;
 pub(crate) use direct_write::*;

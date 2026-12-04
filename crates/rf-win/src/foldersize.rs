@@ -228,6 +228,22 @@ fn finish(s: &Sched, job: &Job) {
     s.jobs.lock().retain(|j| !(Arc::ptr_eq(&j.batch, &job.batch) && j.i == job.i));
 }
 
+/// A folder of a WSL distribution that holds no files of its own disk: the kernel's views (`/proc`, `/sys`, `/dev`) and the
+/// Windows drives mounted under `/mnt`. `/proc/kcore` alone says it is 128 TB, so a distribution's root measured as 128 TB
+/// (issue 899), and `/mnt/c` would count all of C: a second time. Not followed, as `du -x` does not leave the distribution's disk.
+fn wsl_not_on_disk(dir: &Path) -> bool {
+    let s = dir.to_string_lossy();
+    // (the host's name in either case; the folders inside are Linux's, where case counts)
+    let host = |p: &str| s.get(..p.len()).filter(|h| h.eq_ignore_ascii_case(p)).map(|_| &s[p.len()..]);
+    let Some(rest) = host(r"\\wsl.localhost\").or_else(|| host(r"\\wsl$\")) else { return false };
+    let parts: Vec<&str> = rest.split('\\').filter(|p| !p.is_empty()).collect();
+    match parts.as_slice() {
+        [_, top] => matches!(*top, "proc" | "sys" | "dev"),
+        [_, "mnt", drive] => drive.len() == 1 && drive.as_bytes()[0].is_ascii_alphabetic(),
+        _ => false,
+    }
+}
+
 fn process(s: &Sched, job: &Job, dir: PathBuf) {
     let slot = &job.batch.slots[job.i];
     if job.batch.stop.load(Ordering::Relaxed) {
@@ -269,7 +285,10 @@ fn process(s: &Sched, job: &Job, dir: PathBuf) {
             return;
         }
         if a & attrs::DIRECTORY != 0 {
-            subdirs.push(dir.join(from_wide(n)));
+            let sub = dir.join(from_wide(n));
+            if !wsl_not_on_disk(&sub) {
+                subdirs.push(sub);
+            }
         } else {
             let size = ((d.nFileSizeHigh as u64) << 32) | d.nFileSizeLow as u64;
             bytes += size;
@@ -512,6 +531,16 @@ impl FolderSizeCache {
         self.mark_dirty();
     }
 
+    /// Forgets `dir`, every cached folder below it and each folder above it (only their own entries: a folder beside them keeps its
+    /// size). A change deep inside a folder does not move its last-write time, so its size would still answer from the cache.
+    pub fn invalidate_up(&self, dir: &Path) {
+        let k = key(dir);
+        let prefix = format!("{k}\\");
+        let above: Vec<String> = dir.ancestors().skip(1).map(key).collect();
+        self.map.lock().retain(|p, _| *p != k && !p.starts_with(&prefix) && !above.contains(p));
+        self.mark_dirty();
+    }
+
     pub fn clear(&self) {
         self.map.lock().clear();
         self.mark_dirty();
@@ -726,6 +755,25 @@ mod tests {
     }
 
     #[test]
+    fn a_wsl_distributions_kernel_views_and_windows_drives_are_not_measured() {
+        let no = |p: &str| super::wsl_not_on_disk(Path::new(p));
+        for p in [r"\\wsl.localhost\docker-desktop\proc", r"\\wsl$\Ubuntu\sys", r"\\WSL.LOCALHOST\Ubuntu\dev", r"\\wsl.localhost\Ubuntu\mnt\c"] {
+            assert!(no(p), "{p}");
+        }
+        for p in [
+            r"\\wsl.localhost\Ubuntu\home",
+            r"\\wsl.localhost\Ubuntu\home\proc",
+            r"\\wsl.localhost\Ubuntu\mnt\backup",
+            r"\\wsl.localhost\Ubuntu\Proc",
+            r"\\wsl.localhost\proc",
+            r"C:\proc",
+            r"\\server\share\proc",
+        ] {
+            assert!(!no(p), "{p}");
+        }
+    }
+
+    #[test]
     fn skips_reparse_points() {
         let root = tree("junc");
         let target = tree("junc-target");
@@ -826,6 +874,24 @@ mod tests {
         }
         shared_cache().invalidate(&r);
         std::fs::remove_dir_all(&r).unwrap();
+    }
+
+    #[test]
+    fn a_change_deep_inside_forgets_the_folders_above_but_not_beside() {
+        let root = tree("cache-up");
+        let cache = FolderSizeCache::default();
+        for d in [root.clone(), root.join("a"), root.join("a/b")] {
+            cache.get_or_compute(&d, &|| false, &mut |_| {}).unwrap();
+        }
+        let beside = root.join("beside");
+        std::fs::create_dir_all(&beside).unwrap();
+        cache.get_or_compute(&beside, &|| false, &mut |_| {}).unwrap();
+        // a deletion in a/b: none of the folders above it sees its last-write time move
+        cache.invalidate_up(&root.join("a").join("b"));
+        assert!(cache.get(&root.join("a").join("b")).is_none(), "the folder itself");
+        assert!(cache.get(&root.join("a")).is_none(), "its parent");
+        assert!(cache.get(&root).is_none(), "further up");
+        assert!(cache.get(&beside).is_some(), "a folder beside them keeps its size");
     }
 
     #[test]

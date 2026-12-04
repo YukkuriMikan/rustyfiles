@@ -103,6 +103,24 @@ impl SortSpec {
         self.directed(primary.then_with(|| natural_cmp(a.shown(), b.shown())))
     }
 
+    /// [`compare`](Self::compare) by the key alone, without breaking ties by name: entries the
+    /// key cannot tell apart compare equal, so a second sort can order them (the items inside
+    /// one group of a grouped list, sorted by the column the user picked).
+    pub fn compare_key(&self, a: &Entry, b: &Entry) -> Ordering {
+        if let Some(o) = self.folder_order(a, b) {
+            return o;
+        }
+        let primary = match self.key {
+            SortKey::Name | SortKey::Tag | SortKey::Path => natural_cmp(a.shown(), b.shown()),
+            SortKey::Modified => a.modified_ms.cmp(&b.modified_ms),
+            SortKey::Created => a.created_ms.cmp(&b.created_ms),
+            SortKey::Size => a.size.cmp(&b.size),
+            SortKey::Type => a.ext.cmp(&b.ext),
+            SortKey::Sync => crate::sortkeys::sync_rank(a).cmp(&crate::sortkeys::sync_rank(b)),
+        };
+        self.directed(primary)
+    }
+
     /// [`compare`](Self::compare) for the keys that sort by a rank made beforehand (one `u32` per
     /// entry: `ra`, `rb`). A tag sort keeps the entries without a tag ([`crate::sortkeys::NO_RANK`])
     /// last in both directions, the way folders stay first; ties are broken by name.

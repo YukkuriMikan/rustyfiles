@@ -36,6 +36,34 @@ pub fn for_canvas(wp: &Wallpaper, canvas: usize, size: Size) -> Wallpaper {
     }
 }
 
+/// The wallpaper as it applies to all monitors in cover mode: pictures are resolved once across the virtual screen, and each
+/// monitor keeps its real virtual-screen rectangle so `Span` and `Tile` (`TileAnchor::VirtualScreen`) align across displays.
+/// Returns the resolved wallpaper and the matching index in `monitors` for the target monitor.
+pub fn for_cover(wp: &Wallpaper, target_rect: Rect, target_device: &str, fallback_canvas: usize) -> Option<(Wallpaper, usize)> {
+    if wp.monitors.is_empty() {
+        return None;
+    }
+    let pics = wp.pictures();
+    let monitors: Vec<MonitorWallpaper> = wp
+        .monitors
+        .iter()
+        .enumerate()
+        .map(|(i, m)| MonitorWallpaper { picture: pics.get(i).cloned().flatten(), ..m.clone() })
+        .collect();
+    let idx = monitors
+        .iter()
+        .position(|m| m.rect == target_rect)
+        .or_else(|| (!target_device.is_empty()).then(|| monitors.iter().position(|m| m.device.eq_ignore_ascii_case(target_device))).flatten())
+        .or_else(|| (fallback_canvas < monitors.len()).then_some(fallback_canvas))?;
+    let resolved = Wallpaper {
+        source: Source::DesktopWallpaperCom,
+        monitors,
+        per_desktop: Vec::new(),
+        ..wp.clone()
+    };
+    Some((resolved, idx))
+}
+
 pub struct Rendered {
     pub bitmap: Arc<Bgra>,
     pub background: Rgb,
@@ -50,6 +78,21 @@ pub fn render(wp: &Wallpaper, canvas: usize, size: Size, cache_dir: Option<PathB
     let mut out = render_all(&one, &RenderOptions { anchor: TileAnchor::Monitor, cache: cache.as_ref() }, &ImageDecoder, &DiskStamper);
     let m = out.pop().expect("one monitor, one bitmap");
     Rendered { bitmap: m.bitmap, background: one.background, note: m.note }
+}
+
+/// Cover mode rendering: uses the full multi-monitor virtual screen (`TileAnchor::VirtualScreen`) and selects the bitmap matching
+/// `target_rect` / `target_device`. Falls back to [`render`] if the monitor is missing or its rendered size does not match `size`.
+pub fn render_cover(wp: &Wallpaper, target_rect: Rect, target_device: &str, fallback_canvas: usize, size: Size, cache_dir: Option<PathBuf>) -> Rendered {
+    let Some((resolved, idx)) = for_cover(wp, target_rect, target_device, fallback_canvas) else {
+        return render(wp, fallback_canvas, size, cache_dir);
+    };
+    let cache = cache_dir.map(|d| DiskCache::new(d, CACHE_ENTRIES));
+    let mut out = render_all(&resolved, &RenderOptions { anchor: TileAnchor::VirtualScreen, cache: cache.as_ref() }, &ImageDecoder, &DiskStamper);
+    if idx < out.len() && (out[idx].bitmap.width, out[idx].bitmap.height) == (size.w, size.h) {
+        let m = out.swap_remove(idx);
+        return Rendered { bitmap: m.bitmap, background: resolved.background, note: m.note };
+    }
+    render(wp, fallback_canvas, size, None)
 }
 
 #[cfg(test)]
@@ -135,6 +178,53 @@ mod tests {
         // the second time it comes from the disk cache
         let again = render(&w, 0, Size::new(16, 12), Some(cache));
         assert_eq!(again.bitmap.data, r.bitmap.data);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn cover_mode_preserves_virtual_screen_and_matches_monitor_by_rect_or_device() {
+        let mut w = wp([Some(r"C:\a.png"), Some(r"C:\b.png")]);
+        w.position = Position::Span;
+        let (resolved, idx) = for_cover(&w, Rect::new(2560, -618, 4000, 1942), "B", 0).unwrap();
+        assert_eq!(idx, 1, "matched by rect even when fallback_canvas is 0");
+        assert_eq!(resolved.monitors.len(), 2);
+        assert_eq!(resolved.monitors[0].rect, Rect::new(0, 0, 2560, 1440));
+        assert_eq!(resolved.monitors[1].rect, Rect::new(2560, -618, 4000, 1942));
+
+        let (_, idx_dev) = for_cover(&w, Rect::new(1, 2, 3, 4), "b", 0).unwrap();
+        assert_eq!(idx_dev, 1, "falls back to case-insensitive device match");
+    }
+
+    #[test]
+    fn cover_mode_span_renders_distinct_slices_across_monitors() {
+        let dir = std::env::temp_dir().join(format!("rf-deskwall-span-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pic = dir.join("split.png");
+        let mut img = image::RgbaImage::new(20, 10);
+        for y in 0..10 {
+            for x in 0..20 {
+                let px = if x < 10 { image::Rgba([255, 0, 0, 255]) } else { image::Rgba([0, 0, 255, 255]) };
+                img.put_pixel(x, y, px);
+            }
+        }
+        img.save_with_format(&pic, image::ImageFormat::Png).unwrap();
+        let w = Wallpaper {
+            source: Source::DesktopWallpaperCom,
+            monitors: vec![
+                MonitorWallpaper { device: "A".into(), rect: Rect::new(0, 0, 10, 10), picture: Some(pic.clone()) },
+                MonitorWallpaper { device: "B".into(), rect: Rect::new(10, 0, 20, 10), picture: Some(pic) },
+            ],
+            position: Position::Span,
+            position_assumed: false,
+            background: Rgb(0, 0, 0),
+            kind: BackgroundKind::Picture,
+            slideshow: None,
+            per_desktop: Vec::new(),
+        };
+        let left = render_cover(&w, Rect::new(0, 0, 10, 10), "A", 0, Size::new(10, 10), None);
+        let right = render_cover(&w, Rect::new(10, 0, 20, 10), "B", 1, Size::new(10, 10), None);
+        assert_eq!(&left.bitmap.data[..4], &[0, 0, 255, 255], "left half is red in BGRA");
+        assert_eq!(&right.bitmap.data[..4], &[255, 0, 0, 255], "right half is blue in BGRA");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

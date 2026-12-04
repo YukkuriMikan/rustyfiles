@@ -575,7 +575,7 @@ impl Renderer {
 // Textures
 // ---------------------------------------------------------------------------------------------------------------------------------
 
-unsafe fn tex2d(g: &Gpu, w: u32, h: u32, mips: u32, fmt: DXGI_FORMAT, bind: u32) -> R<ID3D11Texture2D> {
+pub(super) unsafe fn tex2d(g: &Gpu, w: u32, h: u32, mips: u32, fmt: DXGI_FORMAT, bind: u32) -> R<ID3D11Texture2D> {
     let mut t = None;
     g.dev.CreateTexture2D(
         &D3D11_TEXTURE2D_DESC {
@@ -596,7 +596,7 @@ unsafe fn tex2d(g: &Gpu, w: u32, h: u32, mips: u32, fmt: DXGI_FORMAT, bind: u32)
     t.ok_or_else(fail)
 }
 
-unsafe fn rtv_mip(g: &Gpu, t: &ID3D11Texture2D, fmt: DXGI_FORMAT, mip: u32) -> R<ID3D11RenderTargetView> {
+pub(super) unsafe fn rtv_mip(g: &Gpu, t: &ID3D11Texture2D, fmt: DXGI_FORMAT, mip: u32) -> R<ID3D11RenderTargetView> {
     let mut v = None;
     g.dev.CreateRenderTargetView(
         t,
@@ -630,6 +630,31 @@ unsafe fn srv_mip(g: &Gpu, t: &ID3D11Texture2D, fmt: DXGI_FORMAT, mip: u32, coun
     v.ok_or_else(fail)
 }
 
+/// Display orientation of a duplicated desktop texture (`DXGI_MODE_ROTATION`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Rotation {
+    #[default]
+    Identity,
+    Deg90,
+    Deg180,
+    Deg270,
+}
+
+impl Rotation {
+    pub(super) fn code(self) -> f32 {
+        match self {
+            Rotation::Identity => 0.0,
+            Rotation::Deg90 => 1.0,
+            Rotation::Deg180 => 2.0,
+            Rotation::Deg270 => 3.0,
+        }
+    }
+
+    pub(super) fn swaps_axes(self) -> bool {
+        matches!(self, Rotation::Deg90 | Rotation::Deg270)
+    }
+}
+
 /// A BGRA8 texture the glass reads (the mirror of a monitor, or a picture the caller gave). `data` is tightly packed BGRA.
 pub(super) struct Source {
     pub tex: ID3D11Texture2D,
@@ -639,6 +664,7 @@ pub(super) struct Source {
     /// An HDR desktop's picture (half floats, linear scRGB): the SDR white level over 80 nits, which the crop pass divides by before
     /// it encodes sRGB. `None`: an 8 bit sRGB picture.
     pub hdr: Option<f32>,
+    pub rotation: Rotation,
 }
 
 impl Source {
@@ -648,29 +674,35 @@ impl Source {
             g.ctx.UpdateSubresource(&tex, 0, None, d.as_ptr() as *const c_void, w * 4, 0);
         }
         let srv = srv_mip(g, &tex, DXGI_FORMAT_B8G8R8A8_UNORM, 0, 1)?;
-        Ok(Source { tex, srv, w, h, hdr: None })
+        Ok(Source { tex, srv, w, h, hdr: None, rotation: Rotation::Identity })
     }
 
     /// A mirror for an HDR desktop: the duplicated frames are copied in as they come (FP16), and the crop pass tone maps them.
     pub(super) unsafe fn new_hdr(g: &Gpu, w: u32, h: u32, sdr_white: f32) -> R<Source> {
         let tex = tex2d(g, w, h, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_SHADER_RESOURCE.0 as u32)?;
         let srv = srv_mip(g, &tex, DXGI_FORMAT_R16G16B16A16_FLOAT, 0, 1)?;
-        Ok(Source { tex, srv, w, h, hdr: Some(sdr_white) })
+        Ok(Source { tex, srv, w, h, hdr: Some(sdr_white), rotation: Rotation::Identity })
+    }
+
+    /// Upright desktop dimensions in pixels (swapped when rotated 90 or 270 degrees).
+    pub(super) fn desktop_size(&self) -> (u32, u32) {
+        if self.rotation.swaps_axes() { (self.h, self.w) } else { (self.w, self.h) }
     }
 }
 
-/// The crop pass's word for a source: `opt[2]` 1 for an HDR picture, `opt[3]` its SDR white level over 80 nits.
-fn mark_source(opt: &mut [f32; 4], src: &Source) {
+/// The crop pass's words for a source: `opt[2..4]` for HDR tone mapping, `pass[0]` for source rotation.
+fn mark_source(cb: &mut Cb, src: &Source) {
     match src.hdr {
         Some(white) => {
-            opt[2] = 1.0;
-            opt[3] = white;
+            cb.opt[2] = 1.0;
+            cb.opt[3] = white;
         }
         None => {
-            opt[2] = 0.0;
-            opt[3] = 1.0;
+            cb.opt[2] = 0.0;
+            cb.opt[3] = 1.0;
         }
     }
+    cb.pass[0] = src.rotation.code();
 }
 
 /// The backdrop of one glass: the part of the source around the glass (its rectangle plus the padding), copied out and followed by
@@ -832,7 +864,7 @@ impl Prepared {
 /// A draw for a backdrop that is still the one `prep` last put into the region (only the lenses moved): the constant buffer, without
 /// the copy and the pyramid passes.
 pub(super) fn reuse(region: &Region, src: &Source, geo: &Geometry, look: &Look) -> Prepared {
-    Prepared { cb: make_cb(geo, look, (src.w, src.h), region, false) }
+    Prepared { cb: make_cb(geo, look, src.desktop_size(), region, false) }
 }
 
 /// Passes 1 and 2: copy the glass rectangle plus padding out of the source, then build the blur pyramid.
@@ -858,16 +890,17 @@ pub(super) fn other_monitor_crop(origin: (i32, i32), pad: u32, region: (u32, u32
 /// monitors had glass on one half only, and the backdrop jumped to the other monitor's when the window's middle crossed over). `extra`
 /// are those pictures with their top left minus this monitor's, desktop px.
 pub(super) unsafe fn prep_with(r: &Renderer, region: &Region, src: &Source, extra: &[(&Source, (i32, i32))], geo: &Geometry, look: &Look, check: bool) -> Prepared {
-    let mut cb = make_cb(geo, look, (src.w, src.h), region, check);
-    mark_source(&mut cb.opt, src);
+    let mut cb = make_cb(geo, look, src.desktop_size(), region, check);
+    mark_source(&mut cb, src);
     r.pass(&r.ps_crop, &region.rtv[0], region.w, region.h, &src.srv, &cb);
     if !extra.is_empty() {
         let c = &r.g.ctx;
         for (other, delta) in extra {
-            let Some((reg, [x0, y0, x1, y1])) = other_monitor_crop(geo.origin, region.pad, (region.w, region.h), *delta, (other.w, other.h)) else { continue };
+            let (ow, oh) = other.desktop_size();
+            let Some((reg, [x0, y0, x1, y1])) = other_monitor_crop(geo.origin, region.pad, (region.w, region.h), *delta, (ow, oh)) else { continue };
             let mut ocb = cb;
-            ocb.reg = [reg[0], reg[1], other.w as f32, other.h as f32];
-            mark_source(&mut ocb.opt, other);
+            ocb.reg = [reg[0], reg[1], ow as f32, oh as f32];
+            mark_source(&mut ocb, other);
             c.RSSetState(&r.scissor);
             c.RSSetScissorRects(Some(&[RECT { left: x0 as i32, top: y0 as i32, right: x1 as i32, bottom: y1 as i32 }]));
             r.pass(&r.ps_crop, &region.rtv[0], region.w, region.h, &other.srv, &ocb);
@@ -894,7 +927,7 @@ pub(super) unsafe fn glass_pass(r: &Renderer, region: &Region, p: &Prepared, geo
 // ---------------------------------------------------------------------------------------------------------------------------------
 
 /// Copy a whole texture into a staging texture and return the bytes, `bpp` bytes per pixel, tightly packed.
-unsafe fn readback(g: &Gpu, tex: &ID3D11Texture2D, w: u32, h: u32, bpp: u32) -> R<Vec<u8>> {
+pub(super) unsafe fn readback(g: &Gpu, tex: &ID3D11Texture2D, w: u32, h: u32, bpp: u32) -> R<Vec<u8>> {
     let mut d = D3D11_TEXTURE2D_DESC::default();
     tex.GetDesc(&mut d);
     d.Usage = D3D11_USAGE_STAGING;

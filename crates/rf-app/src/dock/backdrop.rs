@@ -210,10 +210,11 @@ impl IslandGlass {
     }
 
     fn attach(&mut self, now_ms: u64) {
-        // No glass on a Windows without materials (before Windows 11 22H2, `settings::materials_available`): the island paints its own
-        // fill, opaque there (`look::fallback_fill`). On Windows 10 the glass has to read the screen by Desktop Duplication, and the
-        // first report from there (issue 26) was islands that went black now and then; the windows and menus are plain there already.
-        if self.hwnd == 0 || !crate::settings::materials_available() {
+        // HyperGlass draws itself via DirectComposition + Desktop Duplication on Windows 10 rather than Windows 11's
+        // `DWMWA_SYSTEMBACKDROP_TYPE` (`settings::materials_available`), so gate it on `glass_available` instead.
+        // Users who prefer a solid dock still have Settings > Dock > "Solid background" (`look::plain`), and any
+        // capture failure falls back to `look::fallback_fill` via `Machine`.
+        if self.hwnd == 0 || !crate::settings::glass_available() {
             self.machine.attach_failed(now_ms);
             return;
         }

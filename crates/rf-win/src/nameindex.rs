@@ -249,7 +249,9 @@ struct Chunk {
     frns: Vec<(u32, u64)>,
 }
 
-fn flags_of(a: u32) -> u8 {
+const CLOUD: u8 = 8;
+
+fn flags_of(a: u32, tag: u32) -> u8 {
     let mut f = 0;
     if a & attrs::DIRECTORY != 0 {
         f |= DIR;
@@ -259,6 +261,14 @@ fn flags_of(a: u32) -> u8 {
     }
     if a & attrs::REPARSE_POINT != 0 {
         f |= REPARSE;
+        // A cloud sync folder (OneDrive, Proton Drive, pCloud, …: the Windows Cloud Files API
+        // reparse tags 0x9000xxxx) is a reparse point whose files are all there — its name
+        // records are local metadata, and walking it is how its files get into the index at
+        // all (issue 885). It is told from a junction or a symlink by the tag, which the walk
+        // reads (dwReserved0 of WIN32_FIND_DATAW, ReparseTag of FILE_ID_BOTH_DIR_INFO).
+        if tag & 0xF000_0000 == 0x9000_0000 {
+            f |= CLOUD;
+        }
     }
     f
 }
@@ -293,21 +303,21 @@ struct Listing {
 /// available (some network or FAT volumes), `FindFirstFileEx` without ids.
 fn list(dir: &Path) -> Listing {
     let mut out = Listing { names: Vec::new(), lens: Vec::new(), flags: Vec::new(), ids: Vec::new() };
-    let mut push = |name: &[u16], attrs: u32, id: u64| {
+    let mut push = |name: &[u16], attrs: u32, tag: u32, id: u64| {
         if name == [b'.' as u16] || name == [b'.' as u16, b'.' as u16] {
             return;
         }
         let s = String::from_utf16_lossy(name);
         out.names.extend_from_slice(s.as_bytes());
         out.lens.push(s.len().min(u16::MAX as usize) as u16);
-        out.flags.push(flags_of(attrs));
+        out.flags.push(flags_of(attrs, tag));
         out.ids.push(id);
     };
     if PLAIN_LISTING.load(Ordering::Relaxed) || list_with_ids(dir, &mut push).is_none() {
         let _ = for_each_raw(dir, |d| {
             let n = &d.cFileName;
             let end = n.iter().position(|&c| c == 0).unwrap_or(n.len());
-            push(&n[..end], d.dwFileAttributes, 0);
+            push(&n[..end], d.dwFileAttributes, d.dwReserved0, 0);
         });
     }
     out
@@ -438,10 +448,15 @@ pub fn catch_up_locked(lock: &parking_lot::RwLock<Option<Index>>, cancel: &Atomi
 }
 
 /// `None` when the folder can't be read this way (the caller falls back).
-fn list_with_ids(dir: &Path, push: &mut impl FnMut(&[u16], u32, u64)) -> Option<()> {
+/// The same listing with file ids (what the change journal knows a folder by) and, with them,
+/// each entry's reparse tag. Read with `FileIdExtdDirectoryInfo`: the both-dir class the walk
+/// used before carries no tag (issue 885: without one, a cloud folder and a junction are
+/// indistinguishable and the walk could enter neither), and where this class is not supported
+/// (some network or FAT volumes) `list` falls back to `FindFirstFileEx`, which has the tag.
+fn list_with_ids(dir: &Path, push: &mut impl FnMut(&[u16], u32, u32, u64)) -> Option<()> {
     use windows::Win32::Foundation::{CloseHandle, GENERIC_READ};
     use windows::Win32::Storage::FileSystem::{
-        CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_BOTH_DIR_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo,
+        CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_EXTD_DIR_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdExtdDirectoryInfo, FileIdExtdDirectoryRestartInfo,
         GetFileInformationByHandleEx, OPEN_EXISTING,
     };
     let w = crate::wide::long_path(dir);
@@ -452,7 +467,7 @@ fn list_with_ids(dir: &Path, push: &mut impl FnMut(&[u16], u32, u64)) -> Option<
     let mut first = true;
     let ok;
     loop {
-        let class = if first { FileIdBothDirectoryRestartInfo } else { FileIdBothDirectoryInfo };
+        let class = if first { FileIdExtdDirectoryRestartInfo } else { FileIdExtdDirectoryInfo };
         if unsafe { GetFileInformationByHandleEx(h, class, buf.as_mut_ptr() as *mut _, bytes as u32) }.is_err() {
             // ERROR_NO_MORE_FILES ends a listing; anything on the first call means "not here"
             ok = !first;
@@ -462,9 +477,12 @@ fn list_with_ids(dir: &Path, push: &mut impl FnMut(&[u16], u32, u64)) -> Option<
         let base = buf.as_ptr() as *const u8;
         let mut off = 0usize;
         loop {
-            let info = unsafe { &*(base.add(off) as *const FILE_ID_BOTH_DIR_INFO) };
+            let info = unsafe { &*(base.add(off) as *const FILE_ID_EXTD_DIR_INFO) };
             let name = unsafe { std::slice::from_raw_parts(info.FileName.as_ptr(), info.FileNameLength as usize / 2) };
-            push(name, info.FileAttributes, info.FileId as u64);
+            // on NTFS the file id is the file record number in the first 8 bytes, what the
+            // change journal names; the last 8 are the sequence, which the journal leaves out
+            let id = u64::from_le_bytes(info.FileId.Identifier[0..8].try_into().unwrap());
+            push(name, info.FileAttributes, info.ReparsePointTag, id);
             if info.NextEntryOffset == 0 {
                 break;
             }
@@ -717,7 +735,7 @@ impl Index {
                     continue;
                 }
                 let Some(e) = t.entries.get(l.record as usize).filter(|e| e.used()) else { continue };
-                let mut f = flags_of(e.attrs) & !DIR;
+                let mut f = flags_of(e.attrs, 0) & !DIR;
                 if e.dir() {
                     f |= DIR;
                 }
@@ -1461,6 +1479,41 @@ mod tests {
         let p = ix.search("main", None, false, 10).unwrap();
         assert_eq!(p, [root.join("Proje").join("main.rs")]);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_cloud_reparse_folder_is_marked_and_a_junction_is_not() {
+        let dir = attrs::DIRECTORY | attrs::REPARSE_POINT;
+        // OneDrive's own tag, measured with fsutil (issue 885), and the family's first tag
+        assert_eq!(flags_of(dir, 0x9000_601a) & CLOUD, CLOUD);
+        assert_eq!(flags_of(dir, 0x9000_0001) & CLOUD, CLOUD);
+        // a junction and a symlink are reparse points of another family: listed, never entered
+        assert_eq!(flags_of(dir, 0xA000_0003) & CLOUD, 0);
+        assert_eq!(flags_of(dir, 0xA000_000C) & CLOUD, 0);
+        // a file with a cloud tag is marked as a cloud reparse point, but is no folder to walk into
+        let f = flags_of(attrs::REPARSE_POINT, 0x9000_601a);
+        assert_eq!(f & CLOUD, CLOUD);
+        assert_eq!(f & DIR, 0);
+    }
+
+    /// A junction is listed but its contents are not; that is what keeps the walk out of loops
+    /// and of double-indexed folders — and why the cloud folders needed their own tag.
+    #[test]
+    fn a_junction_is_listed_but_its_contents_are_not() {
+        let root = tree("junction");
+        let target = std::env::temp_dir().join(format!("rf-nameindex-junction-target-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&target);
+        std::fs::create_dir_all(target.join("ic")).unwrap();
+        std::fs::write(target.join("ic").join("derin.txt"), b"x").unwrap();
+        let link = root.join("Baglanti");
+        let out = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(&link).arg(&target).output().unwrap();
+        assert!(out.status.success(), "mklink /J failed: {}", String::from_utf8_lossy(&out.stderr));
+        let ix = Index::build(&root, &AtomicBool::new(false));
+        // the junction itself is found by name, what is behind it is not
+        assert_eq!(ix.search("Baglanti", None, false, 10).unwrap().len(), 1);
+        assert!(ix.search("derin", None, false, 10).unwrap().is_empty());
+        std::fs::remove_dir_all(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&target);
     }
 
     /// A change inside a folder the index leaves out does not bring its contents in.

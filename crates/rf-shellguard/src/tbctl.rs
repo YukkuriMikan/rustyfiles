@@ -29,7 +29,7 @@
 //! until a guard is confirmed again.
 
 use crate::statefile::ShellStateFile;
-use crate::tbmodel::{self, Gate, GuardStatus, HideRecord, LiveWindow, MonitorGeom, Refusal, Target, Throttle};
+use crate::tbmodel::{self, Gate, GuardStatus, HideRecord, LiveWindow, MonitorGeom, Refusal, Target, Backoff};
 use crate::tbwork::{self, Verdict};
 
 /// How long the host waits for the guard to say it is armed.
@@ -141,6 +141,11 @@ pub struct Controller {
     hidden: Vec<Target>,
     /// Their rectangles, for the work-area rule.
     bars: Vec<[i32; 4]>,
+    /// Windows asked to hide that were still visible when the hide was waited for, with their rectangle then. One that is hidden at a
+    /// later look was hidden by us after all and is taken on as ours: during an update the old dock's restore still showed the taskbar
+    /// while the new dock hid it, the hide landed a moment late, and the window was never counted as ours, so its strip stayed
+    /// reserved above the dock's band (a gap above the dock after updating to 1.0.9).
+    late: Vec<(Target, [i32; 4])>,
     refusal: Option<Refusal>,
     guard_failures: usize,
     next_guard_try_ms: u64,
@@ -149,7 +154,7 @@ pub struct Controller {
     /// 60 seconds. `None` while a guard is confirmed or none was wanted yet.
     guard_fault: Option<Refusal>,
     guard_confirmed_ms: u64,
-    throttle: Throttle,
+    throttle: Backoff,
     /// The work area this controller last set for each monitor it changed (monitor id, rectangle): a work area that is one of them
     /// is ours (`tbwork::plan_edge_held`). Forgotten when the edge is given back and when the user's rectangles are put back.
     held: Vec<(String, [i32; 4])>,
@@ -189,13 +194,15 @@ impl Controller {
             guard: GuardStatus::Absent,
             hidden: Vec::new(),
             bars: Vec::new(),
+            late: Vec::new(),
             refusal: None,
             guard_failures: 0,
             next_guard_try_ms: 0,
             guard_fault: None,
             guard_confirmed_ms: 0,
-            // Explorer may recompute the work area whenever it likes: give it back at most once a minute.
-            throttle: Throttle::new(1, 60_000),
+            // Explorer may recompute the work area whenever it likes: give it back at once, then after 2, 4, 8 ... seconds, and at most
+            // once a minute while it keeps taking it.
+            throttle: Backoff::new(2_000, 60_000),
             held: Vec::new(),
             throttle_said: false,
             band_owed: false,
@@ -373,7 +380,7 @@ impl Controller {
     }
 
     /// The work area was changed by someone (Explorer recomputes it when a toolbar changes): while the edge is ours it is set again,
-    /// once a minute at most.
+    /// with growing pauses (`Backoff`).
     pub fn work_area_changed(&mut self, w: &mut dyn HideWorld) {
         if self.want && !self.hidden.is_empty() {
             self.drive_edge(w);
@@ -472,6 +479,7 @@ impl Controller {
             }
         };
         self.refresh_bars(&live);
+        self.adopt_late_hides(w, &live);
         let to_hide = tbmodel::windows_to_hide(&live);
         if to_hide.is_empty() {
             if self.hidden.is_empty() {
@@ -546,6 +554,34 @@ impl Controller {
         self.guard_failures += 1;
     }
 
+    /// Windows of [`Controller::late`] that are hidden now are ours (see there); visible ones are asked again by the next pass, gone or
+    /// changed ones are forgotten.
+    fn adopt_late_hides(&mut self, w: &mut dyn HideWorld, live: &[LiveWindow]) {
+        if self.late.is_empty() {
+            return;
+        }
+        let mut adopted = 0;
+        for (t, rect) in std::mem::take(&mut self.late) {
+            match live.iter().find(|l| l.handle == t.handle && l.pid == t.pid && l.start == t.start) {
+                Some(l) if !l.visible => {
+                    if !self.hidden.iter().any(|h| h.handle == t.handle) {
+                        self.hidden.push(t.clone());
+                    }
+                    if !self.bars.contains(&rect) {
+                        self.bars.push(rect);
+                    }
+                    adopted += 1;
+                }
+                Some(_) => self.late.push((t, rect)),
+                None => {}
+            }
+        }
+        if adopted > 0 {
+            self.refusal = None;
+            w.log(&format!("taskbar: {adopted} taskbar window(s) hidden a moment late are taken on as ours"));
+        }
+    }
+
     fn hide_pass(&mut self, w: &mut dyn HideWorld, live: &[LiveWindow], to_hide: Vec<Target>) {
         // The record first: it must be on disk before any window is hidden.
         let now = w.now_ms();
@@ -593,6 +629,12 @@ impl Controller {
         }
         if !still_visible.is_empty() {
             w.warn(&format!("taskbar: {} window(s) were asked to hide but are still visible; nothing else is changed for them", still_visible.len()));
+            for t in &still_visible {
+                if let Some(l) = live.iter().find(|l| l.handle == t.handle) {
+                    self.late.retain(|(x, _)| x.handle != t.handle);
+                    self.late.push((t.clone(), l.rect));
+                }
+            }
         }
         if done > 0 {
             self.refusal = None;

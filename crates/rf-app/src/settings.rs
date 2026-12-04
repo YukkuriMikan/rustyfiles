@@ -42,6 +42,8 @@ pub enum DefaultView {
     Columns,
     /// The List view (names in columns, filled top to bottom; issue 465).
     List,
+    /// The Cards view (wide tiles with type and size beside the picture; issue 893).
+    Cards,
     /// Picks per folder, like Explorer's folder types: mostly pictures/videos → grid, Pictures
     /// and Videos → grid, Downloads → newest first in date groups, otherwise details.
     #[default]
@@ -264,16 +266,16 @@ impl MenuMaterial {
     /// For the popups that are not menus (the View flyout, the Status Center: issue 380, they did not follow the setting): what a
     /// popup that would draw `auto_liquid` glass, and an opaque card in the Explorer look (`explorer`), gets with this material.
     /// Automatic keeps each one as it was (`None`); another choice gives (glass, backdrop, opaque card).
-    pub fn for_panel(self, auto_liquid: bool, explorer: bool, materials: bool) -> Option<(bool, WindowBackgroundAppearance, bool)> {
+    pub fn for_panel(self, auto_liquid: bool, explorer: bool, materials: bool, glass: bool) -> Option<(bool, WindowBackgroundAppearance, bool)> {
         if self == Self::Automatic {
             return None;
         }
-        let (liquid, bg) = self.resolve(auto_liquid, explorer, materials);
+        let (liquid, bg) = self.resolve(auto_liquid, explorer, materials, glass);
         Some((liquid, bg, bg == WindowBackgroundAppearance::Opaque))
     }
 
     /// Whether to draw HyperGlass and what backdrop the popup requests before OS fallback.
-    pub fn resolve(self, auto_liquid: bool, auto_opaque: bool, materials: bool) -> (bool, WindowBackgroundAppearance) {
+    pub fn resolve(self, auto_liquid: bool, auto_opaque: bool, materials: bool, glass: bool) -> (bool, WindowBackgroundAppearance) {
         use WindowBackgroundAppearance::{Blurred, MicaAltBackdrop, MicaBackdrop, Opaque, Transparent};
         match self {
             Self::Automatic if auto_opaque => (false, Opaque),
@@ -283,7 +285,7 @@ impl MenuMaterial {
             Self::Mica if materials => (false, MicaBackdrop),
             Self::MicaAlt if materials => (false, MicaAltBackdrop),
             Self::Acrylic if materials => (false, Blurred),
-            Self::Glass if materials => (true, Transparent),
+            Self::Glass if glass => (true, Transparent),
             _ => (false, Opaque),
         }
     }
@@ -878,6 +880,10 @@ pub struct Settings {
     /// In dual pane, each pane shows its own folder's path above it (on): the address bar shows only the active pane's, and to see
     /// where the other one is one had to switch to it (Discussion 732).
     pub dual_pane_paths: bool,
+    /// A dual-pane tab shows both panes' folders in its title, left pane first ("ebooks | Children of Time"), instead of only the
+    /// focused pane's (issue 915). Works together with `tab_shows_path`: then both panes' paths are shown, cut at the end.
+    /// The focused pane's part is highlighted, so the title still tells which pane is active.
+    pub dual_pane_tab_titles: bool,
     /// The share of the tab the first pane takes (the left one, or the upper one when stacked): the divider between the two panes is
     /// dragged (issue 284: "I kept trying to drag the middle divider, but I cannot"). 0.5 is the middle.
     pub dual_pane_split: f32,
@@ -970,6 +976,9 @@ pub struct Settings {
     /// Names starting with "." count as hidden when off.
     pub show_dot_files: bool,
     pub show_thumbnails: bool,
+    /// With thumbnails on, the List layout shows them too; off, its small rows keep the file type's icon while Tiles and Cards
+    /// still show pictures (where an icon says more than a 16 px picture).
+    pub list_thumbnails: bool,
     /// Until an item's own picture comes, Windows' icon for its type (a folder's, a file type's, a custom one) instead of ours;
     /// while Windows' icon is on its way, nothing (issue 695).
     pub windows_placeholder_icons: PlaceholderIconsPref,
@@ -1113,6 +1122,10 @@ pub struct Settings {
     /// [`Self::index_hard_drives`]); network drives are indexed only when picked here (issue 736:
     /// a share is walked, and not everyone wants that traffic).
     pub index_drives: Vec<String>,
+    /// The cloud sync folders (OneDrive, Proton Drive, …) the name index covers, as paths.
+    /// Empty: none — a cloud folder is walked only when picked here (issue 885), and an
+    /// unpicked one is left out of its drive's walk like a folder the user excluded.
+    pub index_clouds: Vec<String>,
 
     // ---- Developer tools
     pub ide_button: IdePref,
@@ -1215,6 +1228,9 @@ pub struct Settings {
     pub dock_hide_places: bool,
     /// A line between the pinned apps and the running ones that are not pinned (off; the same request).
     pub dock_running_divider: bool,
+    /// The badges programs put on their taskbar buttons (a chat's unread count) are shown on their icons in the dock (off; issue 705).
+    /// They come through the tray host (`rf_win::dock::badges`), so only while it runs.
+    pub dock_app_badges: bool,
     /// The dock's springs swing a little past their target and back (off): the icons' growth as the pointer comes in, an icon's
     /// slide into its new place.
     pub dock_lively: bool,
@@ -1449,6 +1465,7 @@ impl Default for Settings {
             dual_pane_new_tabs: false,
             dual_pane_vertical: true,
             dual_pane_paths: true,
+            dual_pane_tab_titles: false,
             dual_pane_split: 0.5,
             menu: MenuPrefs::default(),
             smooth_scroll: true,
@@ -1495,6 +1512,7 @@ impl Default for Settings {
             show_system_files: false,
             show_dot_files: true,
             show_thumbnails: true,
+            list_thumbnails: true,
             windows_placeholder_icons: PlaceholderIconsPref::Off,
             windows_preview_icons: None,
             bookmarks_bar: false,
@@ -1558,6 +1576,7 @@ impl Default for Settings {
             index_excluded: Vec::new(),
             index_hard_drives: false,
             index_drives: Vec::new(),
+            index_clouds: Vec::new(),
             ide_button: IdePref::GitRepos,
             ide_path: String::new(),
             terminal_path: String::new(),
@@ -1597,6 +1616,7 @@ impl Default for Settings {
             dock_pins_left: false,
             dock_hide_places: false,
             dock_running_divider: false,
+            dock_app_badges: false,
             dock_lively: false,
             dock_lock_icons: false,
             dock_corner_radius: 24,
@@ -1757,6 +1777,20 @@ pub fn materials_available() -> bool {
     *V.get_or_init(|| std::env::var_os("RUSTYFILES_NO_BACKDROP").is_none() && rf_win::osver::system_backdrops())
 }
 
+/// Whether rustyfiles's own HyperGlass (D3D11 + DirectComposition) may attach to the dock and glass popups.
+/// Unlike Windows's Mica and Acrylic (`materials_available`, Windows 11 22H2+), HyperGlass does not use
+/// `DWMWA_SYSTEMBACKDROP_TYPE` and runs on Windows 10 via Desktop Duplication (as the main window already
+/// does, issue 78). `RUSTYFILES_NO_BACKDROP=1` still turns it off for testing the plain fallback.
+pub fn glass_available() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| glass_available_for(std::env::var_os("RUSTYFILES_NO_BACKDROP").is_some()))
+}
+
+/// Pure check behind [`glass_available`].
+fn glass_available_for(no_backdrop_env: bool) -> bool {
+    !no_backdrop_env
+}
+
 /// How strongly the app's own washes lie over the glass, 0..=100 (Settings > HyperGlass > Surface wash).
 pub fn hg_surface() -> u8 {
     HG_SURFACE.load(Ordering::Relaxed)
@@ -1796,9 +1830,12 @@ pub fn windows_file_explorer_theme() -> bool {
 
 /// Effective light/dark appearance without needing an `App`. Kept in an atomic: rows ask for it on every frame,
 /// and `ThemePref::System` would otherwise read the registry for every row. Icon packs use it to pick a matching variant.
+/// The light / dark the app shows now. One cell for [`effective_dark`] and [`set_effective_dark`]: each had a `static` of its own, so a
+/// change of Windows' appearance was written where nothing read it and the icon caches stayed on the start's.
+static EFFECTIVE_DARK: OnceLock<std::sync::atomic::AtomicBool> = OnceLock::new();
+
 pub fn effective_dark() -> bool {
-    static DARK: OnceLock<std::sync::atomic::AtomicBool> = OnceLock::new();
-    DARK.get_or_init(|| std::sync::atomic::AtomicBool::new(compute_effective_dark())).load(Ordering::Relaxed)
+    EFFECTIVE_DARK.get_or_init(|| std::sync::atomic::AtomicBool::new(compute_effective_dark())).load(Ordering::Relaxed)
 }
 
 fn compute_effective_dark() -> bool {
@@ -1817,8 +1854,7 @@ pub fn system_appearance_changed(dark: bool) {
 }
 
 fn set_effective_dark(dark: bool) {
-    static DARK: OnceLock<std::sync::atomic::AtomicBool> = OnceLock::new();
-    DARK.get_or_init(|| std::sync::atomic::AtomicBool::new(false)).store(dark, Ordering::Relaxed);
+    EFFECTIVE_DARK.get_or_init(|| std::sync::atomic::AtomicBool::new(dark)).store(dark, Ordering::Relaxed);
 }
 
 /// Read without a `Settings` global, for the shared icon cache.
@@ -2036,7 +2072,7 @@ impl Settings {
     pub(crate) fn apply_side_effects(&self) {
         rf_win::dock::layout::set_radius(self.dock_corner_radius as f32);
         rf_win::dock::preview::set_size(self.dock_preview_size.max(1) as f32 / 100.0);
-        sync_name_index(self.name_index, &self.index_excluded, self.index_hard_drives, &self.index_drives);
+        sync_name_index(self.name_index, &self.index_excluded, self.index_hard_drives, &self.index_drives, &self.index_clouds);
         crate::i18n::set(self.language);
         crate::aliases::set(self.folder_aliases.clone());
         rf_win::openrules::set(self.open_rules.clone());
@@ -2086,12 +2122,16 @@ impl Settings {
             PlainDrag::Move => 1,
             PlainDrag::Copy => 2,
         });
-        // (Windows' own menus shown by this process: the classic context menu, issue 211)
-        rf_win::menu_theme::set_wanted(match self.theme {
+        let wanted_dark = match self.theme {
             ThemePref::System => None,
             ThemePref::Light => Some(false),
             ThemePref::Dark | ThemePref::Black => Some(true),
-        });
+        };
+        // (Windows' own menus shown by this process: the classic context menu, issue 211)
+        rf_win::menu_theme::set_wanted(wanted_dark);
+        // every GPUI window's frame and material from its first frame: a light app on a dark Windows opened its menus black and kept
+        // them dark-tinted
+        gpui_windows::set_frame_dark(wanted_dark);
         THEME.store(
             match self.theme {
                 ThemePref::System => 0,
@@ -2136,6 +2176,15 @@ impl Settings {
 
 /// What this process last knew the settings file to hold (see [`Settings::save`]); `None` before the first `load`.
 static BASELINE: crate::settings_merge::BaselineCell = parking_lot::Mutex::new(None);
+
+/// Windows switched between light and dark. With the system's theme the toolkit's widgets (the tooltips' card, menus, inputs) must
+/// follow as our palette does: their colours were set once, by [`apply_component_theme`] at start, and a hover tooltip kept the
+/// old background under the new text (issue 954).
+pub fn follow_system_appearance(cx: &mut App) {
+    if matches!(cx.global::<Settings>().theme, ThemePref::System) {
+        apply_component_theme(cx);
+    }
+}
 
 /// Keeps gpui-component widgets (inputs, menus) in the same light/dark mode as our palette.
 pub fn apply_component_theme(cx: &mut App) {
@@ -2425,15 +2474,17 @@ mod lenient_tests {
         use super::MenuMaterial::{Automatic, Glass, Mica, Solid};
         use super::WindowBackgroundAppearance::{Blurred, MicaBackdrop, Opaque, Transparent};
 
-        assert_eq!(Automatic.resolve(false, false, true), (false, Blurred));
-        assert_eq!(Automatic.resolve(true, false, true), (true, Transparent));
-        assert_eq!(Automatic.resolve(true, true, true), (false, Opaque));
-        assert_eq!(Automatic.resolve(false, true, false), (false, Opaque));
-        assert_eq!(Automatic.resolve(false, false, false), (false, Blurred));
-        assert_eq!(Mica.resolve(true, true, true), (false, MicaBackdrop));
-        assert_eq!(Solid.resolve(true, false, true), (false, Opaque));
-        assert_eq!(Glass.resolve(false, true, true), (true, Transparent));
-        assert_eq!(Glass.resolve(true, false, false), (false, Opaque));
+        assert_eq!(Automatic.resolve(false, false, true, true), (false, Blurred));
+        assert_eq!(Automatic.resolve(true, false, true, true), (true, Transparent));
+        assert_eq!(Automatic.resolve(true, true, true, true), (false, Opaque));
+        assert_eq!(Automatic.resolve(false, true, false, true), (false, Opaque));
+        assert_eq!(Automatic.resolve(false, false, false, true), (false, Blurred));
+        assert_eq!(Mica.resolve(true, true, true, true), (false, MicaBackdrop));
+        assert_eq!(Mica.resolve(true, true, false, true), (false, Opaque));
+        assert_eq!(Solid.resolve(true, false, true, true), (false, Opaque));
+        assert_eq!(Glass.resolve(false, true, true, true), (true, Transparent));
+        assert_eq!(Glass.resolve(false, true, false, true), (true, Transparent));
+        assert_eq!(Glass.resolve(true, false, false, false), (false, Opaque));
     }
 
     #[test]
@@ -2607,7 +2658,7 @@ theme = \"dark\"
 
 /// Starts or stops the name index when the setting changes. The first start waits a few seconds
 /// so it never competes with opening the window.
-fn sync_name_index(on: bool, excluded: &[String], hard_drives: bool, drives: &[String]) {
+fn sync_name_index(on: bool, excluded: &[String], hard_drives: bool, drives: &[String], clouds: &[String]) {
     use std::sync::atomic::{AtomicU8, Ordering};
     // DirectLook reads these settings too: the index is rustyfiles' (a second indexer would walk
     // every drive again and write the same index files)
@@ -2619,15 +2670,34 @@ fn sync_name_index(on: bool, excluded: &[String], hard_drives: bool, drives: &[S
     static EXCLUDED: parking_lot::Mutex<Option<Vec<String>>> = parking_lot::Mutex::new(None);
     static HARD_DRIVES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     static DRIVES: parking_lot::Mutex<Option<Vec<String>>> = parking_lot::Mutex::new(None);
+    static CLOUDS: parking_lot::Mutex<Option<Vec<String>>> = parking_lot::Mutex::new(None);
     let list_changed = {
         let mut e = EXCLUDED.lock();
-        let changed = e.as_deref() != Some(excluded);
-        if changed {
+        let excluded_changed = e.as_deref() != Some(excluded);
+        let mut c = CLOUDS.lock();
+        let clouds_changed = c.as_deref() != Some(clouds);
+        if clouds_changed {
+            *c = Some(clouds.to_vec());
+        }
+        // the cloud folders not picked for the index are left out of their drive's walk like
+        // folders the user excluded (the walk does enter cloud folders, issue 885); the skip
+        // list is rebuilt only when one of its two sources changed
+        if excluded_changed || clouds_changed {
+            let picked: Vec<String> = clouds.iter().map(|s| s.trim_end_matches('\\').to_lowercase()).collect();
+            let mut skip: Vec<std::path::PathBuf> = excluded.iter().map(std::path::PathBuf::from).collect();
+            for r in rf_win::syncroots::list() {
+                let p = r.path.to_string_lossy().trim_end_matches('\\').to_lowercase();
+                if !picked.iter().any(|k| *k == p) {
+                    skip.push(r.path.clone());
+                }
+            }
+            rf_win::nameindex::set_excluded(&skip);
+        }
+        if excluded_changed {
             *e = Some(excluded.to_vec());
-            rf_win::nameindex::set_excluded(&excluded.iter().map(std::path::PathBuf::from).collect::<Vec<_>>());
         }
         // (hard drives in or out: another set of roots, started anew like a changed list)
-        let mut changed = HARD_DRIVES.swap(hard_drives, Ordering::Relaxed) != hard_drives || changed;
+        let mut changed = HARD_DRIVES.swap(hard_drives, Ordering::Relaxed) != hard_drives || excluded_changed || clouds_changed;
         let mut d = DRIVES.lock();
         if d.as_deref() != Some(drives) {
             *d = Some(drives.to_vec());
@@ -2648,6 +2718,7 @@ fn sync_name_index(on: bool, excluded: &[String], hard_drives: bool, drives: &[S
     }
     let delay = if was == 0 { 5 } else { 0 };
     let drives = drives.to_vec();
+    let clouds = clouds.to_vec();
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_secs(delay));
         // extra instances (tests, the speed test's) leave it to the main one
@@ -2665,9 +2736,13 @@ fn sync_name_index(on: bool, excluded: &[String], hard_drives: bool, drives: &[S
         let roots = match std::env::var("RUSTYFILES_INDEX_ROOTS") {
             Ok(v) => v.split(';').filter(|s| !s.is_empty()).map(std::path::PathBuf::from).collect(),
             // the drives picked one by one (empty: the automatic set — every local fixed
-            // NTFS/ReFS drive, plus hard drives per the setting; network drives only when picked)
-            Err(_) if drives.is_empty() => rf_win::indexer::local_roots(HARD_DRIVES.load(Ordering::Relaxed)),
-            Err(_) => rf_win::indexer::roots_for_letters(&drives),
+            // NTFS/ReFS drive, plus hard drives per the setting; network drives only when
+            // picked) and the cloud folders picked on top (issue 885)
+            Err(_) => {
+                let mut roots = if drives.is_empty() { rf_win::indexer::local_roots(HARD_DRIVES.load(Ordering::Relaxed)) } else { rf_win::indexer::roots_for_letters(&drives) };
+                roots.extend(clouds.iter().map(std::path::PathBuf::from));
+                roots
+            }
         };
         rf_win::indexer::start(roots, dir);
     });
@@ -2812,5 +2887,11 @@ dock_own_notifications = 3
         let parsed = Settings::parse_lenient(&text).unwrap();
         assert!(!parsed.ctrl_number_tabs);
         assert!(!parsed.ctrl_9_last_tab);
+    }
+
+    #[test]
+    fn glass_availability_only_depends_on_the_no_backdrop_override() {
+        assert!(super::glass_available_for(false));
+        assert!(!super::glass_available_for(true));
     }
 }

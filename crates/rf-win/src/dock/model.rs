@@ -62,6 +62,23 @@ pub enum Place {
     Downloads,
 }
 
+/// The Recycle Bin's picture for a state the caller knows (issue 887): the icon Windows keeps for "full" or "empty" under the bin's
+/// class (`DefaultIcon`, the user's own choice first), as a resource of its file. The shell's `shell:RecycleBinFolder` picture comes
+/// from its icon cache, which can still hold the old state for a while after the bin changed (the dock asked a second after a file
+/// was restored from the bin and got the full bin, and kept it). `None` when the registry names no picture: the shell's then.
+pub fn recycle_bin_icon(full: bool) -> Option<IconSource> {
+    use windows::Win32::System::Registry::{HKEY_CLASSES_ROOT, HKEY_CURRENT_USER};
+    const CLSID: &str = "{645FF040-5081-101B-9F08-00AA002F954E}";
+    let value = if full { "full" } else { "empty" };
+    let user = format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\CLSID\{CLSID}\DefaultIcon");
+    let machine = format!(r"CLSID\{CLSID}\DefaultIcon");
+    let text = crate::bench::reg_string(HKEY_CURRENT_USER, &user, value).or_else(|| crate::bench::reg_string(HKEY_CLASSES_ROOT, &machine, value))?;
+    // (`reg_string` can hand back what follows the value's end too: an expanded value is shorter than the size Windows reports)
+    let text = text.split(char::from(0)).next().unwrap_or_default();
+    let (file, index) = crate::tasklist::icon_resource(&crate::localized::expand_env(text))?;
+    Some(IconSource::Resource { file, index })
+}
+
 impl Place {
     /// The shell parsing name the icon is asked with.
     pub fn icon_source(self) -> IconSource {
@@ -486,6 +503,21 @@ mod shape_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue 887: Windows keeps a picture for each state of the bin, and they are not the same one.
+    #[test]
+    fn the_recycle_bin_has_its_own_picture_for_full_and_for_empty() {
+        let (full, empty) = (recycle_bin_icon(true), recycle_bin_icon(false));
+        let (Some(IconSource::Resource { file: ff, index: fi }), Some(IconSource::Resource { file: ef, index: ei })) = (full, empty) else {
+            panic!("no DefaultIcon for the bin's states");
+        };
+        assert!(ff.exists() && ef.exists(), "{ff:?} {ef:?}");
+        assert!(!ff.to_string_lossy().contains('%'), "environment variables expanded");
+        assert_ne!((&ff, fi), (&ef, ei));
+        // and the picture itself comes from the file, not from the shell's icon cache
+        let got = crate::dock::iconload::load_levels(&[IconSource::Resource { file: ff, index: fi }], &[64]).expect("the full bin's picture");
+        assert_eq!(got.levels[0].width, 64);
+    }
 
     fn task(hwnd: isize, exe: &str, id: Option<&str>) -> Task {
         Task { hwnd, title: format!("w{hwnd}"), pid: hwnd as u32, exe: Some(PathBuf::from(exe)), app_id: id.map(String::from), minimized: false, relaunch: None }

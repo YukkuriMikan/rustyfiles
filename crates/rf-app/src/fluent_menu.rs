@@ -394,7 +394,7 @@ pub fn show_context_original_icons(menu: Menu, pos: Point<Pixels>, window: &mut 
 
 /// Desktop menus match the Dock's glass in Automatic mode, even when their own window has no glass.
 pub fn show_on_glass(menu: Menu, pos: Point<Pixels>, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
-    show_ex(menu, pos, Some(crate::settings::materials_available()), false, false, None, window, cx)
+    show_ex(menu, pos, Some(crate::settings::glass_available()), false, false, None, window, cx)
 }
 
 fn show_ex(
@@ -412,7 +412,7 @@ fn show_ex(
     }
     let material = cx.global::<crate::settings::Settings>().menu_material;
     let auto_liquid = auto_liquid.unwrap_or_else(|| crate::glass::liquid(crate::look::window::hwnd_of(window)));
-    let (liquid, background) = material.resolve(auto_liquid, explorer_context, crate::settings::materials_available());
+    let (liquid, background) = material.resolve(auto_liquid, explorer_context, crate::settings::materials_available(), crate::settings::glass_available());
     let restore = window.focused(cx);
     let main = window.window_handle();
     let view = cx.new(|cx| MenuView {
@@ -868,6 +868,8 @@ impl Render for LevelView {
         };
         surface
             .track_focus(&self.focus)
+            // (a window of its own, opened without the main window's root: the font chosen in Settings is set here, issue 913)
+            .font_family(gpui_kit::component::theme::Theme::global(cx).font_family.clone())
             .text_color(p.text)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 this.menu.update(cx, |m, cx| m.on_key(ev, window, cx));

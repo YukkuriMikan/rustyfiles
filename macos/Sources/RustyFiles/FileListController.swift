@@ -584,6 +584,8 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     private func applyViewMode() {
         let isTiles = viewMode.isGrid
         let columns = viewMode == .columns
+        // A full-card page stays on top: its view mode is applied when it closes
+        guard !pageShown else { return }
         header.isHidden = isTiles || columns
         scroll.isHidden = isTiles
         tileScroll.isHidden = !isTiles
@@ -681,6 +683,12 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         card.needsLayout = true
     }
 
+    /// Everything the file browser shows, hidden while a full-card page (Settings, Home, Disk usage) is up.
+    private func hideBrowserViews() {
+        ([commandBar, header, scroll, tileScroll, status, message, privacyButton] as [NSView]
+            + millerLeft + [millerNext]).forEach { $0.isHidden = true }
+    }
+
     func showSettings(page: SettingsPage? = nil) {
         renaming = nil
         folder = nil
@@ -695,7 +703,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         v.frame = card.bounds
         v.isHidden = false
         if let page { v.show(page) }
-        [commandBar, header, scroll, tileScroll, status, message, privacyButton].forEach { $0.isHidden = true }
+        hideBrowserViews()
         hideSidePanes()
         selectionChanged()
     }
@@ -717,7 +725,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         }
         v.frame = card.bounds
         v.isHidden = false
-        [commandBar, header, scroll, tileScroll, status, message, privacyButton].forEach { $0.isHidden = true }
+        hideBrowserViews()
         hideSidePanes()
         selectionChanged()
     }
@@ -741,7 +749,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         v.onRescan = onRescan
         v.frame = card.bounds
         v.isHidden = false
-        [commandBar, header, scroll, tileScroll, status, message, privacyButton].forEach { $0.isHidden = true }
+        hideBrowserViews()
         hideSidePanes()
         selectionChanged()
         return v.show(root, scan: scan)
@@ -2637,16 +2645,19 @@ extension FileListController {
     }
 
     /// Sorts the folder; a grouping sorts by what it groups by (folders stay first only where
-    /// that keeps the groups whole).
+    /// that keeps the groups whole), and inside each group by the column the user picked.
     func arrange(_ folder: Folder) {
         let column = groupBy.column?.sort ?? sortKey.sort
         let first = [.date, .name].contains(groupBy) ? false : foldersFirst
         let asc = groupBy == .date ? false : (groupBy == .none ? ascending : (groupBy.column == sortKey ? ascending : groupBy.column?.startsAscending ?? true))
-        folder.arrange(column: column, ascending: asc, foldersFirst: first, showHidden: showHidden, filter: filter)
+        // a grouped list sorts each group's items by the column picked, when it is another one
+        let within = groupBy.column.flatMap { $0 == sortKey ? nil : sortKey.sort }
+        folder.arrange(column: column, ascending: asc, foldersFirst: first, showHidden: showHidden, filter: filter,
+            thenColumn: within, thenAscending: ascending)
         foldGroups(folder)
-        // the header marks the column the list is really sorted by
-        header.sortKey = groupBy.column ?? sortKey
-        header.ascending = asc
+        // the header marks the column picked (the one sorting inside the groups, when grouped)
+        header.sortKey = within == nil ? (groupBy.column ?? sortKey) : sortKey
+        header.ascending = within == nil ? asc : ascending
     }
 
     func computeGroups() {

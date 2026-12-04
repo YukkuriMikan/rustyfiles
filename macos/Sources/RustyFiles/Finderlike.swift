@@ -115,6 +115,12 @@ enum MountWatcher {
             guard let url = note.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL else { return }
             MainActor.assumeIsolated { mounted(url) }
         }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didUnmountNotification, object: nil, queue: .main) { note in
+            guard let url = note.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL else { return }
+            MainActor.assumeIsolated {
+                for controller in AppDelegate.shared.controllers { controller.volumeDidUnmount(url) }
+            }
+        }
     }
 
     private static func mounted(_ url: URL) {

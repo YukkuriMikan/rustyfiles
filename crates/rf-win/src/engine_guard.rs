@@ -32,7 +32,7 @@
 //! real (on files the test creates in a temp folder) while Explorer is running.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// The kinds of operation the shell engine does for the app.
@@ -192,22 +192,40 @@ pub fn not_run_without_shell(test: &str) -> bool {
 /// How long the engine may stay without a first sign of life before the caller is told.
 pub const START_LIMIT: Duration = Duration::from_secs(60);
 
-/// Raised by the engine's progress sink; read by [`supervise`].
-#[derive(Default)]
-pub struct Life(AtomicBool);
+/// Raised by the engine's progress sink; read by [`supervise`]. Before the engine starts, the job's own preparation beats too
+/// ([`Life::beat`]): every item it finds restarts the wait for the start.
+pub struct Life {
+    started: AtomicBool,
+    /// When the job last made progress of its own, in ms after `born`.
+    beat_ms: AtomicU64,
+    born: Instant,
+}
 
 impl Life {
     pub fn new() -> Arc<Life> {
-        Arc::new(Life::default())
+        Arc::new(Life { started: AtomicBool::new(false), beat_ms: AtomicU64::new(0), born: Instant::now() })
     }
 
     /// The engine did something.
     pub fn signal(&self) {
-        self.0.store(true, Ordering::Release);
+        self.started.store(true, Ordering::Release);
     }
 
     pub fn alive(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        self.started.load(Ordering::Acquire)
+    }
+
+    /// The job found one more of its items before handing them to the engine. WHY: a phone's items (MTP) are looked up one by one
+    /// on the device, and a few thousand of them took longer than [`START_LIMIT`] before the engine had anything to start: the
+    /// delete was reported as a stalled engine while it was still being prepared (issue 903). The limit now counts from the last
+    /// item found, so only a job that stops making progress at all is given up on.
+    pub fn beat(&self) {
+        self.beat_ms.store(self.born.elapsed().as_millis() as u64, Ordering::Release);
+    }
+
+    /// How long nothing has happened: since the job's last beat, or since it began.
+    fn quiet_for(&self) -> Duration {
+        self.born.elapsed().saturating_sub(Duration::from_millis(self.beat_ms.load(Ordering::Acquire)))
     }
 }
 
@@ -228,7 +246,7 @@ pub fn supervise_with<T: Send + 'static>(op: Op, life: Arc<Life>, limit: Duratio
         match rx.recv_timeout(poll) {
             Ok(r) => return r,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                if !life.alive() && began.elapsed() >= limit {
+                if !life.alive() && began.elapsed() >= limit && life.quiet_for() >= limit {
                     let waited = began.elapsed();
                     log::warn!("shell engine: {} did not start in {} s; the caller is told, the engine's thread is left", op.what(), waited.as_secs());
                     return Err(EngineStalled { op, waited }.into());
@@ -309,6 +327,21 @@ mod tests {
         assert!(t.elapsed() < Duration::from_secs(2), "the caller was held for {:?}", t.elapsed());
         let stalled = e.downcast_ref::<EngineStalled>().expect("the typed error");
         assert_eq!(stalled.op, Op::Rename);
+    }
+
+    #[test]
+    fn a_job_that_keeps_finding_items_is_not_given_up_on() {
+        // (issue 903: a phone's thousands of items took longer than the limit to look up, before the engine had anything to start)
+        let life = Life::new();
+        let beating = life.clone();
+        let r = supervise_with(Op::PermanentDelete, life, Duration::from_millis(100), Duration::from_millis(5), move || {
+            for _ in 0..10 {
+                std::thread::sleep(Duration::from_millis(40));
+                beating.beat();
+            }
+            Ok(7)
+        });
+        assert_eq!(r.expect("no stall while the items keep coming"), 7);
     }
 
     #[test]

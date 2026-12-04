@@ -107,7 +107,7 @@ impl Archive {
         let entries = self.tree.get(&inner)?.clone();
         let path = if inner.is_empty() { self.path.clone() } else { self.path.join(&inner) };
         let folder = Folder::from_entries(path, entries);
-        folder.arrange(column, ascending, folders_first, show_hidden, String::new());
+        folder.arrange(column, ascending, folders_first, show_hidden, String::new(), None, true);
         Some(Arc::new(folder))
     }
 

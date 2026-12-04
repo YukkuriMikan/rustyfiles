@@ -24,6 +24,10 @@
 //!   processed is not known (UNV); the host's first live test settles it. Nothing here sends a key.
 //! * the thread, and with it the hook, is stopped by posting `WM_QUIT`, and a hook that was removed by Windows is noticed by a
 //!   heartbeat (an event the hook itself generates) and installed again: that part belongs to the host, not here.
+//!
+//! BESIDE IT, [`CanaryHook`] (issue 925): a second, minimal low-level hook whose callback only counts the events it is called for
+//! (one atomic increment, nothing read, nothing kept) so the heartbeat can notice a dropped own hook from ordinary keystrokes
+//! instead of a key held across two beats. See its own documentation below.
 
 use std::sync::Arc;
 
@@ -371,6 +375,149 @@ impl KeyFeed for LowLevelHook {
 }
 
 impl Drop for LowLevelHook {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+// ---------------------------------------------------------------- the canary (the second hook, started only by `rf_win::winkey`)
+
+/// The canary: a second, minimal `WH_KEYBOARD_LL` hook that only COUNTS the events it is called for and passes every one of them on.
+/// Windows hands every keyboard event to every installed low-level hook, the most recently installed first, so while the canary is up
+/// it is called before this product's own hook for every event, whatever another hook does with it afterwards. The heartbeat of
+/// [`crate::winkey::KeyService`] compares the two counts: keys that the canary heard and that the layer's own hook was not called for
+/// mean the own hook is no longer in the chain (Windows removes a low-level hook without a word when its callback is too slow) - found
+/// from a few ordinary keystrokes instead of a key held across two beats, so a quick tap of the Windows key does not fall through to
+/// Windows' own Start while the hook is being restored (issue 925). The callback is one atomic increment: it cannot be too slow, and
+/// a canary that Windows itself removed only means this fourth check goes quiet, never that a key is touched.
+pub struct CanaryHook {
+    thread: Option<std::thread::JoinHandle<()>>,
+    thread_id: u32,
+    events: Arc<std::sync::atomic::AtomicU64>,
+}
+
+thread_local! {
+    /// The counter of the canary thread (the hook callback runs on it). Set before the hook is installed.
+    static CANARY_EVENTS: std::cell::RefCell<Option<Arc<std::sync::atomic::AtomicU64>>> = const { std::cell::RefCell::new(None) };
+}
+
+unsafe extern "system" fn canary_proc(code: i32, wp: windows::Win32::Foundation::WPARAM, lp: windows::Win32::Foundation::LPARAM) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::UI::WindowsAndMessaging::CallNextHookEx;
+    if code >= 0 {
+        CANARY_EVENTS.with(|e| {
+            if let Some(e) = e.borrow().as_ref() {
+                e.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        });
+    }
+    unsafe { CallNextHookEx(None, code, wp, lp) }
+}
+
+impl CanaryHook {
+    pub fn new() -> CanaryHook {
+        CanaryHook { thread: None, thread_id: 0, events: Arc::new(std::sync::atomic::AtomicU64::new(0)) }
+    }
+}
+
+impl Default for CanaryHook {
+    fn default() -> Self {
+        CanaryHook::new()
+    }
+}
+
+impl CanaryHook {
+    /// Starts the canary thread and installs its hook. Safe to call while it is already running.
+    pub fn start(&mut self) -> anyhow::Result<()> {
+        use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL};
+        if self.thread.is_some() {
+            return Ok(());
+        }
+        let (tx, rx) = std::sync::mpsc::channel::<anyhow::Result<u32>>();
+        let handshake = Arc::new(Handshake::default());
+        let for_thread = handshake.clone();
+        let events = self.events.clone();
+        let thread = std::thread::Builder::new().name("rf-keys-canary".into()).spawn(move || {
+            CANARY_EVENTS.with(|c| *c.borrow_mut() = Some(events));
+            let hook = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(canary_proc), None, 0) };
+            let hook = match hook {
+                Ok(h) => h,
+                Err(e) => {
+                    let _ = tx.send(Err(e.into()));
+                    return;
+                }
+            };
+            // the thread's queue exists before the id is handed out: a WM_QUIT posted at once is not lost
+            let mut probe = MSG::default();
+            unsafe {
+                let _ = PeekMessageW(&mut probe, None, 0, 0, PM_NOREMOVE);
+            }
+            let id = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
+            let _ = tx.send(Ok(id));
+            if !for_thread.publish(id) {
+                // the starter gave up waiting and returned an error: nobody will stop this thread, so it removes its own hook
+                unsafe {
+                    let _ = UnhookWindowsHookEx(hook);
+                }
+                CANARY_EVENTS.with(|c| *c.borrow_mut() = None);
+                return;
+            }
+            let mut msg = MSG::default();
+            while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
+                unsafe {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            unsafe {
+                let _ = UnhookWindowsHookEx(hook);
+            }
+            CANARY_EVENTS.with(|c| *c.borrow_mut() = None);
+        })?;
+        match rx.recv_timeout(std::time::Duration::from_secs(5)) {
+            Ok(Ok(id)) => {
+                self.thread_id = id;
+                self.thread = Some(thread);
+                Ok(())
+            }
+            Ok(Err(e)) => Err(e),
+            Err(e) => {
+                // (a thread that comes up later ends itself; one that is already up is told to quit here)
+                if let Some(id) = handshake.abandon() {
+                    post_quit(id);
+                }
+                Err(e.into())
+            }
+        }
+    }
+
+    /// Removes the canary hook and ends its thread. Safe to call twice.
+    pub fn stop(&mut self) {
+        if let Some(t) = self.thread.take() {
+            post_quit(self.thread_id);
+            let _ = t.join();
+            self.thread_id = 0;
+        }
+    }
+
+    /// How many keyboard events the canary has been called for, across its lifetime. The events are not read, decoded or kept.
+    pub fn events(&self) -> u64 {
+        self.events.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+impl crate::winkey::service::Canary for CanaryHook {
+    fn start(&mut self) -> anyhow::Result<()> {
+        CanaryHook::start(self)
+    }
+    fn stop(&mut self) {
+        CanaryHook::stop(self)
+    }
+    fn events(&self) -> u64 {
+        CanaryHook::events(self)
+    }
+}
+
+impl Drop for CanaryHook {
     fn drop(&mut self) {
         self.stop();
     }

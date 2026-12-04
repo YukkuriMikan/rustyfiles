@@ -23,6 +23,162 @@ fn read(path: &std::path::Path) -> std::io::Result<String> {
     Ok(s.trim_start_matches('\u{feff}').to_string())
 }
 
+/// The HTML blocks of a Markdown text (a README's `<p align="center">` with its links and badges) as plain Markdown (issue 955).
+///
+/// gpui-base 0.9.0 draws an HTML block through its own HTML parser, and every paragraph that parser makes gets the same element id
+/// (`"p"`, it has no place in the source to tell them apart). Two of them share one layout state, the second reads the first one's
+/// cached lines, and `inline_flow.rs:498` indexes past the end: a panic, so the app closes (`panic = "abort"`). Every README with
+/// a centred header did it. gpui-base 0.9.1 fixes it but needs gpui-pre 0.3.12, and our GPUI fork is 0.3.11; until then no HTML
+/// block reaches the parser. Links stay links (`[text](url)`), `<b>` / `<i>` stay bold / italic, `<h1>`..`<h6>` stay headings,
+/// a picture leaves its alt text, every other tag and every comment goes. HTML inside an ordinary paragraph is left alone (that
+/// paragraph has its place in the source, so its id is its own), and so is anything inside a fenced code block.
+pub(crate) fn html_blocks_as_text(md: &str) -> String {
+    let mut out = String::with_capacity(md.len());
+    let (mut fence, mut in_block, mut in_comment, mut prev_blank) = (None::<&str>, false, false, true);
+    for line in md.lines() {
+        let t = line.trim_start();
+        let lead = line.len() - t.len();
+        if let Some(f) = fence {
+            if t.starts_with(f) {
+                fence = None;
+            }
+        } else if !in_block && !in_comment && lead < 4 && (t.starts_with("```") || t.starts_with("~~~")) {
+            fence = Some(&t[..3]);
+        } else if t.is_empty() && !in_comment {
+            in_block = false;
+        } else if in_block || in_comment || (lead < 4 && starts_html_block(t, prev_blank)) {
+            in_block = true;
+            let text = strip_tags(line, &mut in_comment);
+            let text = text.trim();
+            if !text.is_empty() {
+                out.push_str(text);
+                out.push('\n');
+            }
+            prev_blank = false;
+            continue;
+        }
+        prev_blank = t.is_empty();
+        out.push_str(line);
+        out.push('\n');
+    }
+    if !md.ends_with('\n') {
+        out.pop();
+    }
+    out
+}
+
+/// Whether a line opens an HTML block: a comment, or a tag at the start of a line. A tag of the block kind (`<p>`, `<div>`, a
+/// heading, a table…) opens one even right under a paragraph's line; any other (`<a>`, `<img>`, `<b>`) only after a blank line, as
+/// CommonMark has it.
+fn starts_html_block(t: &str, prev_blank: bool) -> bool {
+    if t.starts_with("<!--") {
+        return true;
+    }
+    let Some(rest) = t.strip_prefix('<') else { return false };
+    let rest = rest.strip_prefix('/').unwrap_or(rest);
+    let name: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
+    if name.is_empty() || !name.starts_with(|c: char| c.is_ascii_alphabetic()) {
+        return false;
+    }
+    const BLOCK: &[&str] = &[
+        "p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "table", "thead", "tbody", "tr", "td", "th", "ul", "ol", "li", "details", "summary",
+        "center", "blockquote", "section", "header", "footer", "nav", "hr", "pre", "dl", "dt", "dd", "figure", "figcaption",
+    ];
+    BLOCK.contains(&name.as_str()) || prev_blank
+}
+
+/// A line of an HTML block as Markdown text (see [`html_blocks_as_text`]). `in_comment`: a `<!--` not yet closed, carried from line
+/// to line.
+fn strip_tags(line: &str, in_comment: &mut bool) -> String {
+    let mut out = String::new();
+    let mut link: Option<(usize, String)> = None;
+    let mut s = line;
+    loop {
+        if *in_comment {
+            match s.find("-->") {
+                Some(i) => {
+                    *in_comment = false;
+                    s = &s[i + 3..];
+                }
+                None => break,
+            }
+        }
+        let Some(i) = s.find('<') else {
+            out.push_str(s);
+            break;
+        };
+        out.push_str(&s[..i]);
+        s = &s[i..];
+        if s.starts_with("<!--") {
+            *in_comment = true;
+            s = &s[4..];
+            continue;
+        }
+        let Some(end) = s.find('>') else {
+            // a lone "<" is text
+            out.push_str(s);
+            break;
+        };
+        let tag = &s[1..end];
+        s = &s[end + 1..];
+        let closing = tag.starts_with('/');
+        let name: String = tag.trim_start_matches('/').chars().take_while(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
+        match (name.as_str(), closing) {
+            ("a", false) => link = attr(tag, "href").map(|h| (out.len(), h)),
+            ("a", true) => {
+                // (a link whose start is gone, a heading's marker having replaced it, stays plain text)
+                if let Some((at, href)) = link.take()
+                    && let Some(text) = out.get(at..).map(|t| t.trim().to_string())
+                {
+                    out.truncate(at);
+                    if !text.is_empty() {
+                        out.push_str(&format!("[{text}]({href})"));
+                    }
+                }
+            }
+            ("b" | "strong", _) => out.push_str("**"),
+            ("i" | "em", _) => out.push('*'),
+            ("img", _) => out.push_str(&attr(tag, "alt").unwrap_or_default()),
+            (h, false) if h.len() == 2 && h.starts_with('h') && h.as_bytes()[1].is_ascii_digit() && out.trim().is_empty() => {
+                out.clear();
+                // (a link opened before the heading began has lost its start: its text stays plain)
+                link = None;
+                out.push_str(&"#".repeat(usize::from(h.as_bytes()[1] - b'0')));
+                out.push(' ');
+            }
+            _ => out.push(' '),
+        }
+    }
+    // (spaces left by dropped tags: one is enough)
+    let mut tidy = String::with_capacity(out.len());
+    for c in out.chars() {
+        if !(c == ' ' && tidy.ends_with(' ')) {
+            tidy.push(c);
+        }
+    }
+    tidy
+}
+
+/// The value of attribute `name` in a tag's text (`a href="x"`), quoted with `"` or `'`.
+fn attr(tag: &str, name: &str) -> Option<String> {
+    let lower = tag.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(i) = lower[from..].find(name).map(|i| i + from) {
+        let before_ok = i == 0 || lower.as_bytes()[i - 1].is_ascii_whitespace();
+        let rest = tag[i + name.len()..].trim_start();
+        if before_ok && let Some(rest) = rest.strip_prefix('=') {
+            let rest = rest.trim_start();
+            let q = rest.chars().next()?;
+            if q == '"' || q == '\'' {
+                return rest[1..].find(q).map(|e| rest[1..1 + e].to_string());
+            }
+            return Some(rest.split_whitespace().next().unwrap_or("").to_string());
+        }
+        from = i + name.len();
+    }
+    None
+}
+
 impl Viewer for MarkdownViewer {
     fn name(&self) -> &'static str {
         "markdown"
@@ -36,7 +192,7 @@ impl Viewer for MarkdownViewer {
     }
     fn prepare(&mut self, f: &Probe, _cx: &mut App) -> Prepared {
         match read(&f.path) {
-            Ok(t) => self.text = Some(t.into()),
+            Ok(t) => self.text = Some(html_blocks_as_text(&t).into()),
             Err(e) => self.error = Some(e.to_string()),
         }
         Prepared::new((900.0, 760.0), super::file_name(&f.path))
@@ -65,6 +221,40 @@ impl Viewer for MarkdownViewer {
 
 #[cfg(test)]
 mod tests {
+    use super::html_blocks_as_text as tame;
+
+    /// Issue 955: a README's centred header (several HTML blocks) closed the app; it reaches the view as Markdown.
+    #[test]
+    fn html_blocks_become_markdown_and_the_rest_stays_as_it_is() {
+        let md = "<p align=\"center\">\n  <a href=\"README.md\">English</a> ·\n  <b>Русский</b> ·\n</p>\n\n<h1 align=\"center\">rustyfiles</h1>\n\n<img alt=\"Cover\" src=\"c.png\" width=\"100%\">\n\n# Title\n\nText with <sub>inline</sub> HTML.\n";
+        let got = tame(md);
+        assert_eq!(got, "[English](README.md) ·\n**Русский** ·\n\n# rustyfiles\n\nCover\n\n# Title\n\nText with <sub>inline</sub> HTML.\n");
+        assert!(!got.lines().any(|l| l.trim_start().starts_with('<')), "no HTML block is left");
+    }
+
+    #[test]
+    fn code_blocks_comments_and_plain_text_are_kept() {
+        let md = "```html\n<p>kept</p>\n```\n\n<!-- a\nnote -->\nAfter\n\n    <div>indented: code</div>\n\na < b and c > d";
+        assert_eq!(tame(md), "```html\n<p>kept</p>\n```\n\nAfter\n\n    <div>indented: code</div>\n\na < b and c > d");
+    }
+
+    #[test]
+    fn a_heading_inside_a_link_does_not_cut_a_letter_in_two() {
+        // the link's start was at byte 3 of "   "; the heading's "# " is 2 bytes, and "Я" is 2 bytes more
+        assert_eq!(tame("<p>   <a href=\"x\"><h1>Я</h1></a></p>
+"), "# Я
+");
+        assert_eq!(tame("<div><a href=\"x\"> <h2>t</h2></a></div>
+"), "## t
+");
+    }
+
+    #[test]
+    fn a_tag_under_a_paragraph_line_is_part_of_the_paragraph_unless_it_is_a_block_tag() {
+        assert_eq!(tame("line\n<a href=\"x\">y</a>\n"), "line\n<a href=\"x\">y</a>\n");
+        assert_eq!(tame("line\n<div>y</div>\n"), "line\ny\n");
+    }
+
     #[test]
     fn reads_with_or_without_bom() {
         let dir = std::env::temp_dir().join(format!("rf-md-{}", std::process::id()));

@@ -2511,5 +2511,13 @@
  "e0782fe3": "Le unità di rete (condivisioni SMB) vengono indicizzate quando sono scelte qui: le modifiche vengono monitorate e l'indice viene ricostruito di tanto in tanto. Se non si sceglie nessuna unità, le unità locali vengono indicizzate automaticamente.",
  "c37c3a51": "Cerca ovunque",
  "3aae437a": "Le icone dell’area di notifica nell’isola destra mantengono la loro dimensione abituale e si dispongono su due righe: nella stessa larghezza ne entrano il doppio. Vale solo per le icone dei programmi mostrate sull'isola, non per quelle nel pannello ^ né per gli indicatori di Windows (rete, audio, sicurezza).",
- "2e8c7ea1": "Le icone dell'area di notifica dell'isola di destra sono più ravvicinate; nello stesso spazio entrano più icone. Vale solo per le icone dei programmi mostrate sull'isola, non per quelle nel pannello ^ né per gli indicatori di Windows (rete, audio, sicurezza)."
+ "2e8c7ea1": "Le icone dell'area di notifica dell'isola di destra sono più ravvicinate; nello stesso spazio entrano più icone. Vale solo per le icone dei programmi mostrate sull'isola, non per quelle nel pannello ^ né per gli indicatori di Windows (rete, audio, sicurezza).",
+ "8b74d71b": "Cartelle cloud",
+ "2716175c": "Le cartelle cloud come OneDrive si scelgono qui: una cartella scelta ha un proprio indice, una non scelta viene esclusa dalla scansione della sua unità.",
+ "89ba9e89": "Mostra anteprime anche nel layout Elenco",
+ "1c183f80": "Doppio riquadro: cartelle di entrambi i riquadri nella scheda",
+ "7cf1d9e4": "Mostra i badge che le app mettono sui pulsanti della barra delle applicazioni",
+ "85389958": "Il numero di messaggi non letti di una chat, ad esempio, compare sulla sua icona nel Dock. Richiede le icone dell'area di notifica; un'app già in esecuzione mostra il badge dopo il riavvio.",
+ "9abb8662": "Una scheda a doppio riquadro mostra nel titolo le cartelle di entrambi i riquadri, prima quella di sinistra; la parte del riquadro attivo è evidenziata",
+ "551b5dda": "Questa finestra è la sessione “{name}”: Salva la aggiorna con le schede di questa finestra. Digita un altro nome per salvare una nuova sessione."
 }

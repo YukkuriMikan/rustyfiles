@@ -7,7 +7,7 @@
 //! (called at quit) and `Drop` remove it too. A process that is killed loses its hooks with it: Windows' own behaviour is back at once.
 //!
 //! HOW A DROPPED HOOK IS NOTICED. Windows removes a low-level hook without a word when its callback is too slow; ours never waits, so
-//! the usual causes are a stall of the whole process (it was suspended, the machine slept, the process was starved) - or a bug. Three
+//! the usual causes are a stall of the whole process (it was suspended, the machine slept, the process was starved) - or a bug. Four
 //! checks, all made by [`KeyService::heartbeat`] on the interface thread, none of which sends a key:
 //! 1. THE THREAD ENDED: the feed says it is not running (the hook thread died, or the hook could not be installed in the first place).
 //! 2. A STALL: the heartbeat itself came more than [`STALL_MS`] after the previous one, so the process was away for a long moment and
@@ -19,6 +19,12 @@
 //!    (whether the keyboard's state shows a key the hook swallowed is not known). A release the hook cannot see (Win+L: the key comes
 //!    up on the secure desktop) also looks like a disagreement and installs the hook again; that is wanted, a fresh layer starts from
 //!    the keyboard's state and forgets a Windows key it believes is still down.
+//! 4. KEYS THAT WENT UNANSWERED (issue 925): a second, minimal hook - the canary - counts the events it is called for, and the layer's
+//!    own hook counts them in the shared state. Windows calls every low-level hook for every keyboard event, so keys that the canary
+//!    heard while the own hook was called for none of them mean the hook is out of the chain, held keys or not: two beats of ordinary
+//!    keystrokes are enough. (The check is quiet while no keys are struck, and when the system refused the canary hook; a canary that
+//!    Windows itself removed only silences the check, it never touches a key.) A quick tap of the Windows key no longer falls through
+//!    to Windows' own Start while the hook is being restored: at most the very keystrokes between the drop and the recovery can.
 //!
 //! A SECOND, SEPARATE CHECK at the same beats: a chord that is open as a HELD one (the layer thinks Alt is down) while the keyboard
 //! says Alt is up for two beats in a row. This happens when Alt came up where the hook cannot see (a window of a higher integrity level
@@ -40,7 +46,7 @@ use super::machine::{VK_LWIN, VK_RWIN};
 use super::mask::{MaskSender, SendInputMask};
 use super::queue::Posted;
 use super::shared::{Clock, Shared, Tracked};
-use crate::switcher::hook::{KeyFeed, LowLevelHook, VK_LMENU, VK_RMENU};
+use crate::switcher::hook::{CanaryHook, KeyFeed, LowLevelHook, VK_LMENU, VK_RMENU};
 
 /// The heartbeat is considered late, and the process to have been away, after this long since the previous one.
 pub const STALL_MS: u64 = 3_000;
@@ -104,8 +110,24 @@ pub enum Why {
     ThreadEnded,
     Stall,
     Disagreement,
+    /// The canary heard keys that the layer's own hook was not called for: it is no longer in the chain (issue 925).
+    Unanswered,
     /// The pause after giving up is over.
     Pause,
+}
+
+/// The canary: a second, minimal low-level keyboard hook that only counts the events it is called for (see
+/// [`crate::switcher::hook::CanaryHook`]). Windows calls every installed low-level hook for every keyboard event, so keys that the
+/// canary heard while the layer's own hook was not called for any of them mean the hook is no longer in the chain: found from a few
+/// ordinary keystrokes, without waiting for one to be held across two beats (issue 925).
+pub trait Canary: Send {
+    /// Starts the canary hook (after the layer's own hook, so that the canary is called for every event first). Safe to call while
+    /// it is already running. An error means the system refused the second hook: the fourth check simply stays quiet.
+    fn start(&mut self) -> anyhow::Result<()>;
+    /// Removes the canary hook. Safe to call twice, and while it was never started.
+    fn stop(&mut self);
+    /// How many events the canary has been called for, across its lifetime (a count that only grows).
+    fn events(&self) -> u64;
 }
 
 /// What a heartbeat found.
@@ -132,6 +154,7 @@ pub struct KeyService<F: KeyFeed> {
     feed: F,
     mask: Arc<dyn MaskSender>,
     probe: Arc<dyn KeyProbe>,
+    canary: Box<dyn Canary>,
     deliver: Deliver,
     clock: Arc<Clock>,
     log_only: bool,
@@ -151,22 +174,29 @@ pub struct KeyService<F: KeyFeed> {
     mask_failures_logged: u32,
     /// Consecutive beats at which the chord was held and the keyboard said Alt was up.
     chord_strikes: u8,
+    /// Consecutive beats at which the canary heard keys and the layer's own hook was not called for any of them.
+    unanswered_strikes: u8,
+    /// The canary's count at the last beat.
+    last_canary_events: u64,
+    /// The hook's own count (in the shared state) at the last beat.
+    last_hook_events: u64,
 }
 
 impl KeyService<LowLevelHook> {
     /// The real service: the system's hook, the system's `SendInput`, the keyboard's own state. Nothing is installed until
     /// [`KeyService::set_wanted`] asks for it.
     pub fn system(deliver: Deliver, log_only: bool) -> KeyService<LowLevelHook> {
-        KeyService::new(LowLevelHook::new(), Arc::new(SendInputMask), Box::new(SystemProbe), deliver, Arc::new(Clock::real()), log_only)
+        KeyService::new(LowLevelHook::new(), Arc::new(SendInputMask), Box::new(SystemProbe), Box::new(CanaryHook::new()), deliver, Arc::new(Clock::real()), log_only)
     }
 }
 
 impl<F: KeyFeed> KeyService<F> {
-    pub fn new(feed: F, mask: Arc<dyn MaskSender>, probe: Box<dyn KeyProbe>, deliver: Deliver, clock: Arc<Clock>, log_only: bool) -> KeyService<F> {
+    pub fn new(feed: F, mask: Arc<dyn MaskSender>, probe: Box<dyn KeyProbe>, canary: Box<dyn Canary>, deliver: Deliver, clock: Arc<Clock>, log_only: bool) -> KeyService<F> {
         KeyService {
             feed,
             mask,
             probe: probe.into(),
+            canary,
             deliver,
             clock,
             log_only,
@@ -181,6 +211,9 @@ impl<F: KeyFeed> KeyService<F> {
             digits: false,
             mask_failures_logged: 0,
             chord_strikes: 0,
+            unanswered_strikes: 0,
+            last_canary_events: 0,
+            last_hook_events: 0,
         }
     }
 
@@ -221,6 +254,9 @@ impl<F: KeyFeed> KeyService<F> {
             self.installs.clear();
             self.watchdog.clear();
             self.chord_strikes = 0;
+            self.unanswered_strikes = 0;
+            self.last_canary_events = 0;
+            self.last_hook_events = 0;
             self.last_beat = None;
             let shared = Arc::new(Shared::new(self.clock.clone(), self.log_only));
             shared.set_wanted(win_key, own_switcher);
@@ -292,6 +328,7 @@ impl<F: KeyFeed> KeyService<F> {
             self.installs.clear();
             self.watchdog.clear();
             self.chord_strikes = 0;
+            self.unanswered_strikes = 0;
             if let Err(e) = self.install() {
                 log::error!("keys: the hook could not be installed after the pause: {e:#}");
             }
@@ -299,12 +336,25 @@ impl<F: KeyFeed> KeyService<F> {
         }
         let actual = read_tracked(self.probe.as_ref());
         self.watch_chord(&shared, actual);
+        // the fourth check: keys the canary heard that the layer's own hook was not called for (read the canary first: an event
+        // landing between the two reads then counts for the hook but not for the canary, which is the direction that cannot lie)
+        let canary_events = self.canary.events();
+        let hook_events = shared.hook_events();
+        if canary_events > self.last_canary_events && hook_events <= self.last_hook_events {
+            self.unanswered_strikes = self.unanswered_strikes.saturating_add(1);
+        } else {
+            self.unanswered_strikes = 0;
+        }
+        self.last_canary_events = canary_events;
+        self.last_hook_events = hook_events;
         let why = if !self.feed.running() {
             Some(Why::ThreadEnded)
         } else if stalled {
             Some(Why::Stall)
         } else if self.watchdog.step(shared.believed(), actual) {
             Some(Why::Disagreement)
+        } else if self.unanswered_strikes >= 2 {
+            Some(Why::Unanswered)
         } else {
             None
         };
@@ -332,7 +382,9 @@ impl<F: KeyFeed> KeyService<F> {
         if self.installs.len() >= MAX_REINSTALLS {
             self.gave_up = true;
             self.gave_up_at = Some(now);
+            self.canary.stop();
             self.feed.stop();
+            self.unanswered_strikes = 0;
             log::error!("keys: the hook keeps getting lost; the keyboard layer is off for {} minutes (or until the settings are switched off and on again)", GIVE_UP_COOLDOWN_MS / 60_000);
             return Beat::GaveUp;
         }
@@ -343,11 +395,13 @@ impl<F: KeyFeed> KeyService<F> {
             Why::ThreadEnded => "the hook's thread had ended",
             Why::Stall => "the process was away for a long moment",
             Why::Disagreement => "the hook stopped seeing the keys",
+            Why::Unanswered => "keys were struck that the hook was not called for",
             Why::Pause => "the pause after giving up is over",
         });
         self.feed.stop();
         self.watchdog.clear();
         self.chord_strikes = 0;
+        self.unanswered_strikes = 0;
         // whatever chord was open is over; the interface closes a switcher that is still up
         shared.post(Posted::Lost);
         if let Err(e) = self.install() {
@@ -356,16 +410,30 @@ impl<F: KeyFeed> KeyService<F> {
         Beat::Reinstalled(why)
     }
 
-    /// Installs the hook with a fresh layer, seeded from the keyboard's state.
+    /// Installs the hook with a fresh layer, seeded from the keyboard's state. The canary goes in after the hook, so that Windows
+    /// calls it for every event first.
     fn install(&mut self) -> anyhow::Result<()> {
         let Some(shared) = self.running.as_ref().map(|r| r.shared.clone()) else { return Ok(()) };
         let now = self.clock.now_ms();
         self.installs.push(now);
+        self.canary.stop();
         let (l, r) = (self.probe.down(VK_LWIN), self.probe.down(VK_RWIN));
         let mut layer = KeyLayer::new(shared.clone(), self.mask.clone(), l, r).with_probe(self.probe.clone());
         shared.set_believed(read_tracked(self.probe.as_ref()));
-        match self.feed.start_raw(Box::new(move |k| layer.on_event(k))) {
+        // every event the hook is called for is counted in the shared state, against the canary's count at the beats
+        let counted = shared.clone();
+        let started = self.feed.start_raw(Box::new(move |k| {
+            counted.note_hook_called();
+            layer.on_event(k)
+        }));
+        match started {
             Ok(()) => {
+                if let Err(e) = self.canary.start() {
+                    // (without the canary only the fourth check is missing: the hook itself is in place)
+                    log::warn!("keys: the canary hook could not be installed: {e:#}");
+                }
+                self.last_canary_events = self.canary.events();
+                self.last_hook_events = shared.hook_events();
                 log::info!("keys: hook installed");
                 Ok(())
             }
@@ -385,6 +453,7 @@ impl<F: KeyFeed> KeyService<F> {
     /// phrase of the host's, never a key.
     pub fn stop_because(&mut self, why: &str) {
         let Some(mut r) = self.running.take() else { return };
+        self.canary.stop();
         self.feed.stop();
         r.stop.store(true, std::sync::atomic::Ordering::Release);
         if let Some(d) = r.dispatcher.take() {
@@ -437,7 +506,7 @@ fn spawn_dispatcher(shared: Arc<Shared>, stop: Arc<std::sync::atomic::AtomicBool
 mod tests {
     use super::*;
     use crate::switcher::hook::{FakeFeed, LLKHF_ALTDOWN, VK_TAB};
-    use crate::winkey::fakes::{FakeMask, FakeProbe, RefusingFeed};
+    use crate::winkey::fakes::{FakeCanary, FakeMask, FakeProbe, RefusingFeed};
     use crate::winkey::shared::STALE_AFTER_MS;
     use parking_lot::Mutex;
 
@@ -446,6 +515,7 @@ mod tests {
         clock: Arc<Clock>,
         mask: Arc<FakeMask>,
         probe: Arc<FakeProbe>,
+        canary: Arc<Mutex<FakeCanary>>,
         got: Arc<Mutex<Vec<Posted>>>,
     }
 
@@ -456,16 +526,30 @@ mod tests {
         }
     }
 
+    struct SharedCanary(Arc<Mutex<FakeCanary>>);
+    impl Canary for SharedCanary {
+        fn start(&mut self) -> anyhow::Result<()> {
+            self.0.lock().start()
+        }
+        fn stop(&mut self) {
+            self.0.lock().stop()
+        }
+        fn events(&self) -> u64 {
+            self.0.lock().events()
+        }
+    }
+
     fn rig_with(log_only: bool) -> Rig {
         let clock = Arc::new(Clock::manual());
         clock.set(1_000);
         let mask = Arc::new(FakeMask::default());
         let probe = Arc::new(FakeProbe::default());
+        let canary = Arc::new(Mutex::new(FakeCanary::default()));
         let got: Arc<Mutex<Vec<Posted>>> = Default::default();
         let g = got.clone();
         let deliver: Deliver = Arc::new(move |p| g.lock().push(p));
-        let svc = KeyService::new(FakeFeed::default(), mask.clone(), Box::new(SharedProbe(probe.clone())), deliver, clock.clone(), log_only);
-        Rig { svc, clock, mask, probe, got }
+        let svc = KeyService::new(FakeFeed::default(), mask.clone(), Box::new(SharedProbe(probe.clone())), Box::new(SharedCanary(canary.clone())), deliver, clock.clone(), log_only);
+        Rig { svc, clock, mask, probe, canary, got }
     }
 
     fn rig() -> Rig {
@@ -747,7 +831,7 @@ mod tests {
         let got: Arc<Mutex<Vec<Posted>>> = Default::default();
         let g = got.clone();
         let deliver: Deliver = Arc::new(move |p| g.lock().push(p));
-        let mut svc = KeyService::new(RefusingFeed::default(), Arc::new(FakeMask::default()), Box::new(SharedProbe(Arc::new(FakeProbe::default()))), deliver, clock.clone(), false);
+        let mut svc = KeyService::new(RefusingFeed::default(), Arc::new(FakeMask::default()), Box::new(SharedProbe(Arc::new(FakeProbe::default()))), Box::new(FakeCanary::default()), deliver, clock.clone(), false);
         assert!(svc.set_wanted(true, true).is_err());
         assert!(svc.wanted() && !svc.installed());
         clock.set(500 + MIN_GAP_MS + 1);
@@ -819,6 +903,52 @@ mod tests {
         r.svc.set_combos(true);
         r.svc.set_wanted(true, false).unwrap();
         assert!(r.svc.shared().unwrap().combos_on());
+    }
+
+    #[test]
+    fn keys_the_hook_was_not_called_for_install_the_hook_again_without_a_held_key() {
+        // The hook is dropped; ordinary keys are struck afterwards (issue 925). The canary hears them, the layer's own hook is not
+        // called for any of them, and two beats of that are enough - no key has to be held across both.
+        let mut r = rig();
+        r.svc.set_wanted(true, true).unwrap();
+        assert!(r.svc.installed());
+        assert_eq!(r.canary.lock().started(), 1, "the canary went in with the hook");
+        r.svc.heartbeat(false);
+        r.canary.lock().advance();
+        r.clock.set(3_500);
+        assert_eq!(r.svc.heartbeat(false), Beat::Fine, "one beat of unanswered keys is not yet a verdict");
+        r.canary.lock().advance();
+        r.clock.set(3_750);
+        assert_eq!(r.svc.heartbeat(false), Beat::Reinstalled(Why::Unanswered));
+        assert!(r.svc.installed());
+        // a fresh canary went in with the fresh hook, and the old one came out: every start has its stop, none is left behind
+        assert_eq!(r.canary.lock().started(), 2);
+        assert_eq!(r.canary.lock().stopped(), 2);
+    }
+
+    #[test]
+    fn keys_the_hook_was_also_called_for_are_no_signal() {
+        // The hook is alive and sees the same keystrokes the canary does.
+        let mut r = rig();
+        r.svc.set_wanted(true, true).unwrap();
+        r.svc.heartbeat(false);
+        for t in [3_500u64, 3_750] {
+            r.canary.lock().advance();
+            r.svc.shared().unwrap().note_hook_called();
+            r.clock.set(t);
+            assert_eq!(r.svc.heartbeat(false), Beat::Fine, "at {t}");
+        }
+    }
+
+    #[test]
+    fn beats_without_keystrokes_install_nothing() {
+        let mut r = rig();
+        r.svc.set_wanted(true, true).unwrap();
+        for t in [3_500u64, 3_750, 4_000, 4_250] {
+            r.clock.set(t);
+            assert_eq!(r.svc.heartbeat(false), Beat::Fine, "at {t}");
+        }
+        assert_eq!(r.canary.lock().started(), 1, "the canary was not churned while the keyboard was quiet");
     }
 
     #[test]

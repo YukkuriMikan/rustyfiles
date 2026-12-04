@@ -111,9 +111,17 @@ float4 VSMain(uint id : SV_VertexID) : SV_Position
 }
 
 // Pass 1: copy the window rectangle (plus margin) out of the source. The clamp sampler repeats the edge pixels where the region sticks out.
+// uPass.x carries the source's DXGI rotation (0 = identity, 1 = 90 CW, 2 = 180, 3 = 270 CW); uReg is in upright desktop px.
 float4 PSCrop(float4 pos : SV_Position) : SV_Target
 {
-    float4 c = tA.SampleLevel(sLin, (uReg.xy + pos.xy) / uReg.zw, 0);
+    float2 uv = (uReg.xy + pos.xy) / uReg.zw;
+    if (uPass.x > 2.5)
+        uv = float2(1.0 - uv.y, uv.x);
+    else if (uPass.x > 1.5)
+        uv = float2(1.0 - uv.x, 1.0 - uv.y);
+    else if (uPass.x > 0.5)
+        uv = float2(uv.y, 1.0 - uv.x);
+    float4 c = tA.SampleLevel(sLin, uv, 0);
     // An HDR desktop (uOpt.z = 1): half floats, linear scRGB where 1.0 is 80 nits. SDR white (uOpt.w, the monitor's "SDR content
     // brightness" over 80 nits) becomes 1, brighter is clipped, and the result is sRGB encoded: the picture an 8 bit desktop holds.
     if (uOpt.z > 0.5)

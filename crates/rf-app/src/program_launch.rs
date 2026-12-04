@@ -34,6 +34,26 @@ pub(crate) fn accepts_program(path: &Path) -> bool {
     path.extension().is_some_and(|e| ["exe", "com", "bat", "cmd", "lnk"].iter().any(|ext| e.eq_ignore_ascii_case(ext)))
 }
 
+/// Whether files dropped on `path` go to its type's drop handler, as Explorer gives them (a Python script runs with them, a zip takes
+/// them in; issue 865). Programs and shortcuts are not asked here: [`accepts_program`] starts them itself. Remembered per extension
+/// for a minute: every row of the list asks while it is drawn, and a type installed meanwhile is seen soon enough.
+pub(crate) fn takes_drops(path: &Path) -> bool {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+    static SEEN: OnceLock<Mutex<HashMap<String, (bool, Instant)>>> = OnceLock::new();
+    let Some(ext) = path.extension().map(|e| e.to_string_lossy().to_lowercase()) else { return false };
+    let mut seen = SEEN.get_or_init(Default::default).lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(&(yes, at)) = seen.get(&ext)
+        && at.elapsed() < Duration::from_secs(60)
+    {
+        return yes;
+    }
+    let yes = rf_win::fileactions::has_drop_handler(path);
+    seen.insert(ext, (yes, Instant::now()));
+    yes
+}
+
 /// Starts an executable or a batch script, or returns the directory a shortcut points to.
 /// Run off the UI thread. Paths are passed as individual arguments.
 pub(crate) fn launch(program: PathBuf, arguments: Vec<OsString>, uses_paths: bool, folder: Option<PathBuf>) -> anyhow::Result<Option<PathBuf>> {

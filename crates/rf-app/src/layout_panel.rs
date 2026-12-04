@@ -15,7 +15,6 @@ use crate::t;
 use crate::theme::{self, Palette};
 
 const WIDTH: f32 = 436.;
-const STOPS: usize = 5;
 
 pub fn open(view: WeakEntity<FolderView>, dual: bool, shelf: bool, pos: Point<Pixels>, window: &mut Window, cx: &mut App) {
     let owner = window.window_handle();
@@ -79,13 +78,14 @@ fn render(v: &Entity<FolderView>, owner: AnyWindowHandle, dual: Rc<Cell<bool>>, 
 
     // ---- size slider (Details row height / grid tile size)
     let enabled = size.is_some();
+    let stops = FolderView::size_stops(mode, style) as f32;
     let cur = size.unwrap_or(1) as usize;
-    let frac = cur as f32 / (STOPS - 1) as f32;
+    let frac = cur as f32 / (stops - 1.) as f32;
     let track_color = if enabled { p.accent } else { p.text_tertiary };
-    let mut stops = h_flex().absolute().inset_0();
-    for i in 0..STOPS {
+    let mut stop_row = h_flex().absolute().inset_0();
+    for i in 0..stops as usize {
         let w = weak.clone();
-        stops = stops.child(
+        stop_row = stop_row.child(
             div()
                 .id(("lt-stop", i))
                 .flex_1()
@@ -125,7 +125,7 @@ fn render(v: &Entity<FolderView>, owner: AnyWindowHandle, dual: Rc<Cell<bool>>, 
                 .border_color(p.border)
                 .child(div().m(px(4.)).size(px(8.)).rounded_full().bg(track_color)),
         )
-        .child(stops);
+        .child(stop_row);
     let size_icons = h_flex().mx_4().mt_1().justify_between().text_color(if enabled { p.text_secondary } else { p.text_tertiary }).children(
         [12., 14., 16., 18., 20.]
             .into_iter()

@@ -2511,5 +2511,13 @@
  "e0782fe3": "Ang mga network drive (SMB share) ay ini-index kapag napili dito: binabantayan ang mga pagbabago at paminsan-minsang muling ini-index ang listahan. Kapag walang napiling drive, awtomatikong ini-index ang mga lokal na drive.",
  "c37c3a51": "Maghanap sa lahat ng dako",
  "3aae437a": "Pinapanatili ng mga icon ng tray sa kanang isla ang karaniwang laki nila at nakaayos sa dalawang hanay: doble ang kasya sa parehong lapad. Para lang sa mga icon ng program na ipinapakita sa isla, hindi sa mga nasa ^ panel o sa sariling indicator ng Windows (network, tunog, seguridad).",
- "2e8c7ea1": "Mas magkakalapit ang mga icon ng tray sa kanang isla; mas maraming icon ang magkakasya sa parehong espasyo. Para lang sa mga icon ng program na ipinapakita sa isla, hindi sa mga nasa ^ panel o sa sariling indicator ng Windows (network, tunog, seguridad)."
+ "2e8c7ea1": "Mas magkakalapit ang mga icon ng tray sa kanang isla; mas maraming icon ang magkakasya sa parehong espasyo. Para lang sa mga icon ng program na ipinapakita sa isla, hindi sa mga nasa ^ panel o sa sariling indicator ng Windows (network, tunog, seguridad).",
+ "8b74d71b": "Mga cloud folder",
+ "2716175c": "Dito pinipili ang mga cloud folder gaya ng OneDrive: ang napiling folder ay may sariling index, at ang hindi napili ay nilalaktawan kapag sinusuri ang drive nito.",
+ "89ba9e89": "Ipakita rin ang thumbnails sa layout na Listahan",
+ "1c183f80": "Dual pane: mga folder ng dalawang pane sa tab",
+ "7cf1d9e4": "Ipakita ang mga badge na inilalagay ng mga app sa kanilang mga button sa taskbar",
+ "85389958": "Halimbawa, lumalabas ang bilang ng hindi pa nababasa sa isang chat sa icon nito sa Dock. Kailangan ang mga tray icon; ipinapakita ng app na tumatakbo na ang badge nito pagkatapos itong i-restart.",
+ "9abb8662": "Ipinapakita ng dual-pane na tab sa pamagat nito ang mga folder ng dalawang pane, una ang kaliwa; naka-highlight ang bahagi ng naka-focus na pane",
+ "551b5dda": "Ang window na ito ay ang sesyon na “{name}”: ina-update ito ng I-save gamit ang mga tab ng window na ito. Mag-type ng ibang pangalan para mag-save ng bagong sesyon."
 }

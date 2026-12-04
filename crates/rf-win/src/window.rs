@@ -147,6 +147,14 @@ pub fn set_rounded_no_border(hwnd: isize) {
     }
 }
 
+/// The colour of the thin border Windows 11 draws around this window, as a COLORREF (0x00BBGGRR).
+pub fn set_border_color(hwnd: isize, colorref: u32) {
+    use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DwmSetWindowAttribute};
+    unsafe {
+        let _ = DwmSetWindowAttribute(HWND(hwnd as *mut _), DWMWA_BORDER_COLOR, &colorref as *const _ as _, std::mem::size_of::<u32>() as u32);
+    }
+}
+
 pub fn set_dark_mode(hwnd: isize, dark: bool) {
     use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
     let v: i32 = dark as i32;

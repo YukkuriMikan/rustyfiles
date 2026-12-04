@@ -7,7 +7,10 @@
 //! * [`Win32Window`]: our `Shell_TrayWnd` (hidden unless asked) with its `TrayNotifyWnd` child; kept the first one a program finds with
 //!   `SetWindowPos(HWND_TOPMOST)` on OUR window only (Explorer's is never moved, hidden or restyled); its rectangle, its child's
 //!   rectangle and its window properties (`TaskbandHWND`: programs read it from the first `Shell_TrayWnd` to find the taskbar's
-//!   button window) are copied from Explorer's;
+//!   button window) are copied from Explorer's, except that `TaskbandHWND` names our own taskband window while the dock's badges are
+//!   on (`crate::dock::badges`);
+//! * the taskband window: a message-only window that reads the badges programs put on their taskbar buttons and passes every message
+//!   on to Explorer's taskbar buttons (`band_proc`);
 //! * [`Win32Broadcast`]: `SendNotifyMessage(HWND_BROADCAST, TaskbarCreated)`, and the same to each message-only window;
 //! * [`Win32Owners`]: `IsWindow`, `GetWindowThreadProcessId`, `AllowSetForegroundWindow`, `SendNotifyMessage` to an icon's owner;
 //! * [`Win32Pixels`]: `GetIconInfo` + `GetDIBits`, with the arithmetic in `pixels.rs`;
@@ -390,6 +393,8 @@ pub fn taskbar_created_id() -> u32 {
 pub struct Win32Window {
     hwnd: Option<HWND>,
     child: Option<HWND>,
+    /// The taskband window (see `band_proc`); made with the main window, destroyed with it.
+    band: Option<HWND>,
     visible: bool,
     /// Names of the properties set on our window (removed before it is destroyed).
     props: Vec<Vec<u16>>,
@@ -398,7 +403,7 @@ pub struct Win32Window {
 
 impl Win32Window {
     pub fn new(visible: bool) -> Win32Window {
-        Win32Window { hwnd: None, child: None, visible, props: Vec::new(), class_registered: false }
+        Win32Window { hwnd: None, child: None, band: None, visible, props: Vec::new(), class_registered: false }
     }
 
     /// Removes the properties, forgets the handle, destroys the window. Called by the window procedure for `WM_CLOSE` (so the handle
@@ -414,6 +419,12 @@ impl Win32Window {
                 // the child goes with its parent
                 self.child = None;
                 let _ = DestroyWindow(h);
+            }
+            if let Some(b) = self.band.take() {
+                let _ = DestroyWindow(b);
+                EXPLORER_BAND.with(|e| e.set(0));
+                // (nothing takes a badge away any more)
+                crate::dock::badges::clear();
             }
         }
     }
@@ -440,6 +451,12 @@ impl TrayWindow for Win32Window {
                 .map_err(|e| format!("CreateWindowExW: {e}"))?;
             self.hwnd = Some(hwnd);
             self.child = CreateWindowExW(Default::default(), child_class, w!(""), WS_CHILD, 0, 0, 1, 1, Some(hwnd), None, Some(hinst.into()), None).ok();
+            let bc = WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(band_proc), hInstance: hinst.into(), lpszClassName: BAND_CLASS_W, ..Default::default() };
+            let _ = RegisterClassExW(&bc);
+            // (no band window, no badges: the taskband stays Explorer's)
+            self.band = CreateWindowExW(Default::default(), BAND_CLASS_W, w!(""), Default::default(), 0, 0, 0, 0, Some(HWND_MESSAGE), None, Some(hinst.into()), None)
+                .map_err(|e| log::warn!("tray host: no taskband window, so no badges: {e}"))
+                .ok();
             if self.visible {
                 // click-through and almost invisible: the taskbar underneath keeps working
                 let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
@@ -458,6 +475,7 @@ impl TrayWindow for Win32Window {
                 self.class_registered = false;
                 if let Ok(hinst) = GetModuleHandleW(None) {
                     let _ = UnregisterClassW(CHILD_CLASS_W, Some(hinst.into()));
+                    let _ = UnregisterClassW(BAND_CLASS_W, Some(hinst.into()));
                     let _ = UnregisterClassW(w!("Shell_TrayWnd"), Some(hinst.into()));
                 }
             }
@@ -504,6 +522,14 @@ impl TrayWindow for Win32Window {
                 if !should_mirror_prop(&String::from_utf16_lossy(&name[..name.len().saturating_sub(1)])) {
                     continue;
                 }
+                // (programs send their taskbar buttons' badges and progress to the window this names: ours while the dock wants the
+                // badges, which passes everything on to Explorer's; Explorer's own otherwise)
+                let value = if name[..name.len().saturating_sub(1)] == *TASKBAND_W {
+                    EXPLORER_BAND.with(|e| e.set(value));
+                    crate::dock::badges::taskband(crate::dock::badges::enabled(), self.band.map_or(0, |b| b.0 as isize), value)
+                } else {
+                    value
+                };
                 // (read back first: only a property that differs is written)
                 let now = GetPropW(me, PCWSTR(name.as_ptr()));
                 if now.0 as isize != value && SetPropW(me, PCWSTR(name.as_ptr()), Some(HANDLE(value as *mut c_void))).is_ok() && !self.props.contains(&name) {
@@ -519,6 +545,43 @@ impl TrayWindow for Win32Window {
 }
 
 const CHILD_CLASS_W: PCWSTR = w!("TrayNotifyWnd");
+const BAND_CLASS_W: PCWSTR = w!("RustyfilesTaskband");
+/// "TaskbandHWND" in UTF-16, without its NUL.
+const TASKBAND_W: &[u16] = &[84, 97, 115, 107, 98, 97, 110, 100, 72, 87, 78, 68];
+
+thread_local! {
+    /// Explorer's taskbar buttons' window, as Explorer's `Shell_TrayWnd` last named it (0: none).
+    static EXPLORER_BAND: Cell<isize> = const { Cell::new(0) };
+}
+
+/// The taskband window's procedure. Programs that found our `Shell_TrayWnd` while it named this window send it their
+/// `ITaskbarList` calls (`crate::dock::badges` has the numbers). Every one of them goes on to Explorer's taskbar buttons FIRST, the
+/// way it came (sent or posted), whatever the setting says now: a program that found this window keeps using it. Then a badge is
+/// read for the dock while its icon is still valid (the sender waits for our answer). `WM_COPYDATA` is passed on too, in case a
+/// Windows version sends a call with data that way.
+unsafe extern "system" fn band_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg < 0x0400 && msg != WM_COPYDATA {
+        return unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
+    }
+    let explorer = EXPLORER_BAND.with(Cell::get);
+    let mut answer = 0usize;
+    if explorer != 0 {
+        unsafe {
+            if InSendMessage().as_bool() || msg == WM_COPYDATA {
+                let _ = SendMessageTimeoutW(hwnd_of(explorer), msg, wp, lp, SMTO_ABORTIFHUNG, FORWARD_TIMEOUT_MS, Some(&mut answer));
+            } else {
+                let _ = PostMessageW(Some(hwnd_of(explorer)), msg, wp, lp);
+            }
+        }
+    }
+    if msg == crate::dock::badges::MSG_OVERLAY && crate::dock::badges::enabled() {
+        let _ = catch_unwind(|| {
+            let picture = if lp.0 == 0 { None } else { read_icon(lp.0) };
+            crate::dock::badges::overlay(wp.0 as isize, picture, |h| unsafe { IsWindow(Some(hwnd_of(h))).as_bool() });
+        });
+    }
+    LRESULT(answer as isize)
+}
 
 // ---------------------------------------------------------------- the window procedure
 
@@ -561,7 +624,14 @@ fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             }
             let (dw_data, cb, ptr) = unsafe { ((*cds).dwData, (*cds).cbData as usize, (*cds).lpData as *const u8) };
             let bytes: &[u8] = if cb == 0 || ptr.is_null() { &[] } else { unsafe { std::slice::from_raw_parts(ptr, cb) } };
-            LRESULT(core.on_copydata(dw_data, bytes, Raw { msg, wparam: wp.0, lparam: lp.0 }))
+            let answer = core.on_copydata(dw_data, bytes, Raw { msg, wparam: wp.0, lparam: lp.0 });
+            // Explorer had the request and raised its own window meanwhile: ours goes back in front BEFORE the sender gets its
+            // answer, or its next call finds Explorer's window first (see `Lifecycle::keep_first`). The tick alone came too late.
+            let raised = LIFE.with(|l| l.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(|life| life.keep_first()))).unwrap_or(false);
+            if raised {
+                bump(&core.shared.counters.raised);
+            }
+            LRESULT(answer)
         }
         WM_TIMER if wp.0 == TIMER_TICK => {
             tick();

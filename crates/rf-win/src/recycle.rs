@@ -9,8 +9,8 @@ use windows::Win32::System::Variant::{PSTF_UTC, VARIANT, VariantToFileTime, Vari
 use windows::Win32::UI::Shell::{
     CMF_NORMAL, CMINVOKECOMMANDINFO, FOLDERID_RecycleBinFolder, IContextMenu, IEnumIDList, IShellFolder2,
     KF_FLAG_DEFAULT, SHBindToObject, SHCONTF_FOLDERS, SHCONTF_INCLUDEHIDDEN, SHCONTF_NONFOLDERS,
-    SEE_MASK_FLAG_NO_UI, SHEmptyRecycleBinW, SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND, SHGDN_FORPARSING, SHGDN_NORMAL,
-    SHGetKnownFolderIDList, SHQUERYRBINFO, SHQueryRecycleBinW, StrRetToBufW,
+    SHEmptyRecycleBinW, SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND, SHGDN_FORPARSING, SHGDN_NORMAL,
+    FOF_NOCONFIRMATION, FOF_NOERRORUI, SHCreateShellItemArray, SHGetKnownFolderIDList, SHQUERYRBINFO, SHQueryRecycleBinW, StrRetToBufW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{CreatePopupMenu, DestroyMenu, SW_SHOWNORMAL};
 use windows::core::{GUID, PCSTR, PCWSTR, s};
@@ -340,10 +340,9 @@ fn find_by_keys(folder: &IShellFolder2, wanted: &[String]) -> anyhow::Result<Vec
     Ok(found)
 }
 
-/// Deletes exactly the items whose keys are given, for good, by invoking the bin's own "delete" verb on their ID lists
-/// (the same route as [`restore`] takes with "undelete"). The verb is the bin's, so it removes the item's `$R` data and `$I`
-/// record together, and its scope is the list of ID lists handed to `GetUIObjectOf`, which are only those found by key.
-/// No keys, or none found: an error, nothing is invoked. NOT RUN against a real bin by the author; see docs/design/recycle-bin.md.
+/// Deletes exactly the items whose keys are given, for good: the shell's file engine deletes the bin's own items (built from the
+/// bin's ID list and theirs), so the item's `$R` data and `$I` record go together, and its scope is only the items found by key.
+/// No keys, or none found: an error, nothing is deleted.
 pub fn delete_by_keys(keys: &[String]) -> anyhow::Result<()> {
     anyhow::ensure!(!keys.is_empty(), "no items to delete");
     refuse_without_shell(crate::engine_guard::Op::DeleteFromBin)?;
@@ -351,28 +350,19 @@ pub fn delete_by_keys(keys: &[String]) -> anyhow::Result<()> {
     let found = find_by_keys(&folder, keys)?;
     anyhow::ensure!(!found.is_empty(), "Öğeler Geri Dönüşüm Kutusu'nda bulunamadı");
     anyhow::ensure!(found.len() <= keys.len(), "more items matched than were asked for");
+    // Through the shell's file engine, told not to ask: our own dialog has asked already. The bin's "delete" verb asked again in a
+    // window of its own whatever the flags said (seen 2026-12-03: SEE_MASK_FLAG_NO_UI did not keep it away), with no owner, so it
+    // could open behind rustyfiles and look like an empty, frozen dialog (issue 870). The engine's progress belongs to our window.
     unsafe {
-        let raw: Vec<*const ITEMIDLIST> = found.iter().map(|p| p.0 as *const _).collect();
-        let cm: IContextMenu = folder.GetUIObjectOf(HWND::default(), &raw, None)?;
-        let menu = CreatePopupMenu()?;
-        let res = (|| -> anyhow::Result<()> {
-            cm.QueryContextMenu(menu, 0, 1, 0x7FFF, CMF_NORMAL).ok()?;
-            let info = CMINVOKECOMMANDINFO {
-                cbSize: std::mem::size_of::<CMINVOKECOMMANDINFO>() as u32,
-                // our own dialog has asked already: the shell is not to ask again (CMIC_MASK_FLAG_NO_UI is SEE_MASK_FLAG_NO_UI).
-                // How the bin's verb treats this flag is NOT known (skip its question, or refuse because it cannot ask): with
-                // RUSTYFILES_BIN_DELETE_SHELL_UI=1 the flag is left out, so that the first live run can try both without a rebuild.
-                fMask: if std::env::var_os("RUSTYFILES_BIN_DELETE_SHELL_UI").is_some_and(|v| v == "1") { 0 } else { SEE_MASK_FLAG_NO_UI },
-                lpVerb: PCSTR(s!("delete").as_ptr()),
-                nShow: SW_SHOWNORMAL.0,
-                ..Default::default()
-            };
-            cm.InvokeCommand(&info)?;
-            Ok(())
-        })();
-        let _ = DestroyMenu(menu);
-        res
+        let root = Pidl(SHGetKnownFolderIDList(&FOLDERID_RecycleBinFolder, KF_FLAG_DEFAULT.0 as u32, None)?);
+        let children: Vec<*const ITEMIDLIST> = found.iter().map(|p| p.0 as *const _).collect();
+        let items = SHCreateShellItemArray(Some(root.0), None, Some(&children))?;
+        let op = crate::fileops::new_op(FOF_NOCONFIRMATION.0 | FOF_NOERRORUI.0)?;
+        op.DeleteItems(&items)?;
+        op.PerformOperations()?;
+        anyhow::ensure!(!op.GetAnyOperationsAborted()?.as_bool(), "the deletion was cancelled");
     }
+    Ok(())
 }
 
 /// [`rf_core::recycle_bin::BinBackend`] on the real bin. Both calls go through the shell thread ([`crate::sta::call`]).
@@ -449,6 +439,33 @@ mod tests {
         assert_eq!(std::fs::read(&landed).unwrap(), b"cut me");
         assert!(!list().unwrap().iter().any(|i| i.name == name), "gone from the bin");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Hundreds of items deleted from the bin as the page does, with no second question from the shell (issue 870: the verb asked
+    /// again and waited for a click; this route ends in well under a second). Changes the user's bin (its own files go in and out),
+    /// so it runs only when asked: `cargo test -p rf-win --lib many_deleted_from_the_bin -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn many_deleted_from_the_bin_at_once() {
+        let root = std::env::temp_dir().join(format!("rf-binmany-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let tag = format!("rf-binmany-{}-", std::process::id());
+        let files: Vec<std::path::PathBuf> = (0..300).map(|i| root.join(format!("{tag}{i}.txt"))).collect();
+        for f in &files {
+            std::fs::write(f, b"x").unwrap();
+        }
+        crate::fileops::delete(&files, false).unwrap();
+        let all = list().unwrap();
+        let keys: Vec<String> = all.iter().filter(|i| i.name.starts_with(&tag)).map(|i| rf_core::recycle_bin::key_of(&i.parsing_path)).collect();
+        eprintln!("{} in the bin, {} of them ours; deleting", all.len(), keys.len());
+        let t = std::time::Instant::now();
+        let r = rf_core::recycle_bin::BinBackend::delete_keys(&ShellBin, &keys);
+        eprintln!("delete_keys: {r:?} after {:?}", t.elapsed());
+        let after = list().unwrap();
+        eprintln!("{} in the bin after", after.len());
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(after.iter().filter(|i| i.name.starts_with(&tag)).count(), 0);
     }
 
     #[test]

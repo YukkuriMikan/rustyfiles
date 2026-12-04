@@ -208,9 +208,9 @@ impl Palette {
             // At the strength made for Mica they hid two thirds of it in the dark theme (too black), so the default is half
             // of that; the HyperGlass "surface wash" setting moves it either way.
             (p.window_bg.a, p.content_bg.a) = glass_washes(p.dark, crate::settings::hg_surface());
+            p.sidebar_bg.a = 0.0;
             if explorer_look {
                 p.titlebar_bg.a = 0.0;
-                p.sidebar_bg.a = 0.0;
                 p.address_bg = Hsla { a: glass_bar_wash(crate::settings::hg_surface()), ..p.card_bg };
                 p.toolbar_bg = Hsla { a: glass_bar_wash(crate::settings::hg_surface()), ..p.card_bg };
             }
@@ -284,8 +284,16 @@ pub fn cleartype_solid() -> bool {
     crate::settings::solid_cleartype() && crate::settings::solid_backdrop()
 }
 
+/// Whether the Black (OLED) theme is chosen: its non-glass popups are opaque and pure black instead of Acrylic or grey.
+pub fn black_popups() -> bool {
+    crate::settings::theme_override() == crate::settings::ThemePref::Black
+}
+
 /// What an opaque popup paints behind its content: the colour Windows 11 uses for a flyout without transparency.
 pub fn cleartype_popup_fill(p: &Palette) -> Option<Hsla> {
+    if black_popups() {
+        return Some(p.window_bg);
+    }
     cleartype_solid().then(|| if p.dark { hex(0x2C2C2C) } else { hex(0xF9F9F9) })
 }
 
@@ -301,13 +309,28 @@ pub fn main_window_material(wanted: WindowBackgroundAppearance) -> WindowBackgro
 /// The material of a popup (a menu, a flyout, a drop-down list): real glass when it was opened from a window that shows glass,
 /// else Windows' Acrylic, else none (and then [`popup_fill`] is its surface).
 pub fn popup_material(liquid: bool) -> WindowBackgroundAppearance {
+    if !liquid && black_popups() {
+        return WindowBackgroundAppearance::Opaque;
+    }
     if liquid { WindowBackgroundAppearance::Transparent } else { window_material(WindowBackgroundAppearance::Blurred) }
 }
 
 /// What a popup paints behind its content on a Windows that gives it no Acrylic: the plain colour Windows 11 itself uses for a
 /// flyout without transparency. `None` where the Acrylic is the surface and the popup paints nothing.
 pub fn popup_fill(p: &Palette) -> Option<Hsla> {
-    (!crate::settings::materials_available()).then(|| if p.dark { hex(0x2C2C2C) } else { hex(0xF9F9F9) })
+    if black_popups() {
+        return Some(p.window_bg);
+    }
+    if !crate::settings::materials_available() {
+        return Some(if p.dark { hex(0x2C2C2C) } else { hex(0xF9F9F9) });
+    }
+    // Light: Windows' own light menus put a dense near-white layer over their Acrylic (luminosity ~0.85). The bare system Acrylic is
+    // thin in light, so a menu over dark windows or a dark wallpaper came out grey and darker than the app (user, 2026-12-03).
+    (!p.dark).then(|| {
+        let mut c = hex(0xF9F9F9);
+        c.a = 0.8;
+        c
+    })
 }
 
 /// The alpha of `window_bg` and `content_bg` over a window that shows glass, for the surface value (0..=100) of the HyperGlass

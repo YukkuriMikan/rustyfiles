@@ -388,6 +388,8 @@ enum SelfTest {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                 check(!xdone1 && !xdone2 && !fm.fileExists(atPath: xsub.appendingPathComponent("Box").path),
                       "on exFAT a copy into its own subfolder by a link or other letter case is refused")
+                let vol = try? volume.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
+                check(vol.map { HomeView.freeBytes($0) > 0 } ?? false, "an exFAT disk's free space is not 0 (issue 758)")
                 _ = hdiutil(["detach", volume.path])
                 done()
             }

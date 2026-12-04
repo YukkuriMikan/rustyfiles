@@ -2511,5 +2511,13 @@
  "e0782fe3": "Verkkoasemat (SMB-jaot) indeksoidaan, kun ne valitaan tässä: muutoksia seurataan ja indeksi käydään silloin tällöin uudelleen läpi. Kun asemia ei ole valittu, paikalliset asemat indeksoidaan automaattisesti.",
  "c37c3a51": "Hae kaikkialta",
  "3aae437a": "Oikean saaren ilmaisinalueen kuvakkeet säilyttävät tavallisen kokonsa ja asettuvat kahdelle riville: samaan leveyteen mahtuu kaksi kertaa enemmän. Koskee vain saarella näkyviä ohjelmakuvakkeita, ei ^-paneelin kuvakkeita eikä Windowsin omia ilmaisimia (verkko, ääni, suojaus).",
- "2e8c7ea1": "Oikean saaren ilmaisinalueen kuvakkeet ovat lähempänä toisiaan; samaan tilaan mahtuu enemmän kuvakkeita. Koskee vain saarella näkyviä ohjelmakuvakkeita, ei ^-paneelin kuvakkeita eikä Windowsin omia ilmaisimia (verkko, ääni, suojaus)."
+ "2e8c7ea1": "Oikean saaren ilmaisinalueen kuvakkeet ovat lähempänä toisiaan; samaan tilaan mahtuu enemmän kuvakkeita. Koskee vain saarella näkyviä ohjelmakuvakkeita, ei ^-paneelin kuvakkeita eikä Windowsin omia ilmaisimia (verkko, ääni, suojaus).",
+ "8b74d71b": "Pilvikansiot",
+ "2716175c": "OneDriven kaltaiset pilvikansiot valitaan tässä: valittu kansio saa oman hakemistonsa, ja valitsematon jätetään pois sen aseman läpikäynnistä.",
+ "89ba9e89": "Näytä pikkukuvat myös Luettelo-asettelussa",
+ "1c183f80": "Kaksiruutuinen näkymä: molempien ruutujen kansiot välilehdessä",
+ "7cf1d9e4": "Näytä merkit, jotka sovellukset lisäävät tehtäväpalkin painikkeisiinsa",
+ "85389958": "Esimerkiksi keskustelun lukemattomien määrä näkyy sen kuvakkeessa Dockissa. Vaatii ilmaisinalueen kuvakkeet; jo käynnissä ollut sovellus näyttää merkkinsä uudelleenkäynnistyksen jälkeen.",
+ "9abb8662": "Kaksiruutuinen välilehti näyttää nimessään molempien ruutujen kansiot, vasen ruutu ensin; aktiivisen ruudun osa korostetaan",
+ "551b5dda": "Tämä ikkuna on istunto ”{name}”: Tallenna päivittää sen tämän ikkunan välilehdillä. Kirjoita toinen nimi tallentaaksesi uuden istunnon."
 }

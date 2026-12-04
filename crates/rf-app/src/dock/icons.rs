@@ -123,6 +123,22 @@ impl IconCache {
         }
     }
 
+    /// What `key` shows has changed (the Recycle Bin filled or emptied): its picture stays on show until the new one arrives, as in
+    /// [`mark_stale`](Self::mark_stale). False when it has no picture yet: the load on its way, or the next one, asks the shell anyway.
+    pub fn mark_stale_key(&mut self, key: &str) -> bool {
+        match self.map.remove(key) {
+            Some(State::Ready(img) | State::Stale(img) | State::Refreshing { img, .. } | State::RefreshFailed { img, .. }) => {
+                self.map.insert(key.to_string(), State::Stale(img));
+                true
+            }
+            Some(other) => {
+                self.map.insert(key.to_string(), other);
+                false
+            }
+            None => false,
+        }
+    }
+
     /// Keeps only the entries whose key `keep` accepts (a cache that must not grow for ever lets go of what is not worth keeping).
     pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
         self.map.retain(|k, _| keep(k));
@@ -195,6 +211,12 @@ pub fn load_levels_shared(key: &str, srcs: &[IconSource], sizes: &[u32], shared:
     (got, Some(load))
 }
 
+/// Lets go of the loads of `key` that docks still hold for each other ([`SHARE_LINGER`]): what the icon shows has changed, and a dock
+/// that asks now must get a new picture, not the one made a moment ago.
+pub fn forget_shared(key: &str) {
+    LOADS.lock().unwrap_or_else(|p| p.into_inner()).retain(|((k, _), w)| k != key && w.strong_count() > 0);
+}
+
 /// The set of pictures a [`load_levels`] gave, ready to draw. UI thread.
 pub fn to_levels(bgra: Vec<rf_win::thumbs::Bgra>) -> Option<super::icon_levels::Levels> {
     let sizes: Vec<u32> = bgra.iter().map(|b| b.width).collect();
@@ -234,6 +256,31 @@ mod tests {
         let _ = load_levels_shared("test-share-3", &[], &[44], true);
         let left = LOADS.lock().unwrap().iter().filter(|((k, _), _)| k.starts_with("test-share-1") || k.starts_with("test-share-2")).count();
         assert_eq!(left, 0, "released loads are forgotten");
+    }
+
+    #[test]
+    fn a_changed_icon_keeps_its_picture_until_the_new_one_is_there() {
+        let mut c = IconCache::default();
+        let t = Instant::now();
+        assert!(!c.mark_stale_key("bin"), "never asked for: nothing to ask again");
+        assert!(c.start_loading("bin", t));
+        assert!(!c.mark_stale_key("bin"), "still loading: that load asks the shell anyway");
+        let img = Arc::new(RenderImage::new(vec![image::Frame::new(image::RgbaImage::new(1, 1))]));
+        c.finish("bin", Some(img), t);
+        assert!(c.start_loading("other", t));
+        assert!(c.mark_stale_key("bin"));
+        assert!(c.get("bin").is_some(), "the old picture is still drawn");
+        assert!(c.start_loading("bin", t), "and the new one is asked for");
+        assert!(!c.start_loading("other", t), "nothing else is");
+    }
+
+    #[test]
+    fn a_forgotten_shared_load_is_not_handed_to_the_next_dock() {
+        let (_, held) = load_levels_shared("test-forget-1", &[], &[44], true);
+        let held = held.expect("held");
+        forget_shared("test-forget-1");
+        let (_, next) = load_levels_shared("test-forget-1", &[], &[44], true);
+        assert!(!Arc::ptr_eq(&held, &next.expect("held")), "a new load, not the lingering one");
     }
 
     #[test]

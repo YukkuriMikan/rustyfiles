@@ -108,6 +108,14 @@ final class HomeView: FlippedView {
         let detail: String
     }
 
+    /// A volume's free space. "For important usage" counts what macOS could purge, but on
+    /// external, exFAT and SMB volumes it is 0 rather than missing (issue 758): there the plain
+    /// available capacity is the answer.
+    nonisolated static func freeBytes(_ v: URLResourceValues) -> Int64 {
+        if let important = v.volumeAvailableCapacityForImportantUsage, important > 0 { return important }
+        return Int64(v.volumeAvailableCapacity ?? 0)
+    }
+
     static func volumes() -> [Volume] {
         let keys: [URLResourceKey] = [
             .volumeLocalizedNameKey, .volumeIsLocalKey, .volumeIsRemovableKey, .volumeIsEjectableKey, .volumeIsInternalKey,
@@ -125,7 +133,7 @@ final class HomeView: FlippedView {
                 icon = "hard-drive"
             }
             let total = Int64(v?.volumeTotalCapacity ?? 0)
-            let free = v?.volumeAvailableCapacityForImportantUsage ?? Int64(v?.volumeAvailableCapacity ?? 0)
+            let free = v.map(freeBytes) ?? 0
             let used: Double? = total > 0 ? 1 - Double(free) / Double(total) : nil
             let detail = total > 0
                 ? String(localized: "\(formatSize(bytes: UInt64(max(free, 0)))) free / \(formatSize(bytes: UInt64(total)))") : ""

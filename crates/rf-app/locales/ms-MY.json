@@ -2511,5 +2511,13 @@
  "e0782fe3": "Pemacu rangkaian (kongsi SMB) diindeks apabila dipilih di sini: perubahan dipantau dan indeks dibina semula sekali-sekala. Jika tiada pemacu dipilih, pemacu tempatan diindeks secara automatik.",
  "c37c3a51": "Cari di mana-mana",
  "3aae437a": "Ikon dulang di pulau kanan kekal saiz biasa dan tersusun dalam dua baris: dua kali ganda muat dalam lebar yang sama. Hanya untuk ikon program yang dipaparkan pada pulau, bukan yang dalam panel ^ atau penunjuk Windows sendiri (rangkaian, bunyi, keselamatan).",
- "2e8c7ea1": "Ikon dulang sistem pada pulau kanan diletakkan lebih rapat; lebih banyak ikon muat dalam ruang yang sama. Hanya untuk ikon program yang dipaparkan pada pulau, bukan yang dalam panel ^ atau penunjuk Windows sendiri (rangkaian, bunyi, keselamatan)."
+ "2e8c7ea1": "Ikon dulang sistem pada pulau kanan diletakkan lebih rapat; lebih banyak ikon muat dalam ruang yang sama. Hanya untuk ikon program yang dipaparkan pada pulau, bukan yang dalam panel ^ atau penunjuk Windows sendiri (rangkaian, bunyi, keselamatan).",
+ "8b74d71b": "Folder awan",
+ "2716175c": "Folder awan seperti OneDrive dipilih di sini: folder yang dipilih mendapat indeksnya sendiri, dan yang tidak dipilih ditinggalkan semasa pemacunya diimbas.",
+ "89ba9e89": "Tunjukkan lakaran kecil dalam susun atur Senarai juga",
+ "1c183f80": "Panel dwi: folder kedua-dua panel pada tab",
+ "7cf1d9e4": "Tunjukkan lencana yang diletakkan aplikasi pada butang bar tugas mereka",
+ "85389958": "Contohnya, bilangan mesej belum dibaca sesebuah sembang dipaparkan pada ikonnya dalam Dock. Memerlukan ikon dulang; aplikasi yang sudah berjalan menunjukkan lencananya selepas dimulakan semula.",
+ "9abb8662": "Tab panel dwi memaparkan folder kedua-dua panel pada tajuknya, panel kiri dahulu; bahagian panel yang difokus diserlahkan",
+ "551b5dda": "Tetingkap ini ialah sesi “{name}”: Simpan mengemas kininya dengan tab tetingkap ini. Taip nama lain untuk menyimpan sesi baharu."
 }

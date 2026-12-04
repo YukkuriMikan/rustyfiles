@@ -208,7 +208,7 @@ fn show_inner(
     // on HyperGlass the dialog is a window of its own on the same glass: a dialog drawn inside the window can
     // only be a plain card over it
     let owner_hwnd = crate::look::window::hwnd_of(window);
-    if crate::settings::materials_available() && crate::glass::shown(owner_hwnd) {
+    if crate::settings::glass_available() && crate::glass::shown(owner_hwnd) {
         show_windowed(parts, restore, owner_hwnd, window, cx);
         return;
     }

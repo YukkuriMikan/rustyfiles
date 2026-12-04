@@ -152,14 +152,17 @@ mod scans {
         // one ShowWindow, on our own window, only for the visible option
         assert_eq!(win.matches("ShowWindow(").count(), 1);
         assert!(win.contains("ShowWindow(hwnd, SW_SHOWNOACTIVATE)"));
-        // the only DestroyWindow calls are on our own handles
+        // the only DestroyWindow calls are on our own handles (`b` is our taskband window)
         for call in win.split("DestroyWindow(").skip(1) {
             let first = call.split(')').next().unwrap_or("").trim();
-            assert!(["h", "hwnd"].contains(&first), "DestroyWindow on `{first}`");
+            assert!(["h", "hwnd", "b"].contains(&first), "DestroyWindow on `{first}`");
         }
-        // Explorer's window is only ever sent messages that came to ours (through the relay), never a message of our own making
-        assert_eq!(win.matches("SendMessageTimeoutW(").count(), 1);
+        // Explorer's windows are only ever sent messages that came to ours (the tray's through the relay, the taskband's as they
+        // came to our taskband window), never a message of our own making
+        assert_eq!(win.matches("SendMessageTimeoutW(").count(), 2);
         assert!(win.contains("SendMessageTimeoutW(h, raw.msg, WPARAM(raw.wparam), LPARAM(raw.lparam)"));
+        assert!(win.contains("SendMessageTimeoutW(hwnd_of(explorer), msg, wp, lp,"));
+        assert!(win.contains("PostMessageW(Some(hwnd_of(explorer)), msg, wp, lp)"));
         // the broadcast is one call
         assert_eq!(win.matches("HWND_BROADCAST,").count(), 2, "the import and the one call");
     }

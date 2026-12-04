@@ -12,7 +12,7 @@
 </p>
 <p align="center"><sub>Bu bir çeviridir; esas alınan metin İngilizce <a href="README.md">README</a>'dir.</sub></p>
 
-<img alt="rustyfiles: Windows ve macOS için, asla donmayan bir dosya yöneticisi. Rust ile yazıldı. 100.000 dosyalık bir klasörde açılan bir rustyfiles penceresiyle çizildi, 281 ms'de açıldı" src="docs/readme/cover.png" width="100%">
+<img alt="rustyfiles: Windows ve macOS için, asla donmayan bir dosya yöneticisi. Rust ile yazıldı. 100.000 dosyalık bir klasörde açılan bir rustyfiles penceresiyle çizildi, 105 ms'de açıldı" src="docs/readme/cover.png" width="100%">
 
 <p align="center">
   <b>Diski asla beklemeyen bir dosya yöneticisi.</b><br>
@@ -35,7 +35,10 @@
   <br>
   <a href="https://rustyfiles.com"><img alt="Web sitesi" src="https://img.shields.io/badge/rustyfiles.com-232326?style=flat-square&logo=googlechrome&logoColor=white"></a>
   <a href="https://discord.gg/K2banZ36zJ"><img alt="Discord'a katıl" src="https://img.shields.io/badge/Discord-5865F2?style=flat-square&logo=discord&logoColor=white"></a>
+  <a href="https://github.com/sponsors/gelenmedya"><img alt="GitHub'da sponsor olun" src="https://img.shields.io/badge/Sponsor-EA4AAA?style=flat-square&logo=githubsponsors&logoColor=white"></a>
   <a href="https://www.buymeacoffee.com/ozerguzel"><img alt="Bana kahve ısmarla" src="https://img.shields.io/badge/Buy_me_a_coffee-FFDD00?style=flat-square&logo=buymeacoffee&logoColor=black"></a>
+  <br>
+  <sub>Tek bir kişi geliştiriyor. rustyfiles her gün kullandığınız dosya yöneticisi olursa desteklemeyi düşünebilirsiniz.</sub>
 </p>
 
 <table>
@@ -48,7 +51,7 @@
     <td width="33%" valign="top">
       <b>Explorer'ın işi, daha hızlı yapılmış</b><br>
       Sekmeler, çift bölme, klasör olarak arşivler, anında arama için bir ad dizini, toplu yeniden adlandırma, geri alma
-      ve kendi kopyalama motoru: küçük dosyalarda 14 kat daha hızlı.
+      ve kendi kopyalama motoru: küçük dosyalarda 17 kat daha hızlı.
     </td>
     <td width="33%" valign="top">
       <b>Ücretsiz ve sizin</b><br>
@@ -67,34 +70,28 @@
 
 ## Ne kadar hızlı
 
-<img alt="rustyfiles listesi olarak çizilmiş bir hız testi: 100,000 dosyalık bir klasörün açılması rustyfiles'da 281 ms, File Explorer'da 2,318 ms sürer (8 kat daha hızlı); 2,000 resimlik klasör 278 ms'ye karşı 2,177 ms (8 kat); 10,000 küçük dosyanın kopyalanması 1.8 s'ye karşı 25.6 s (14 kat); 10,000 dosyalık bir ZIP'in çıkarılması 3.6 s'ye karşı 32.4 s (9 kat)" src="docs/readme/speed.png" width="100%">
+<img alt="Klasör açma: rustyfiles, File Explorer, Files, Arke ve Sigma'ya karşı" src="docs/readme/compare-speed.png" width="100%">
 
-100,000 dosyalık bir klasör 281 ms'de açılır (File Explorer: 2.3 s). Sayılar, uygulamaya yerleşik hız testinden gelir
-(Ayarlar › Speed test); böylece bunları kendi bilgisayarınızda kontrol edebilirsiniz.
+100.000 dosyalık bir klasör, rustyfiles arka planda çalışırken (Ayarlar › Advanced) 105 ms'de, uygulama sıfırdan
+başlatıldığında ise 211 ms'de açılır; File Explorer'da 1,15 sn sürer. Sayılar, uygulamaya yerleşik hız testinden gelir (Ayarlar › Speed test); böylece bunları kendi bilgisayarınızda kontrol edebilirsiniz.
 
 <details>
 <summary><b>Her ölçüm ve nasıl alındığı</b></summary>
 
 #### Bir klasörü açmak
 
-Uygulamanın başlatılmasından, klasörün listesinin yeni bir pencerede durağanlaşmasına kadar geçen süre; klasör
-zaten işletim sisteminin dosya önbelleğindeyken. Bir ısındırma turundan sonra üç çalıştırmanın medyanı.
+Uygulamanın başlatılmasından, klasörün listesinin yeni bir pencerede durağanlaşmasına kadar geçen süre. Bir ısındırma turundan sonra üç çalıştırmanın medyanı; klasör ve programlar her uygulama için zaten Windows'un dosya önbelleğindedir. "Arka planda": uygulamanın süreci zaten çalışıyordu; rustyfiles, Arke ve Files bunu varsayılan olarak açık tutar (rustyfiles: Ayarlar › Advanced › Pencere kapatılınca arka planda çalışmaya devam et). "Sıfırdan": uygulamanın hiçbir süreci çalışmıyordu.
 
-| Klasör | rustyfiles | File Explorer | [Files](https://files.community) |
-|---|--:|--:|--:|
-| Boş klasör | 281 ms | 1,006 ms | 813 ms |
-| 1,000 dosya | 284 ms | 2,214 ms | 1,893 ms |
-| 10,000 dosya | 286 ms | 2,221 ms | 1,053 ms |
-| 100,000 dosya | 281 ms | 2,318 ms | 4,069 ms |
-| 2,000 resim (küçük resimler) | 278 ms | 2,177 ms | 1,075 ms |
-| 10,000 dosya listelendikten sonraki bellek | 39 MB | 69 MB | 204 MB |
+| Klasör | rustyfiles, arka planda | rustyfiles, sıfırdan | File Explorer | [Files](https://files.community) (arka planda) | [Arke](https://github.com/Koimsurai/Arke), arka planda | Arke, sıfırdan | [Explorer++](https://explorerplusplus.com) | [Double Commander](https://doublecmd.sourceforge.io) |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|
+| Boş klasör | **57 ms** | 198 ms | 973 ms | 471 ms | 95 ms | 348 ms | 494 ms | 544 ms |
+| 1,000 dosya | 96 ms | 209 ms | 1,147 ms | 1,444 ms | **76 ms** | 334 ms | 824 ms | 590 ms |
+| 10,000 dosya | 93 ms | 221 ms | 1,088 ms | 878 ms | **77 ms** | 336 ms | 1,986 ms | 589 ms |
+| 100,000 dosya | **105 ms** | 211 ms | 1,148 ms | 3,661 ms | 107 ms | 358 ms | 14,913 ms | 1,395 ms |
+| 2,000 resim | 99 ms | 201 ms | 1,152 ms | 1,230 ms | **91 ms** | 352 ms | 839 ms | 548 ms |
+| 100,000 dosya listelendikten sonraki bellek | 52 MB | 62 MB | 87 MB | 301 MB | 51 MB | 64 MB | 226 MB | 140 MB |
 
-Ryzen 7 9800X3D, NVMe SSD ve Windows 11 olan tek bir makinede, 2026-11-16 tarihinde, rustyfiles 0.8.6 ve Files 4.3
-ile ölçüldü. rustyfiles ve Explorer her biri yeni bir süreç başlattı. Files arka planda zaten çalışıyordu, bu yüzden
-süreleri soğuk başlatma değildir; listesini adım adım da doldurur, süre resim değişmeyi bırakana kadar sayılır.
-Bellek, Görev Yöneticisi'nin gösterdiği rakam olan özel çalışma kümesidir (private working set). "arka planda çalışmaya
-devam et" açıkken yeni bir rustyfiles penceresi hiç süreç başlatmaz ve listelenmiş bir klasörü 93–168 ms'de gösterdi
-(2026-11-06, daha eski bir sürüm).
+[Sigma File Manager](https://github.com/aleksey-hoffman/sigma-file-manager) 346 ms'de başlar; hangi klasörü açacağı söylenemediği için kendi satırı yoktur. Ryzen 7 9800X3D, 32 GB, NVMe SSD ve Windows 11 olan tek bir makinede, 2026-12-02 tarihinde, rustyfiles 1.0.7, Files 4.3, Arke 0.11, Explorer++ ve Double Commander (güncel sürümler) ile ölçüldü. Bellek, pencerenin kendi sürecinin özel çalışma kümesidir (Görev Yöneticisi'nin gösterdiği rakam); birden çok süreci olan uygulamalarda yalnızca o süreç sayılır.
 
 #### Değişmeye devam eden 100.000 dosyalık klasör
 
@@ -176,22 +173,31 @@ denetle, arşivler dosya önbelleğinde):
 | 400 MB solid | 0.95 s | **0.21 s** (4.5×) |
 | 400 MB, 520 dosya | 1.03 s | **0.063 s** (16×) |
 
-#### Kopyalama ve çıkarma
+#### Kopyalama
 
-Kendi motorlarımız, Windows'unkine karşı (rustyfiles 0.8.6, 2026-11-16):
+<img alt="Kopyalama: rustyfiles, File Explorer, robocopy, FastCopy ve TeraCopy'ye karşı" src="docs/readme/copy-speed.png" width="100%">
 
-| | Windows | rustyfiles |
+Bir NVMe SSD'den diğerine (C:'den E:'ye), her araç bittiğini bildirene kadar, üç çalıştırmanın medyanı:
+
+|  | rustyfiles | File Explorer / Files (Windows'un motoru) | robocopy /MT:16 | FastCopy 5.12 | TeraCopy |
+|---|--:|--:|--:|--:|--:|
+| 10,000 küçük dosya (40 MB) | **1.0 s** | 17.0 s | **1.0 s** | 5.1 s | 5.3 s |
+| 150 fotoğraf ve klip (3.3 GB) | **0.70 s** | 1.32 s | 0.82 s | 0.98 s | 3.02 s |
+| Tek bir 4.3 GB dosya | 1.53 s | 1.92 s | 1.66 s | **1.35 s** | 3.41 s |
+| 10,000 küçük dosya, DRAM'siz bir SSD'ye (exFAT) | 3.9 s | 44.9 s | **2.0 s** | 32.5 s | 17.4 s |
+
+Dönen bir diskte (USB kutu içinde de olsa) rustyfiles, File Explorer gibi her seferinde tek bir dosya kopyalar.
+
+#### Silme ve çıkarma
+
+|  | rustyfiles | Windows'un motoru (File Explorer) |
 |---|--:|--:|
-| 100 klasördeki 10,000 küçük dosyanın kopyalanması (41 MB) | 25.6 s | **1.8 s** (14×) |
-| Tek bir 1 GB dosyanın kopyalanması | 0.61 s | 0.44 s |
-| 10,000 dosyalık bir ZIP'in çıkarılması | 32.4 s | **3.6 s** (9×) |
+| 20,000 dosyanın Geri Dönüşüm Kutusu'na gönderilmesi | **0.03 s** | 2.7 s |
+| 10,000 dosyalık bir ZIP'in çıkarılması | **3.2 s** | 26.2 s |
 
-Kopyalama, küçük dosyaları klasörler arasına yayar; çünkü tek bir klasöre yazan iş parçacıkları birbirini bekler. Tek bir
-büyük dosyada hız motorla değil diskle sınırlıdır. Ad çakışmalarını kendisi yönetir (değiştir, atla ya da ikisini de
-tut), duraklatıp sürdürebilir, her kopyayı bayt bayt doğrulayabilir ve hızını sınırlayabilir. Kopya test betiği
-`crates/rf-win/examples/copybench.rs` dosyasıdır.
+Kopyalama motoru ad çakışmalarını kendisi yönetir (değiştir, atla ya da ikisini de tut), duraklatıp sürdürebilir, her kopyayı bayt bayt doğrulayabilir ve hızını sınırlayabilir. Kopya test betiği `crates/rf-win/examples/copybench.rs` dosyasıdır.
 
-Tüm sayılar: tek bir makineden (Ryzen 7 9800X3D, NVMe SSD, Windows 11), Kasım 2026.
+Tüm sayılar: tek bir makineden (Ryzen 7 9800X3D, 32 GB, NVMe SSD, Windows 11), Kasım ve Aralık 2026.
 
 </details>
 

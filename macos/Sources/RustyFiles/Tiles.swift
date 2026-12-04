@@ -280,6 +280,29 @@ final class TileCollectionView: NSCollectionView, NSServicesMenuRequestor {
     }
 
     override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        if event.clickCount == 1, isSelectable, allowsMultipleSelection,
+           indexPathForItem(at: point) == nil,
+           !event.modifierFlags.contains(.control) {
+            let initial = selectionIndexPaths
+            let toggle = event.modifierFlags.contains(.command)
+            let extend = event.modifierFlags.contains(.shift)
+            let dragged = SelectionMarquee.track(from: event, in: self) { rect in
+                let hits = Set((collectionViewLayout?.layoutAttributesForElements(in: rect) ?? [])
+                    .filter { $0.representedElementCategory == .item && $0.frame.intersects(rect) }
+                    .compactMap(\.indexPath))
+                let selection = toggle ? initial.symmetricDifference(hits) : extend ? initial.union(hits) : hits
+                updateMarqueeSelection(selection)
+            }
+            if !dragged {
+                window?.makeFirstResponder(self)
+                if !toggle && !extend { updateMarqueeSelection([]) }
+            }
+            if initial != selectionIndexPaths {
+                delegate?.collectionView?(self, didSelectItemsAt: selectionIndexPaths)
+            }
+            return
+        }
         super.mouseDown(with: event)
         guard event.clickCount == 2 else { return }
         if indexPathForItem(at: convert(event.locationInWindow, from: nil)) != nil {
@@ -288,6 +311,11 @@ final class TileCollectionView: NSCollectionView, NSServicesMenuRequestor {
             // Files › Double-click empty space to go up (issue 439)
             list?.emptySpaceDoubleClicked()
         }
+    }
+
+    private func updateMarqueeSelection(_ selection: Set<IndexPath>) {
+        guard selectionIndexPaths != selection else { return }
+        selectionIndexPaths = selection
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {

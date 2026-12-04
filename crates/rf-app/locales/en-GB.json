@@ -2511,5 +2511,13 @@
  "e0782fe3": "Network drives (SMB shares) are indexed when picked here: changes are watched and the index is walked again now and then. With no drive picked, local drives are indexed automatically.",
  "c37c3a51": "Search everywhere",
  "3aae437a": "The tray icons in the right island keep their usual size and stand in two rows: twice as many fit the same width. Applies only to the program icons shown on the island, not to those in the ^ panel or Windows' own indicators (network, sound, security).",
- "2e8c7ea1": "The tray icons of the right island stand closer together; more icons fit in the same room. Applies only to the program icons shown on the island, not to those in the ^ panel or Windows' own indicators (network, sound, security)."
+ "2e8c7ea1": "The tray icons of the right island stand closer together; more icons fit in the same room. Applies only to the program icons shown on the island, not to those in the ^ panel or Windows' own indicators (network, sound, security).",
+ "8b74d71b": "Cloud folders",
+ "2716175c": "Cloud folders such as OneDrive are picked here: a picked folder gets an index of its own, and an unpicked one is left out of its drive's walk.",
+ "89ba9e89": "Show thumbnails in the List layout too",
+ "1c183f80": "Dual pane: both panes' folders on the tab",
+ "7cf1d9e4": "Show the badges apps put on their taskbar buttons",
+ "85389958": "A chat's unread count, for example, shows on its icon in the dock. Needs the tray icons; an app that was already running shows its badge after it is restarted.",
+ "9abb8662": "A dual-pane tab shows both panes' folders in its title, left pane first; the focused pane's part is highlighted",
+ "551b5dda": "This window is the session “{name}”: Save updates it with this window's tabs. Type another name to save a new session."
 }

@@ -55,6 +55,7 @@ pub fn read_from_api(api: &dyn DesktopWallpaperApi, registry: &dyn RegRead) -> a
         Some(p) => (p, false),
         None => (fallback.position, fallback.position_assumed),
     };
+    inherit_span_pictures(&mut monitors, position);
     let slideshow = api.slideshow().ok().map(|(state, options, tick)| SlideshowInfo::from_com(state, options, tick));
     let mut kind = BackgroundKind::from_registry(registry.dword(rf_core::desktop::registry::Hive::CurrentUser, KEY_WALLPAPERS, "BackgroundType"));
     if kind == BackgroundKind::Picture && slideshow.is_some_and(|s| s.running) {
@@ -70,6 +71,21 @@ pub fn read_from_api(api: &dyn DesktopWallpaperApi, registry: &dyn RegRead) -> a
         slideshow,
         per_desktop: virtual_desktops(registry),
     })
+}
+
+/// In `Position::Span`, a secondary monitor whose `GetWallpaper` returned empty shares the spanned picture.
+fn inherit_span_pictures(monitors: &mut [MonitorWallpaper], position: Position) {
+    if position != Position::Span {
+        return;
+    }
+    let Some(shared) = monitors.iter().find_map(|m| m.picture.clone()) else {
+        return;
+    };
+    for m in monitors {
+        if m.picture.is_none() {
+            m.picture = Some(shared.clone());
+        }
+    }
 }
 
 /// The real object. Created and used on the shell thread only (`sta::call`).
@@ -311,5 +327,22 @@ mod tests {
         assert_eq!(st.size, 10);
         assert!(DiskStamper.stamp(&dir.join("missing")).is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn span_inherits_shared_picture_for_monitors_with_empty_path() {
+        let mut monitors = vec![
+            MonitorWallpaper { device: "A".into(), rect: Rect::new(0, 0, 1920, 1080), picture: Some(PathBuf::from(r"C:\span.jpg")) },
+            MonitorWallpaper { device: "B".into(), rect: Rect::new(1920, 0, 3000, 1600), picture: None },
+        ];
+        inherit_span_pictures(&mut monitors, Position::Span);
+        assert_eq!(monitors[1].picture, Some(PathBuf::from(r"C:\span.jpg")));
+
+        let mut fill = vec![
+            MonitorWallpaper { device: "A".into(), rect: Rect::new(0, 0, 1920, 1080), picture: Some(PathBuf::from(r"C:\a.jpg")) },
+            MonitorWallpaper { device: "B".into(), rect: Rect::new(1920, 0, 3000, 1600), picture: None },
+        ];
+        inherit_span_pictures(&mut fill, Position::Fill);
+        assert_eq!(fill[1].picture, None, "non-Span modes keep per-monitor emptiness");
     }
 }

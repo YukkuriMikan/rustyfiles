@@ -2511,5 +2511,13 @@
  "e0782fe3": "Netwerkschijven (SMB-shares) worden geïndexeerd wanneer u ze hier kiest: wijzigingen worden in de gaten gehouden en de index wordt af en toe opnieuw doorlopen. Als er geen schijf is gekozen, worden lokale schijven automatisch geïndexeerd.",
  "c37c3a51": "Overal zoeken",
  "3aae437a": "De pictogrammen van het systeemvak in het rechtereiland houden hun gewone grootte en staan in twee rijen: in dezelfde breedte passen er twee keer zoveel. Geldt alleen voor de programmapictogrammen die op het eiland staan, niet voor die in het ^-paneel of de eigen indicatoren van Windows (netwerk, geluid, beveiliging).",
- "2e8c7ea1": "De systeemvakpictogrammen van het rechtereiland staan dichter bij elkaar; er passen meer pictogrammen in dezelfde ruimte. Geldt alleen voor de programmapictogrammen die op het eiland staan, niet voor die in het ^-paneel of de eigen indicatoren van Windows (netwerk, geluid, beveiliging)."
+ "2e8c7ea1": "De systeemvakpictogrammen van het rechtereiland staan dichter bij elkaar; er passen meer pictogrammen in dezelfde ruimte. Geldt alleen voor de programmapictogrammen die op het eiland staan, niet voor die in het ^-paneel of de eigen indicatoren van Windows (netwerk, geluid, beveiliging).",
+ "8b74d71b": "Cloudmappen",
+ "2716175c": "Cloudmappen zoals OneDrive kies je hier: een gekozen map krijgt een eigen index, een niet-gekozen map wordt overgeslagen bij het doorlopen van het station.",
+ "89ba9e89": "Miniaturen ook in de indeling Lijst weergeven",
+ "1c183f80": "Dubbele panelen: mappen van beide panelen op het tabblad",
+ "7cf1d9e4": "Badges tonen die apps op hun taakbalkknoppen plaatsen",
+ "85389958": "Het aantal ongelezen berichten van een chat verschijnt bijvoorbeeld op het pictogram in de Dock. Vereist de systeemvakpictogrammen; een app die al actief was, toont zijn badge na een herstart.",
+ "9abb8662": "Een tabblad met dubbele panelen toont in de titel de mappen van beide panelen, het linkerpaneel eerst; het deel van het actieve paneel wordt gemarkeerd",
+ "551b5dda": "Dit venster is de sessie ‘{name}’: Opslaan werkt deze bij met de tabbladen van dit venster. Typ een andere naam om een nieuwe sessie op te slaan."
 }

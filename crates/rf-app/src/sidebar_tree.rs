@@ -123,8 +123,8 @@ const FIRST_FRAME_ROWS: usize = 40;
 pub enum TreeEvent {
     /// A click, Enter: show this folder in the active pane. The focus stays in the tree.
     Navigate(PathBuf),
-    /// Ctrl+click, middle click: open it in a new tab.
-    OpenTab(PathBuf),
+    /// Ctrl+click, middle click: open it in a new tab (Shift held: the other way round from the setting, this once).
+    OpenTab(PathBuf, bool),
     /// Right click: the same menu a sidebar folder gets (Shift held: Windows' own menu, as on the sidebar's rows).
     RightPress(PathBuf, Point<Pixels>),
     /// The menu key, Shift+F10: the sidebar's folder menu next to the row (the point), never Windows' classic menu.
@@ -578,7 +578,7 @@ impl SidebarTree {
         let Some(path) = self.model.path_of(id).map(Path::to_path_buf) else { return };
         if ctrl {
             self.model.set_cursor(id);
-            cx.emit(TreeEvent::OpenTab(path));
+            cx.emit(TreeEvent::OpenTab(path, false));
         } else {
             self.select(id, path, cx);
         }
@@ -1025,9 +1025,9 @@ impl SidebarTree {
             )
             .on_mouse_down(
                 MouseButton::Middle,
-                cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                     if let Some(path) = this.model.path_of(id).map(Path::to_path_buf) {
-                        cx.emit(TreeEvent::OpenTab(path));
+                        cx.emit(TreeEvent::OpenTab(path, ev.modifiers.shift));
                     }
                 }),
             )
@@ -1189,11 +1189,7 @@ impl Workspace {
                 self.active_tab().clone().update(cx, |v, cx| v.navigate(Location::Path(path.clone()), cx));
                 self.search.update(cx, |s, cx| s.set_value("", window, cx));
             }
-            TreeEvent::OpenTab(path) => {
-                let keep = self.active;
-                self.open_tab(Location::Path(path.clone()), window, cx);
-                self.activate(keep, window, cx);
-            }
+            TreeEvent::OpenTab(path, shift) => self.open_tab_as_set(Location::Path(path.clone()), *shift, window, cx),
             TreeEvent::RightPress(path, at) => self.place_press.begin(*at, path.clone()),
             // from the keyboard: not the physical Shift key's classic menu, and next to the row, not at the mouse
             TreeEvent::KeyMenu(path, at) => self.sidebar_menu_at(path.clone(), false, *at, window, cx),

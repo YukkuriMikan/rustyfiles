@@ -94,6 +94,31 @@ pub fn send(owner: HWND, target: &Path, items: &[PathBuf]) -> anyhow::Result<()>
     Ok(())
 }
 
+/// Drops `items` (files of one folder) on the FILE `target`, as a drag let go over it in Explorer: its type's drop handler gets them
+/// (a Python script runs with them; see `fileactions::has_drop_handler`). A copy or a link only, never a move: a handler that takes
+/// files in (an archive) must not take them away from where they are. Call on the shell STA thread with its owner window.
+///
+/// The handler is walked through a whole drag, `DragOver` and a `Drop` with the button already up, unlike [`send`]: the Python
+/// launcher's handler answered a bare enter-and-drop with success and started nothing (measured with the manual test below).
+pub fn drop_on(owner: HWND, target: &Path, items: &[PathBuf]) -> anyhow::Result<()> {
+    let data = crate::dnd::data_object(items)?;
+    let drop = drop_target(owner, target)?;
+    let pt = POINTL::default();
+    let mut effect = DROPEFFECT_COPY | DROPEFFECT_LINK;
+    unsafe { drop.DragEnter(&data, MK_LBUTTON, pt, &mut effect)? };
+    let mut effect = DROPEFFECT_COPY | DROPEFFECT_LINK;
+    unsafe { drop.DragOver(MK_LBUTTON, pt, &mut effect)? };
+    if effect == DROPEFFECT_NONE {
+        unsafe {
+            let _ = drop.DragLeave();
+        }
+        anyhow::bail!("{} takes none of these items", target.display());
+    }
+    let mut effect = DROPEFFECT_COPY | DROPEFFECT_LINK;
+    unsafe { drop.Drop(&data, MODIFIERKEYS_FLAGS(0), pt, &mut effect)? };
+    Ok(())
+}
+
 /// The item's drop handler, bound through its real parent in the shell namespace (a drive root's parent is "This PC").
 fn drop_target(owner: HWND, path: &Path) -> anyhow::Result<IDropTarget> {
     let abs = crate::dnd::parse(path)?;
@@ -179,6 +204,34 @@ mod tests {
         assert!(targets().iter().all(|t| !t.path.file_name().is_some_and(|n| n.eq_ignore_ascii_case("desktop.ini"))));
     }
 
+    /// Drops a file on a Python script in a temporary folder and waits for the script to write down what it was given, as Explorer's
+    /// drop runs it (issue 865). Needs Python's launcher with its drop handler. `cargo test -p rf-win drop_on -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn manual_drop_on_a_python_script() {
+        crate::shell::ensure_com();
+        let dir = std::env::temp_dir().join("rf-drop-on-probe");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("echo.py");
+        std::fs::write(&script, "import sys, pathlib
+pathlib.Path(sys.argv[0]).with_name('out.txt').write_text('|'.join(sys.argv[1:]))
+").unwrap();
+        let input = dir.join("clip.mp4");
+        std::fs::write(&input, b"x").unwrap();
+        drop_on(HWND::default(), &script, std::slice::from_ref(&input)).unwrap();
+        let out = dir.join("out.txt");
+        for _ in 0..100 {
+            if out.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let got = std::fs::read_to_string(&out).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(got.eq_ignore_ascii_case(&input.to_string_lossy()), "the script got {got:?}");
+    }
+
     /// Sends a file of a temporary folder to "Compressed (zipped) folder" and waits for the zip to appear next to it, as Explorer's
     /// Send to makes it. Touches nothing outside that folder. `cargo test -p rf-win sendto -- --ignored --nocapture`
     #[test]
@@ -245,3 +298,4 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+

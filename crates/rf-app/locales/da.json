@@ -2511,5 +2511,13 @@
  "e0782fe3": "Netværksdrev (SMB-delinger) indekseres, når de vælges her: ændringer overvåges, og indekset gennemgås igen nu og da. Når intet drev er valgt, indekseres lokale drev automatisk.",
  "c37c3a51": "Søg overalt",
  "3aae437a": "Ikonerne i systembakken i højre ø beholder deres normale størrelse og står i to rækker: der er plads til dobbelt så mange i samme bredde. Gælder kun programikonerne, der vises på øen, ikke dem i ^-panelet eller Windows' egne indikatorer (netværk, lyd, sikkerhed).",
- "2e8c7ea1": "Ikonerne i meddelelsesområdet på den højre ø står tættere sammen; der er plads til flere ikoner på samme område. Gælder kun programikonerne, der vises på øen, ikke dem i ^-panelet eller Windows' egne indikatorer (netværk, lyd, sikkerhed)."
+ "2e8c7ea1": "Ikonerne i meddelelsesområdet på den højre ø står tættere sammen; der er plads til flere ikoner på samme område. Gælder kun programikonerne, der vises på øen, ikke dem i ^-panelet eller Windows' egne indikatorer (netværk, lyd, sikkerhed).",
+ "8b74d71b": "Skymapper",
+ "2716175c": "Skymapper som OneDrive vælges her: en valgt mappe får sit eget indeks, og en fravalgt springes over, når dens drev gennemgås.",
+ "89ba9e89": "Vis miniaturer også i layoutet Liste",
+ "1c183f80": "Dobbelt rude: begge ruders mapper på fanen",
+ "7cf1d9e4": "Vis de badges, apps sætter på deres knapper på proceslinjen",
+ "85389958": "En chats antal ulæste vises f.eks. på dens ikon i Dock. Kræver bakkeikonerne; en app, der allerede kørte, viser sit badge efter genstart.",
+ "9abb8662": "En fane med dobbelt rude viser begge ruders mapper i titlen, venstre rude først; den aktive rudes del fremhæves",
+ "551b5dda": "Dette vindue er sessionen “{name}”: Gem opdaterer den med dette vindues faner. Skriv et andet navn for at gemme en ny session."
 }

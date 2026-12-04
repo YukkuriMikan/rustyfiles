@@ -169,6 +169,11 @@ impl LookWindow {
                 window.remove_window();
             }
         })];
+        // Windows' light / dark switch: the tooltips and the other toolkit widgets follow it (issue 954)
+        subs.push(cx.observe_window_appearance(window, |_: &mut Self, _, cx| {
+            crate::settings::follow_system_appearance(cx);
+            cx.notify();
+        }));
         // Who changed the size? Right after our own resize it is us (the window may settle on a
         // size a pixel or a frame off the one asked for); any other change is the user's, and
         // that size is then kept for the next files.

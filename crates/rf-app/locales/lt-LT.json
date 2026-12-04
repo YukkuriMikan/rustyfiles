@@ -2511,5 +2511,13 @@
  "e0782fe3": "Tinklo diskai (SMB bendrinimai) indeksuojami, kai pasirenkami čia: pokyčiai stebimi, o indeksas kartais perskaitomas iš naujo. Jei nieko nepasirinkta, vietiniai diskai indeksuojami automatiškai.",
  "c37c3a51": "Ieškoti visur",
  "3aae437a": "Dešinės salos dėklo piktogramos išlaiko įprastą dydį ir išdėstomos dviem eilutėmis: į tą patį plotį telpa dvigubai daugiau. Taikoma tik saloje rodomoms programų piktogramoms, ne toms, kurios yra ^ skydelyje, ir ne pačios „Windows“ indikatoriams (tinklas, garsas, sauga).",
- "2e8c7ea1": "Dešiniosios salos pranešimų srities piktogramos išdėstomos arčiau viena kitos; tame pačiame plote telpa daugiau piktogramų. Taikoma tik saloje rodomoms programų piktogramoms, ne toms, kurios yra ^ skydelyje, ir ne pačios „Windows“ indikatoriams (tinklas, garsas, sauga)."
+ "2e8c7ea1": "Dešiniosios salos pranešimų srities piktogramos išdėstomos arčiau viena kitos; tame pačiame plote telpa daugiau piktogramų. Taikoma tik saloje rodomoms programų piktogramoms, ne toms, kurios yra ^ skydelyje, ir ne pačios „Windows“ indikatoriams (tinklas, garsas, sauga).",
+ "8b74d71b": "Debesies aplankai",
+ "2716175c": "Debesies aplankai, pvz., „OneDrive“, pasirenkami čia: pasirinktas aplankas gauna savo rodyklę, o nepasirinktas praleidžiamas peržiūrint jo diską.",
+ "89ba9e89": "Rodyti miniatiūras ir išdėstyme „Sąrašas“",
+ "1c183f80": "Dviguba sritis: abiejų sričių aplankai skirtuke",
+ "7cf1d9e4": "Rodyti ženkliukus, kuriuos programos deda ant savo užduočių juostos mygtukų",
+ "85389958": "Pavyzdžiui, pokalbio neskaitytų pranešimų skaičius rodomas jo piktogramoje Dock. Reikia dėklo piktogramų; jau veikusi programa savo ženkliuką parodo paleidus iš naujo.",
+ "9abb8662": "Dvigubos srities skirtukas pavadinime rodo abiejų sričių aplankus, pirmiausia kairiosios; aktyvios srities dalis paryškinama",
+ "551b5dda": "Šis langas yra sesija „{name}“: Išsaugoti ją atnaujina šio lango skirtukais. Norėdami išsaugoti naują sesiją, įveskite kitą pavadinimą."
 }

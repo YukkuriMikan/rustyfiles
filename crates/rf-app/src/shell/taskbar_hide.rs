@@ -235,6 +235,22 @@ fn turn_off(cx: &mut App) {
     });
 }
 
+/// The Dock was switched off, or told to stop by the main app (its switch, or "Exit"): Explorer's auto-hide goes back to the user's
+/// own value now. A plain shutdown (signing out, the PC going down) keeps it on, so that the taskbar is out of sight at the next
+/// sign-in; a Dock the user turned off must not leave the taskbar hiding at the edge of the screen, with nothing in its place.
+/// A message to Explorer: on a thread of its own, waited for two seconds at most.
+pub fn release_autohide_now() {
+    let Some(dir) = state_dir() else { return };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new().name("taskbar-autohide".into()).spawn(move || {
+        rf_win::taskbar_autohide::release(&dir);
+        let _ = tx.send(());
+    });
+    if spawned.is_ok() {
+        let _ = rx.recv_timeout(Duration::from_secs(2));
+    }
+}
+
 /// The host is shutting down: the taskbar is shown again before anything else is torn down. Waits for the thread for three seconds
 /// at most; what it did not finish is the guard's to finish.
 pub fn stop(cx: &mut App) {

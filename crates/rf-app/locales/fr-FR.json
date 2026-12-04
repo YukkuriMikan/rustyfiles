@@ -2511,5 +2511,13 @@
  "e0782fe3": "Les lecteurs réseau (partages SMB) sont indexés lorsqu'ils sont choisis ici : les modifications sont surveillées et l'index est reparcouru de temps à autre. Si aucun lecteur n'est choisi, les lecteurs locaux sont indexés automatiquement.",
  "c37c3a51": "Rechercher partout",
  "3aae437a": "Les icônes de la zone de notification de l’îlot droit gardent leur taille habituelle et se placent sur deux lignes : deux fois plus d’icônes tiennent dans la même largeur. S'applique uniquement aux icônes de programmes affichées sur l'îlot, pas à celles du panneau ^ ni aux indicateurs de Windows (réseau, son, sécurité).",
- "2e8c7ea1": "Les icônes de la zone de notification de l'îlot de droite sont plus rapprochées ; plus d'icônes tiennent dans le même espace. S'applique uniquement aux icônes de programmes affichées sur l'îlot, pas à celles du panneau ^ ni aux indicateurs de Windows (réseau, son, sécurité)."
+ "2e8c7ea1": "Les icônes de la zone de notification de l'îlot de droite sont plus rapprochées ; plus d'icônes tiennent dans le même espace. S'applique uniquement aux icônes de programmes affichées sur l'îlot, pas à celles du panneau ^ ni aux indicateurs de Windows (réseau, son, sécurité).",
+ "8b74d71b": "Dossiers cloud",
+ "2716175c": "Les dossiers cloud comme OneDrive se choisissent ici : un dossier choisi a son propre index, un dossier non choisi est ignoré lors du parcours de son lecteur.",
+ "89ba9e89": "Afficher les miniatures aussi dans la disposition Liste",
+ "1c183f80": "Double panneau : dossiers des deux panneaux dans l’onglet",
+ "7cf1d9e4": "Afficher les badges que les applications placent sur leurs boutons de la barre des tâches",
+ "85389958": "Le nombre de messages non lus d’une discussion, par exemple, s’affiche sur son icône dans le Dock. Nécessite les icônes de la zone de notification ; une application déjà ouverte affiche son badge après son redémarrage.",
+ "9abb8662": "Un onglet à double panneau affiche dans son titre les dossiers des deux panneaux, celui de gauche en premier ; la partie du panneau actif est mise en évidence",
+ "551b5dda": "Cette fenêtre est la session « {name} » : Enregistrer la met à jour avec les onglets de cette fenêtre. Saisissez un autre nom pour enregistrer une nouvelle session."
 }

@@ -382,7 +382,7 @@ impl Workspace {
                 if this.bookmark_rename.as_ref().is_some_and(|(at, _, _)| *at == i) {
                     return;
                 }
-                let new_tab = ev.modifiers().control;
+                let new_tab = ev.modifiers().control.then_some(ev.modifiers().shift);
                 match &clicked {
                     Bookmark::Link { target, .. } => this.open_bookmark(target, new_tab, window, cx),
                     Bookmark::Folder { children, .. } => {
@@ -393,9 +393,9 @@ impl Workspace {
                 }
             }))
             // the middle button: in a new tab, as in a browser
-            .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+            .on_mouse_down(MouseButton::Middle, cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                 if let Bookmark::Link { target, .. } = &middle {
-                    this.open_bookmark(target, true, window, cx);
+                    this.open_bookmark(target, Some(ev.modifiers.shift), window, cx);
                 }
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
@@ -406,12 +406,13 @@ impl Workspace {
     }
 
     /// Opens a bookmark: a folder in this tab (or a new one), a file with its program, a web address in the browser.
-    pub(super) fn open_bookmark(&mut self, target: &str, new_tab: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// `new_tab`: `None` opens it in the active tab, `Some(shift)` in a new tab placed as the setting says (see `open_tab_as_set`).
+    pub(super) fn open_bookmark(&mut self, target: &str, new_tab: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
         match bookmarks::local_path(target) {
             Some(path) if !path.is_file() => {
                 let loc = Location::Path(path);
-                if new_tab {
-                    self.open_tab(loc, window, cx);
+                if let Some(shift) = new_tab {
+                    self.open_tab_as_set(loc, shift, window, cx);
                 } else {
                     self.active_tab().clone().update(cx, |v, cx| v.navigate(loc, cx));
                 }
@@ -441,12 +442,12 @@ impl Workspace {
             if let Bookmark::Link { target, .. } = b {
                 let (m, t) = (me.clone(), target.clone());
                 v.push(Item::action(t!("Aç"), icon(L::SquareArrowOutUpRight), move |w, cx| {
-                    let _ = m.update(cx, |ws, cx| ws.open_bookmark(&t, false, w, cx));
+                    let _ = m.update(cx, |ws, cx| ws.open_bookmark(&t, None, w, cx));
                 }));
                 if bookmarks::local_path(target).is_some() {
                     let (m, t) = (me.clone(), target.clone());
                     v.push(Item::action(t!("Yeni sekmede aç"), icon(L::Plus), move |w, cx| {
-                        let _ = m.update(cx, |ws, cx| ws.open_bookmark(&t, true, w, cx));
+                        let _ = m.update(cx, |ws, cx| ws.open_bookmark(&t, Some(false), w, cx));
                     }));
                 }
             }
@@ -609,7 +610,7 @@ fn bookmark_items(me: WeakEntity<Workspace>, list: &[Bookmark]) -> Vec<Item> {
                 let (m, t) = (me.clone(), target.clone());
                 let icon = if bookmarks::local_path(target).is_some() { MenuIcon::Lucide(L::Folder) } else { MenuIcon::Lucide(L::Globe) };
                 Item::action(name.clone(), icon, move |w, cx| {
-                    let _ = m.update(cx, |ws, cx| ws.open_bookmark(&t, false, w, cx));
+                    let _ = m.update(cx, |ws, cx| ws.open_bookmark(&t, None, w, cx));
                 })
             }
             Bookmark::Folder { name, children } => Item::sub(name.clone(), MenuIcon::Lucide(L::Folder), bookmark_items(me.clone(), children)),

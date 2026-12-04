@@ -130,12 +130,20 @@ pub(crate) fn load_cursor(style: CursorStyle) -> Option<HCURSOR> {
     )
 }
 
-/// This function is used to configure the dark mode for the window built-in title bar.
+/// The light / dark the app chose for its windows' frames and backdrops, when it is not the system's: 0 the system's, 1 light,
+/// 2 dark. See [`crate::set_frame_dark`].
+pub(crate) static FRAME_DARK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// This function is used to configure the dark mode for the window built-in title bar (and the system backdrop's tint). The app's
+/// own choice ([`crate::set_frame_dark`]) wins over the system's appearance: a light app on a dark Windows got dark menus, black
+/// before their first frame and a dark-tinted material after it.
 pub(crate) fn configure_dwm_dark_mode(hwnd: HWND, appearance: WindowAppearance) {
-    let dark_mode_enabled: BOOL = match appearance {
-        WindowAppearance::Dark | WindowAppearance::VibrantDark => true.into(),
-        WindowAppearance::Light | WindowAppearance::VibrantLight => false.into(),
+    let dark = match FRAME_DARK.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => matches!(appearance, WindowAppearance::Dark | WindowAppearance::VibrantDark),
     };
+    let dark_mode_enabled: BOOL = dark.into();
     unsafe {
         DwmSetWindowAttribute(
             hwnd,

@@ -56,6 +56,28 @@ pub fn has_verb(p: &Path, verb: &str) -> bool {
     })
 }
 
+/// Whether the file's type has a drop handler (`shellex\DropHandler` of the class Windows opens it with, the user's choice
+/// included): the shell then takes files dropped ON such a file, as Explorer does. A Python script runs with them (the Python
+/// launcher's handler), a zip takes them in, a `.vbs` or `.js` gets them as arguments. Registry reads only.
+pub fn has_drop_handler(p: &Path) -> bool {
+    use windows::Win32::System::Registry::{HKEY, KEY_READ, RegCloseKey, RegOpenKeyExW};
+    use windows::Win32::UI::Shell::{ASSOCF_NONE, ASSOCKEY_SHELLEXECCLASS, AssocQueryKeyW};
+    let Some(ext) = p.extension().map(|e| format!(".{}", e.to_string_lossy())) else { return false };
+    let ext = wide(&ext);
+    // SAFETY: the string ends in a zero; every key opened here is closed before returning
+    unsafe {
+        let Ok(class) = AssocQueryKeyW(ASSOCF_NONE, ASSOCKEY_SHELLEXECCLASS, PCWSTR(ext.as_ptr()), PCWSTR::null()) else { return false };
+        let sub = wide(r"shellex\DropHandler");
+        let mut handler = HKEY::default();
+        let found = RegOpenKeyExW(class, PCWSTR(sub.as_ptr()), None, KEY_READ, &mut handler).is_ok();
+        if found {
+            let _ = RegCloseKey(handler);
+        }
+        let _ = RegCloseKey(class);
+        found
+    }
+}
+
 pub fn set_wallpaper(path: &Path) -> anyhow::Result<()> {
     let mut w = wide(path);
     unsafe {
@@ -96,6 +118,15 @@ pub fn install_font_for_user(path: &Path) -> anyhow::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_type_with_a_drop_handler_takes_files_dropped_on_it() {
+        // (every Windows registers one for programs and batch files: they are started with the files)
+        assert!(has_drop_handler(Path::new(r"C:\x\tool.exe")));
+        assert!(has_drop_handler(Path::new(r"C:\x\job.BAT")));
+        assert!(!has_drop_handler(Path::new(r"C:\x\notes.rf-no-such-type")));
+        assert!(!has_drop_handler(Path::new(r"C:\x\no-extension")));
+    }
 
     #[test]
     fn a_verb_is_found_only_when_the_type_has_it() {

@@ -108,6 +108,9 @@ pub struct Shared {
     chord_held: AtomicBool,
     /// Masks the system refused (the key could not be sent).
     mask_failed: AtomicU32,
+    /// How many events the layer's own hook has been called for, across the layer's lifetime: counted by the callback, read against
+    /// the canary's count at the beats (a count that only grows; see `service.rs`'s fourth check).
+    hook_events: AtomicU64,
     queue: Queue,
     /// The thread that reads the queue; woken by every post.
     waker: OnceLock<Thread>,
@@ -130,6 +133,7 @@ impl Shared {
             believed: AtomicU8::new(0),
             chord_held: AtomicBool::new(false),
             mask_failed: AtomicU32::new(0),
+            hook_events: AtomicU64::new(0),
             queue: Queue::new(),
             waker: OnceLock::new(),
         }
@@ -284,6 +288,16 @@ impl Shared {
 
     pub fn note_mask_failed(&self) {
         self.mask_failed.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The hook callback was called: one more event it saw. Called on the hook thread, once per event.
+    pub fn note_hook_called(&self) {
+        self.hook_events.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// How many events the layer's own hook has been called for, across the layer's lifetime.
+    pub fn hook_events(&self) -> u64 {
+        self.hook_events.load(Ordering::Relaxed)
     }
 }
 

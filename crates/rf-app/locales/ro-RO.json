@@ -2511,5 +2511,13 @@
  "e0782fe3": "Unitățile de rețea (partajări SMB) sunt indexate dacă le alegeți aici: modificările sunt urmărite, iar indexul este reparcurs din când în când. Dacă nu alegeți nicio unitate, unitățile locale sunt indexate automat.",
  "c37c3a51": "Căutare peste tot",
  "3aae437a": "Pictogramele din zona de notificare a insulei din dreapta își păstrează mărimea obișnuită și stau pe două rânduri: în aceeași lățime încap de două ori mai multe. Se aplică doar pictogramelor de programe afișate pe insulă, nu și celor din panoul ^ sau indicatorilor proprii Windows (rețea, sunet, securitate).",
- "2e8c7ea1": "Pictogramele zonei de notificare din insula din dreapta sunt mai apropiate; în același spațiu încap mai multe pictograme. Se aplică doar pictogramelor de programe afișate pe insulă, nu și celor din panoul ^ sau indicatorilor proprii Windows (rețea, sunet, securitate)."
+ "2e8c7ea1": "Pictogramele zonei de notificare din insula din dreapta sunt mai apropiate; în același spațiu încap mai multe pictograme. Se aplică doar pictogramelor de programe afișate pe insulă, nu și celor din panoul ^ sau indicatorilor proprii Windows (rețea, sunet, securitate).",
+ "8b74d71b": "Foldere din cloud",
+ "2716175c": "Folderele din cloud precum OneDrive se aleg aici: un folder ales primește un index propriu, iar unul neales este omis la parcurgerea unității sale.",
+ "89ba9e89": "Afișați miniaturi și în aspectul Listă",
+ "1c183f80": "Panou dublu: folderele ambelor panouri în filă",
+ "7cf1d9e4": "Afișează insignele pe care aplicațiile le pun pe butoanele din bara de activități",
+ "85389958": "Numărul de mesaje necitite ale unei conversații, de exemplu, apare pe pictograma ei din Dock. Necesită pictogramele din bara de sistem; o aplicație care rula deja își arată insigna după repornire.",
+ "9abb8662": "O filă cu panou dublu afișează în titlu folderele ambelor panouri, întâi pe cel din stânga; partea panoului activ este evidențiată",
+ "551b5dda": "Această fereastră este sesiunea „{name}”: Salvare o actualizează cu filele acestei ferestre. Scrieți alt nume pentru a salva o sesiune nouă."
 }

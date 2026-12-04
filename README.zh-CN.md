@@ -13,7 +13,7 @@
 
 <p align="center"><sub>本文为译文，以英文版 <a href="README.md">README</a> 为准。</sub></p>
 
-<img alt="rustyfiles：一款永不卡在磁盘上的 Windows 和 macOS 文件管理器。使用 Rust 编写。图中为 rustyfiles 窗口显示一个含 100,000 个文件的文件夹，打开耗时 281 毫秒" src="docs/readme/cover.png" width="100%">
+<img alt="rustyfiles：一款永不卡在磁盘上的 Windows 和 macOS 文件管理器。使用 Rust 编写。图中为 rustyfiles 窗口显示一个含 100,000 个文件的文件夹，打开耗时 105 毫秒" src="docs/readme/cover.png" width="100%">
 
 <p align="center">
   <b>一款永不等待磁盘的文件管理器。</b><br>
@@ -36,7 +36,10 @@
   <br>
   <a href="https://rustyfiles.com"><img alt="官方网站" src="https://img.shields.io/badge/rustyfiles.com-232326?style=flat-square&logo=googlechrome&logoColor=white"></a>
   <a href="https://discord.gg/K2banZ36zJ"><img alt="加入 Discord" src="https://img.shields.io/badge/Discord-5865F2?style=flat-square&logo=discord&logoColor=white"></a>
+  <a href="https://github.com/sponsors/gelenmedya"><img alt="在 GitHub 上赞助" src="https://img.shields.io/badge/Sponsor-EA4AAA?style=flat-square&logo=githubsponsors&logoColor=white"></a>
   <a href="https://www.buymeacoffee.com/ozerguzel"><img alt="请我喝杯咖啡" src="https://img.shields.io/badge/Buy_me_a_coffee-FFDD00?style=flat-square&logo=buymeacoffee&logoColor=black"></a>
+  <br>
+  <sub>由一个人开发。如果 rustyfiles 成为你每天使用的文件管理器，请考虑支持它。</sub>
 </p>
 
 <table>
@@ -49,7 +52,7 @@
     <td width="33%" valign="top">
       <b>资源管理器的工作，做得更快</b><br>
       标签页、双窗格、将压缩包视为文件夹、用于即时搜索的名称索引、批量重命名、撤销，
-      以及自研的复制引擎：处理小文件时快 14 倍。
+      以及自研的复制引擎：处理小文件时快 17 倍。
     </td>
     <td width="33%" valign="top">
       <b>免费，而且属于你</b><br>
@@ -68,32 +71,28 @@
 
 ## 速度有多快
 
-<img alt="速度测试图，以 rustyfiles 列表的形式呈现：打开含 100,000 个文件的文件夹，rustyfiles 耗时 281 毫秒，文件资源管理器耗时 2,318 毫秒（快 8 倍）；含 2,000 张图片的文件夹，rustyfiles 为 278 毫秒，文件资源管理器为 2,177 毫秒（8 倍）；复制 10,000 个小文件，rustyfiles 为 1.8 秒，文件资源管理器为 25.6 秒（14 倍）；解压含 10,000 个文件的 ZIP，rustyfiles 为 3.6 秒，文件资源管理器为 32.4 秒（9 倍）" src="docs/readme/speed.png" width="100%">
+<img alt="打开文件夹：rustyfiles 与文件资源管理器、Files、Arke 和 Sigma 的对比" src="docs/readme/compare-speed.png" width="100%">
 
-打开含 100,000 个文件的文件夹只需 281 毫秒（文件资源管理器：2.3 秒）。这些数字来自应用内置的速度测试，
-即 设置 › 速度测试，你可以在自己的电脑上亲自验证。
+打开含 100,000 个文件的文件夹，rustyfiles 在后台运行时（设置 › 高级）只需 105 毫秒，从应用冷启动开始也只需 211 毫秒；
+文件资源管理器需要 1.15 秒。这些数字来自应用内置的速度测试，即 设置 › 速度测试，你可以在自己的电脑上亲自验证。
 
 <details>
 <summary><b>每项测量及其测量方法</b></summary>
 
 #### 打开文件夹
 
-从启动应用到文件夹列表完全静止的时间，在新窗口中测得，文件夹已位于操作系统的文件缓存中。
-预热后运行三次，取中位数。
+从启动应用到文件夹列表完全静止的时间，在新窗口中测得。预热后运行三次，取中位数；对每个应用来说，文件夹和程序都已位于 Windows 的文件缓存中。“后台运行”：应用的进程已经在运行，rustyfiles、Arke 和 Files 默认都会让进程常驻（rustyfiles：设置 › 高级 › 关闭窗口后在后台继续运行）。“从零启动”：测试时该应用没有任何进程在运行。
 
-| 文件夹 | rustyfiles | 文件资源管理器 | [Files](https://files.community) |
-|---|--:|--:|--:|
-| 空文件夹 | 281 ms | 1,006 ms | 813 ms |
-| 1,000 个文件 | 284 ms | 2,214 ms | 1,893 ms |
-| 10,000 个文件 | 286 ms | 2,221 ms | 1,053 ms |
-| 100,000 个文件 | 281 ms | 2,318 ms | 4,069 ms |
-| 2,000 张图片（缩略图） | 278 ms | 2,177 ms | 1,075 ms |
-| 列出 10,000 个文件后的内存占用 | 39 MB | 69 MB | 204 MB |
+| 文件夹 | rustyfiles（后台运行） | rustyfiles（从零启动） | 文件资源管理器 | [Files](https://files.community)（后台运行） | [Arke](https://github.com/Koimsurai/Arke)（后台运行） | Arke（从零启动） | [Explorer++](https://explorerplusplus.com) | [Double Commander](https://doublecmd.sourceforge.io) |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|
+| 空文件夹 | **57 ms** | 198 ms | 973 ms | 471 ms | 95 ms | 348 ms | 494 ms | 544 ms |
+| 1,000 个文件 | 96 ms | 209 ms | 1,147 ms | 1,444 ms | **76 ms** | 334 ms | 824 ms | 590 ms |
+| 10,000 个文件 | 93 ms | 221 ms | 1,088 ms | 878 ms | **77 ms** | 336 ms | 1,986 ms | 589 ms |
+| 100,000 个文件 | **105 ms** | 211 ms | 1,148 ms | 3,661 ms | 107 ms | 358 ms | 14,913 ms | 1,395 ms |
+| 2,000 张图片 | 99 ms | 201 ms | 1,152 ms | 1,230 ms | **91 ms** | 352 ms | 839 ms | 548 ms |
+| 列出 100,000 个文件后的内存占用 | 52 MB | 62 MB | 87 MB | 301 MB | 51 MB | 64 MB | 226 MB | 140 MB |
 
-测量于同一台机器（Ryzen 7 9800X3D，NVMe SSD，Windows 11），时间为 2026-11-16，所用版本为 rustyfiles
-0.8.6 与 Files 4.3。rustyfiles 与资源管理器各自启动了新进程。Files 原本已在后台运行，因此其时间并非冷启动的时间；
-它还会分步填充列表，计时直到画面不再变化为止。内存为私有工作集，即任务管理器显示的数值。
-开启“保持在后台运行”时，新的 rustyfiles 窗口不会启动新进程，显示已列出的文件夹用时 93–168 毫秒（2026-11-06，较早的版本）。
+[Sigma File Manager](https://github.com/aleksey-hoffman/sigma-file-manager) 的启动用时为 346 毫秒；它无法指定要打开哪个文件夹，所以没有单独的一行。测量于同一台机器（Ryzen 7 9800X3D，32 GB，NVMe SSD，Windows 11），时间为 2026-12-02，所用版本为 rustyfiles 1.0.7、Files 4.3、Arke 0.11，Explorer++ 与 Double Commander 为当前发布版本。内存为窗口自身进程的私有工作集（任务管理器显示的数值）；对于有多个进程的应用，只统计这一个进程。
 
 #### 一个不断变化的 100,000 个文件的文件夹
 
@@ -172,21 +171,31 @@ rustyfiles 运行期间，文件夹监视器会保持索引为最新；两次运
 | 400 MB 固实压缩 | 0.95 s | **0.21 s**（4.5×） |
 | 400 MB，520 个文件 | 1.03 s | **0.063 s**（16×） |
 
-#### 复制与解压
+#### 复制
 
-将我们自研的引擎与 Windows 自带的进行对比（rustyfiles 0.8.6，2026-11-16）：
+<img alt="复制：rustyfiles 与文件资源管理器、robocopy、FastCopy 和 TeraCopy 的对比" src="docs/readme/copy-speed.png" width="100%">
 
-| | Windows | rustyfiles |
+从一块 NVMe SSD 复制到另一块（C: 到 E:），每个工具都计时到它显示完成为止，取三次的中位数：
+
+|  | rustyfiles | 文件资源管理器 / Files（Windows 自带引擎） | robocopy /MT:16 | FastCopy 5.12 | TeraCopy |
+|---|--:|--:|--:|--:|--:|
+| 10,000 个小文件（40 MB） | **1.0 s** | 17.0 s | **1.0 s** | 5.1 s | 5.3 s |
+| 150 张照片和视频片段（3.3 GB） | **0.70 s** | 1.32 s | 0.82 s | 0.98 s | 3.02 s |
+| 一个 4.3 GB 的文件 | 1.53 s | 1.92 s | 1.66 s | **1.35 s** | 3.41 s |
+| 10,000 个小文件，复制到无 DRAM 的 SSD（exFAT） | 3.9 s | 44.9 s | **2.0 s** | 32.5 s | 17.4 s |
+
+在机械硬盘上（包括 USB 硬盘盒中的），rustyfiles 与文件资源管理器一样，一次只复制一个文件。
+
+#### 删除与解压
+
+|  | rustyfiles | Windows 自带引擎（文件资源管理器） |
 |---|--:|--:|
-| 复制 100 个文件夹中的 10,000 个小文件（41 MB） | 25.6 s | **1.8 s**（14×） |
-| 复制一个 1 GB 的文件 | 0.61 s | 0.44 s |
-| 解压含 10,000 个文件的 ZIP | 32.4 s | **3.6 s**（9×） |
+| 将 20,000 个文件移到回收站 | **0.03 s** | 2.7 s |
+| 解压含 10,000 个文件的 ZIP | **3.2 s** | 26.2 s |
 
-复制时会将小文件分散到多个文件夹中，因为多个线程同时写入同一文件夹时会相互等待；单个大文件的速度受限于磁盘，而非引擎。
-它自行处理文件名冲突（替换、跳过或两者都保留），支持暂停与继续，可以逐字节校验每次复制，还能限制速度。
-复制测试脚本为 `crates/rf-win/examples/copybench.rs`。
+复制引擎自行处理文件名冲突（替换、跳过或两者都保留），支持暂停与继续，可以逐字节校验每次复制，还能限制速度。复制测试脚本为 `crates/rf-win/examples/copybench.rs`。
 
-所有数字：均来自同一台机器（Ryzen 7 9800X3D，NVMe SSD，Windows 11），2026 年 11 月。
+所有数字：均来自同一台机器（Ryzen 7 9800X3D，32 GB，NVMe SSD，Windows 11），2026 年 11 月和 12 月。
 
 </details>
 

@@ -2511,5 +2511,13 @@
  "e0782fe3": "Sieťové jednotky (zdieľania SMB) sa indexujú, ak sa vyberú tu: zmeny sa sledujú a index sa čas od času znova prejde. Ak nie je vybraná žiadna jednotka, lokálne jednotky sa indexujú automaticky.",
  "c37c3a51": "Hľadať všade",
  "3aae437a": "Ikony oblasti oznámení v pravom ostrove si zachovajú obvyklú veľkosť a stoja v dvoch riadkoch: do rovnakej šírky sa zmestí dvakrát viac. Platí len pre ikony programov zobrazené na ostrove, nie pre tie na paneli ^ ani pre vlastné indikátory Windows (sieť, zvuk, zabezpečenie).",
- "2e8c7ea1": "Ikony oblasti oznámení na pravom ostrove sú bližšie k sebe; na rovnaké miesto sa zmestí viac ikon. Platí len pre ikony programov zobrazené na ostrove, nie pre tie na paneli ^ ani pre vlastné indikátory Windows (sieť, zvuk, zabezpečenie)."
+ "2e8c7ea1": "Ikony oblasti oznámení na pravom ostrove sú bližšie k sebe; na rovnaké miesto sa zmestí viac ikon. Platí len pre ikony programov zobrazené na ostrove, nie pre tie na paneli ^ ani pre vlastné indikátory Windows (sieť, zvuk, zabezpečenie).",
+ "8b74d71b": "Cloudové priečinky",
+ "2716175c": "Cloudové priečinky, ako je OneDrive, sa vyberajú tu: vybraný priečinok dostane vlastný index a nevybraný sa pri prechádzaní jeho disku vynechá.",
+ "89ba9e89": "Zobraziť miniatúry aj v rozložení Zoznam",
+ "1c183f80": "Dvojitý panel: priečinky oboch panelov na karte",
+ "7cf1d9e4": "Zobrazovať odznaky, ktoré aplikácie dávajú na svoje tlačidlá na paneli úloh",
+ "85389958": "Počet neprečítaných správ chatu sa napríklad zobrazí na jeho ikone v Docku. Vyžaduje ikony oznamovacej oblasti; aplikácia, ktorá už bežala, zobrazí odznak po reštarte.",
+ "9abb8662": "Karta s dvojitým panelom zobrazuje v názve priečinky oboch panelov, najprv ľavého; časť aktívneho panela je zvýraznená",
+ "551b5dda": "Toto okno je relácia „{name}“: Uložiť ju aktualizuje kartami tohto okna. Ak chcete uložiť novú reláciu, zadajte iný názov."
 }

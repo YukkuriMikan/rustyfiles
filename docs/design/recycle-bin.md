@@ -39,13 +39,10 @@ them: every one is a new menu entry, button or field, and nothing runs at start-
 * A row shows the shell's own icon for the item's stored copy (`$R...` keeps the extension, so a zip gets the zip icon), through the
   shared icon cache the folder list uses; the glyph (tinted as in the folder list) is drawn until the icon has arrived.
 
-**Not run:** the real `delete` verb on a real bin (the rule was never to delete anything in the user's real bin). What is
-unknown: how the bin's verb treats `SEE_MASK_FLAG_NO_UI`. Three outcomes are possible: it skips its own "are you sure" (what we
-want); it ignores the flag and asks (a second question, shown by the shell with no owner window, so it may sit behind the app);
-or it refuses because it may not ask (every deletion then ends as "N öğe silinemedi": a safe failure, but the feature does
-nothing). The environment variable `RUSTYFILES_BIN_DELETE_SHELL_UI=1` leaves the flag out, so the first live run can try both
-without a rebuild. Also unknown: whether a failure of one item (in use) makes the verb return an error or silently skip it (both are
-handled: the report counts what is left).
+**Run (2026-12-03, issue 870):** the bin's `delete` verb IGNORES `SEE_MASK_FLAG_NO_UI` and asks again in a window of its own, with
+no owner, so it may sit behind the app (the report: "an empty dialog, frozen"). The deletion now goes through the shell's file engine
+(`IFileOperation::DeleteItems` on the bin's own items, `FOF_NOCONFIRMATION`), owned by the app's window like every other file
+operation: our dialog is the only question. A failure of one item (in use) is counted by the report from what is left.
 
 ## (b) The bin's own settings
 

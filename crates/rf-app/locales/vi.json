@@ -2511,5 +2511,13 @@
  "e0782fe3": "Ổ đĩa mạng (thư mục chia sẻ SMB) được lập chỉ mục khi được chọn tại đây: các thay đổi được theo dõi và chỉ mục được quét lại định kỳ. Khi không chọn ổ đĩa nào, ổ đĩa cục bộ sẽ được lập chỉ mục tự động.",
  "c37c3a51": "Tìm kiếm ở mọi nơi",
  "3aae437a": "Các biểu tượng khay ở đảo bên phải giữ kích thước thường và xếp thành hai hàng: cùng chiều rộng chứa được gấp đôi. Chỉ áp dụng cho biểu tượng chương trình hiện trên đảo, không áp dụng cho các biểu tượng trong bảng ^ hay chỉ báo riêng của Windows (mạng, âm thanh, bảo mật).",
- "2e8c7ea1": "Các biểu tượng khay hệ thống của đảo bên phải nằm gần nhau hơn; nhiều biểu tượng hơn vừa trong cùng một khoảng trống. Chỉ áp dụng cho biểu tượng chương trình hiện trên đảo, không áp dụng cho các biểu tượng trong bảng ^ hay chỉ báo riêng của Windows (mạng, âm thanh, bảo mật)."
+ "2e8c7ea1": "Các biểu tượng khay hệ thống của đảo bên phải nằm gần nhau hơn; nhiều biểu tượng hơn vừa trong cùng một khoảng trống. Chỉ áp dụng cho biểu tượng chương trình hiện trên đảo, không áp dụng cho các biểu tượng trong bảng ^ hay chỉ báo riêng của Windows (mạng, âm thanh, bảo mật).",
+ "8b74d71b": "Thư mục đám mây",
+ "2716175c": "Chọn các thư mục đám mây như OneDrive tại đây: thư mục được chọn có chỉ mục riêng, còn thư mục không được chọn sẽ bị bỏ qua khi quét ổ đĩa của nó.",
+ "89ba9e89": "Hiện hình xem trước cả trong bố cục Danh sách",
+ "1c183f80": "Chế độ hai ngăn: thư mục của cả hai ngăn trên tab",
+ "7cf1d9e4": "Hiện huy hiệu mà ứng dụng đặt trên nút thanh tác vụ của chúng",
+ "85389958": "Ví dụ, số tin nhắn chưa đọc của một cuộc trò chuyện hiện trên biểu tượng của nó trong Dock. Cần biểu tượng khay; ứng dụng đã chạy từ trước sẽ hiện huy hiệu sau khi khởi động lại.",
+ "9abb8662": "Tab hai ngăn hiển thị thư mục của cả hai ngăn trong tiêu đề, ngăn trái trước; phần của ngăn đang chọn được làm nổi bật",
+ "551b5dda": "Cửa sổ này là phiên “{name}”: Lưu sẽ cập nhật phiên bằng các tab của cửa sổ này. Nhập tên khác để lưu một phiên mới."
 }

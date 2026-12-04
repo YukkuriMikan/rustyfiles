@@ -61,6 +61,10 @@ pub struct FakeWorld {
     /// Windows whose `hide` is accepted and takes effect only at the next `wait_hidden` (a moment later).
     pub hide_late: Vec<isize>,
     queued_hides: Vec<Target>,
+    /// Windows whose `hide` takes effect only after the wait for it gave up: they are hidden at the next look (Explorer was busy
+    /// showing them for another dock's restore).
+    pub hide_after_wait: Vec<isize>,
+    queued_after_wait: Vec<Target>,
     /// What the dock was last told its band is (`None`: it was not told, or it was given back).
     pub dock_edge: Option<[i32; 4]>,
     /// How many `dock_edge_ready` looks answer "not yet" after the dock was told, before it has let go.
@@ -109,6 +113,8 @@ impl FakeWorld {
             queued_shows: vec![],
             hide_lost: vec![],
             hide_late: vec![],
+            hide_after_wait: vec![],
+            queued_after_wait: vec![],
             queued_hides: vec![],
             dock_edge: None,
             dock_release_after: 0,
@@ -169,6 +175,9 @@ impl HideWorld for FakeWorld {
     }
     fn list_taskbars(&mut self) -> Result<Vec<LiveWindow>, String> {
         self.calls.push("list".into());
+        for t in std::mem::take(&mut self.queued_after_wait) {
+            let _ = set_visible(&self.desktop, &t, false);
+        }
         if self.list_fails { Err("cannot list".into()) } else { Ok(self.desktop.borrow().clone()) }
     }
     fn hide(&mut self, t: &Target) -> Result<(), String> {
@@ -178,6 +187,10 @@ impl HideWorld for FakeWorld {
         }
         // Like the real, queued call: `Ok` says "asked", the window changes later or never.
         if self.hide_lost.contains(&t.handle) {
+            return Ok(());
+        }
+        if self.hide_after_wait.contains(&t.handle) {
+            self.queued_after_wait.push(t.clone());
             return Ok(());
         }
         if self.hide_late.contains(&t.handle) {

@@ -105,17 +105,26 @@ impl<W: TrayWindow, B: Broadcast> Lifecycle<W, B> {
             return TickWork::default();
         }
         self.ticks = self.ticks.wrapping_add(1);
-        let mut work = TickWork::default();
-        if !self.window.is_first() {
-            self.window.raise();
-            work.raised = true;
-        }
+        let mut work = TickWork { raised: self.keep_first(), ..TickWork::default() };
         if self.ticks.is_multiple_of(MIRROR_EVERY) {
             self.window.mirror(explorer_tray);
             work.mirrored = true;
         }
         work.sweep = self.ticks.is_multiple_of(SWEEP_EVERY);
         work
+    }
+
+    /// Puts ours back in front of Explorer's when it is not the first `Shell_TrayWnd`; says whether it had to. Asked by the tick and
+    /// after every request passed on to Explorer: Explorer raises its own window while it handles one, and a program that sends the
+    /// next request at once (`NIM_DELETE` and then `NIM_ADD`, the way Electron and others answer `TaskbarCreated`) found Explorer's
+    /// window first and talked past the host. The icon was Explorer's only and never showed in the dock (Discord, after the dock's
+    /// switch was turned off and on).
+    pub fn keep_first(&mut self) -> bool {
+        if !self.started || self.window.is_first() {
+            return false;
+        }
+        self.window.raise();
+        true
     }
 
     /// Explorer made its taskbar again (`TaskbarCreated` reached us): its window may be on top now, and its rectangles are new.
@@ -266,6 +275,23 @@ mod tests {
         assert!(t.raised);
         assert_eq!(*log.lock(), vec!["window raised"]);
         assert!(l.tick(None) == TickWork::default(), "raised once, first now");
+    }
+
+    #[test]
+    fn keeping_first_raises_only_a_started_window_that_lost_the_place() {
+        let log = new_log();
+        let (mut l, w) = make(&log, false);
+        w.set_first(false);
+        assert!(!l.keep_first(), "not started: nothing to keep in front");
+        l.start(None).unwrap();
+        log.lock().clear();
+        w.set_first(true);
+        assert!(!l.keep_first());
+        assert!(log.lock().is_empty());
+        w.set_first(false);
+        assert!(l.keep_first());
+        assert_eq!(*log.lock(), vec!["window raised"]);
+        assert!(!l.keep_first(), "first again after the raise");
     }
 
     #[test]

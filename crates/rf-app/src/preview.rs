@@ -919,10 +919,12 @@ impl Preview {
             if !e.is_dir() && is_text_like(e) && e.size > 0 && !e.is_cloud_placeholder() && (!in_archive || e.size <= crate::archive_view::PREVIEW_EXTRACT_MAX) {
                 let path = path.clone();
                 let p2 = path.clone();
+                let md = is_markdown(e);
                 let read = cx.background_spawn(async move {
                     // inside an archive: the extracted copy (small members only)
                     let real = if p2.exists() { Some(p2) } else { crate::archive_view::real_copy(&p2) };
-                    real.and_then(|r| read_text_head(&r))
+                    // (Markdown without HTML blocks: they close the app, see `html_blocks_as_text`)
+                    real.and_then(|r| read_text_head(&r)).map(|t| if md { crate::look::viewers::markdown::html_blocks_as_text(&t) } else { t })
                 });
                 self._task = Some(cx.spawn(async move |this, cx| {
                     let text = read.await;

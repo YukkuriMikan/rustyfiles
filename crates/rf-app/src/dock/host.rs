@@ -1669,6 +1669,7 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
     if was_on.is_some_and(|was_on| switch_stops(was_on, fresh.dock_enabled)) {
         log::info!("dock: the switch is off in the settings file; stopping");
         crate::shell::exits::log_exit(crate::shell::exits::Exit::SwitchOff, "");
+        crate::shell::taskbar_hide::release_autohide_now();
         shutdown(cx);
         return;
     }
@@ -1870,6 +1871,7 @@ pub fn shutdown(cx: &mut App) {
         return;
     }
     super::corners::stop(cx);
+    super::bin_feed::stop(cx);
     let mut host = cx.remove_global::<Host>();
     // the news the Settings page read about the parts goes with the dock
     super::parts_status::stop();
@@ -2064,6 +2066,8 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
     sync_autohide(cx);
     // the screen's bottom corners: Start and Show desktop
     super::corners::start(cx);
+    // the Recycle Bin's icon follows the bin
+    super::bin_feed::start(cx);
     // the thin dock (the setting's switch; nothing runs when it is off)
     super::thin::start(cx);
     // The other programs' tray icons (nothing at all without a tray source: see tray_source.rs). After the setup job above has been queued:
@@ -2128,6 +2132,7 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
                 match control::parse_command(&line) {
                     Command::Stop => {
                         crate::shell::exits::log_exit(crate::shell::exits::Exit::StopMessage, "");
+                        crate::shell::taskbar_hide::release_autohide_now();
                         cx.update(shutdown);
                         break;
                     }

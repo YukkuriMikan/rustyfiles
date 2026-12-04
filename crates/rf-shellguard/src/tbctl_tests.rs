@@ -110,6 +110,21 @@ fn nothing_is_hidden_when_explorer_has_no_visible_taskbar_yet_and_a_later_tick_d
 }
 
 #[test]
+fn a_taskbar_hidden_only_after_the_wait_gave_up_is_taken_on_at_the_next_look() {
+    // during an update the old dock's restore still showed the taskbar while the new dock hid it: the hide landed late
+    let (mut c, mut w) = (ctl(), world());
+    w.hide_after_wait = vec![0x1001];
+    on(&mut c, &mut w);
+    assert_eq!(c.status(), Status::Hidden(1), "only the secondary was confirmed");
+    c.tick(&mut w);
+    assert_eq!(c.status(), Status::Hidden(2), "the primary, hidden by now, is ours too");
+    assert!(w.lines.iter().any(|l| l.contains("taken on as ours")), "{:?}", w.lines);
+    // and it is shown again with the other one when the dock lets go
+    c.set_wanted(&mut w, false);
+    assert_eq!(visible_handles(&w.desktop), vec![0x1001, 0x1002]);
+}
+
+#[test]
 fn a_taskbar_that_was_already_hidden_by_something_else_is_not_ours_to_show() {
     let (mut c, mut w) = (ctl(), world());
     w.desktop.borrow_mut()[1].visible = false;

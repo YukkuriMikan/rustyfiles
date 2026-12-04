@@ -13,7 +13,7 @@
 
 <p align="center"><sub>本文為譯文，以英文版 <a href="README.md">README</a> 為準。</sub></p>
 
-<img alt="rustyfiles：適用於 Windows 與 macOS 的檔案管理員，永不凍結。以 Rust 撰寫。圖中是 rustyfiles 視窗顯示一個有 100,000 個檔案的資料夾，開啟時間為 281 毫秒" src="docs/readme/cover.png" width="100%">
+<img alt="rustyfiles：適用於 Windows 與 macOS 的檔案管理員，永不凍結。以 Rust 撰寫。圖中是 rustyfiles 視窗顯示一個有 100,000 個檔案的資料夾，開啟時間為 105 毫秒" src="docs/readme/cover.png" width="100%">
 
 <p align="center">
   <b>一個永不等待磁碟的檔案管理員。</b><br>
@@ -36,7 +36,10 @@
   <br>
   <a href="https://rustyfiles.com"><img alt="網站" src="https://img.shields.io/badge/rustyfiles.com-232326?style=flat-square&logo=googlechrome&logoColor=white"></a>
   <a href="https://discord.gg/K2banZ36zJ"><img alt="加入 Discord" src="https://img.shields.io/badge/Discord-5865F2?style=flat-square&logo=discord&logoColor=white"></a>
+  <a href="https://github.com/sponsors/gelenmedya"><img alt="在 GitHub 上贊助" src="https://img.shields.io/badge/Sponsor-EA4AAA?style=flat-square&logo=githubsponsors&logoColor=white"></a>
   <a href="https://www.buymeacoffee.com/ozerguzel"><img alt="請我喝杯咖啡" src="https://img.shields.io/badge/Buy_me_a_coffee-FFDD00?style=flat-square&logo=buymeacoffee&logoColor=black"></a>
+  <br>
+  <sub>由一個人開發。如果 rustyfiles 成為你每天使用的檔案管理器，請考慮支持它。</sub>
 </p>
 
 <table>
@@ -49,7 +52,7 @@
     <td width="33%" valign="top">
       <b>Explorer 的工作，做得更快</b><br>
       分頁、雙窗格、把壓縮檔當資料夾、即時搜尋用的名稱索引、批次重新命名、復原，
-      以及它自己的複製引擎：處理小檔案時快 14 倍。
+      以及它自己的複製引擎：處理小檔案時快 17 倍。
     </td>
     <td width="33%" valign="top">
       <b>免費，而且屬於你</b><br>
@@ -68,31 +71,28 @@
 
 ## 速度有多快
 
-<img alt="速度測試以 rustyfiles 清單的形式呈現：開啟一個有 100,000 個檔案的資料夾，rustyfiles 需 281 毫秒，File Explorer 需 2,318 毫秒（快 8 倍）；一個有 2,000 張圖片的資料夾，278 毫秒對 2,177 毫秒（8 倍）；複製 10,000 個小檔案，1.8 秒對 25.6 秒（14 倍）；解壓縮一個有 10,000 個檔案的 ZIP，3.6 秒對 32.4 秒（9 倍）" src="docs/readme/speed.png" width="100%">
+<img alt="開啟資料夾：rustyfiles 與 File Explorer、Files、Arke 和 Sigma 的比較" src="docs/readme/compare-speed.png" width="100%">
 
-開啟一個有 100,000 個檔案的資料夾只需 281 毫秒（File Explorer：2.3 秒）。這些數字來自應用程式內建的速度測試，
-位於 設定 › 速度測試，你可以在自己的電腦上驗證。
+開啟一個有 100,000 個檔案的資料夾，rustyfiles 在背景執行時（設定 › 進階）只需 105 毫秒，從應用程式冷啟動開始也只需 211 毫秒；
+File Explorer 則需要 1.15 秒。這些數字來自應用程式內建的速度測試，位於 設定 › 速度測試，你可以在自己的電腦上驗證。
 
 <details>
 <summary><b>每一項測量，以及測量方式</b></summary>
 
 #### 開啟資料夾
 
-從啟動應用程式到資料夾的清單停止變動的時間，在新視窗中測量，資料夾已在作業系統的檔案快取中。暖機後執行三次，取中位數。
+從啟動應用程式到資料夾的清單停止變動的時間，在新視窗中測量。暖機後執行三次，取中位數；對每個應用程式來說，資料夾與程式都已在 Windows 的檔案快取中。「背景執行」：應用程式的程序已經在執行，rustyfiles、Arke 與 Files 預設都會讓程序常駐（rustyfiles：設定 › 進階 › 關閉視窗後在背景持續執行）。「從零啟動」：測試時該應用程式沒有任何程序在執行。
 
-| 資料夾 | rustyfiles | File Explorer | [Files](https://files.community) |
-|---|--:|--:|--:|
-| 空資料夾 | 281 毫秒 | 1,006 毫秒 | 813 毫秒 |
-| 1,000 個檔案 | 284 毫秒 | 2,214 毫秒 | 1,893 毫秒 |
-| 10,000 個檔案 | 286 毫秒 | 2,221 毫秒 | 1,053 毫秒 |
-| 100,000 個檔案 | 281 毫秒 | 2,318 毫秒 | 4,069 毫秒 |
-| 2,000 張圖片（縮圖） | 278 毫秒 | 2,177 毫秒 | 1,075 毫秒 |
-| 列出 10,000 個檔案後的記憶體 | 39 MB | 69 MB | 204 MB |
+| 資料夾 | rustyfiles（背景執行） | rustyfiles（從零啟動） | File Explorer | [Files](https://files.community)（背景執行） | [Arke](https://github.com/Koimsurai/Arke)（背景執行） | Arke（從零啟動） | [Explorer++](https://explorerplusplus.com) | [Double Commander](https://doublecmd.sourceforge.io) |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|
+| 空資料夾 | **57 毫秒** | 198 毫秒 | 973 毫秒 | 471 毫秒 | 95 毫秒 | 348 毫秒 | 494 毫秒 | 544 毫秒 |
+| 1,000 個檔案 | 96 毫秒 | 209 毫秒 | 1,147 毫秒 | 1,444 毫秒 | **76 毫秒** | 334 毫秒 | 824 毫秒 | 590 毫秒 |
+| 10,000 個檔案 | 93 毫秒 | 221 毫秒 | 1,088 毫秒 | 878 毫秒 | **77 毫秒** | 336 毫秒 | 1,986 毫秒 | 589 毫秒 |
+| 100,000 個檔案 | **105 毫秒** | 211 毫秒 | 1,148 毫秒 | 3,661 毫秒 | 107 毫秒 | 358 毫秒 | 14,913 毫秒 | 1,395 毫秒 |
+| 2,000 張圖片 | 99 毫秒 | 201 毫秒 | 1,152 毫秒 | 1,230 毫秒 | **91 毫秒** | 352 毫秒 | 839 毫秒 | 548 毫秒 |
+| 列出 100,000 個檔案後的記憶體 | 52 MB | 62 MB | 87 MB | 301 MB | 51 MB | 64 MB | 226 MB | 140 MB |
 
-於 2026-11-16 在一台電腦上測量（Ryzen 7 9800X3D、NVMe SSD、Windows 11），使用 rustyfiles
-0.8.6 與 Files 4.3。rustyfiles 與 Explorer 各自啟動新的程序。Files 已在背景執行，因此它的時間並非冷啟動時間；它的清單也是分段填入的，
-時間計算到畫面不再變動為止。記憶體為私有工作集，即工作管理員顯示的數值。開啟「在背景保持執行」時，新的 rustyfiles 視窗不會啟動任何程序，
-並在 93–168 毫秒內顯示已列出的資料夾（2026-11-06，較早的版本）。
+[Sigma File Manager](https://github.com/aleksey-hoffman/sigma-file-manager) 的啟動時間為 346 毫秒；它無法指定要開啟哪個資料夾，因此沒有自己的一列。於 2026-12-02 在一台電腦上測量（Ryzen 7 9800X3D、32 GB、NVMe SSD、Windows 11），使用 rustyfiles 1.0.7、Files 4.3、Arke 0.11，Explorer++ 與 Double Commander 為目前的發行版本。記憶體為視窗本身程序的私有工作集（工作管理員顯示的數值）；對於有多個程序的應用程式，只計算這一個程序。
 
 #### 一個持續變動的 100,000 個檔案資料夾
 
@@ -169,21 +169,31 @@ rustyfiles 會保存本機磁碟的名稱索引，並從索引回答搜尋。在
 | 400 MB 實心（solid） | 0.95 秒 | **0.21 秒**（4.5×） |
 | 400 MB，520 個檔案 | 1.03 秒 | **0.063 秒**（16×） |
 
-#### 複製與解壓縮
+#### 複製
 
-我們自己的引擎對比 Windows 的（rustyfiles 0.8.6，2026-11-16）：
+<img alt="複製：rustyfiles 與 File Explorer、robocopy、FastCopy 和 TeraCopy 的比較" src="docs/readme/copy-speed.png" width="100%">
 
-| | Windows | rustyfiles |
+從一顆 NVMe SSD 複製到另一顆（C: 到 E:），每個工具都計時到它顯示完成為止，取三次的中位數：
+
+|  | rustyfiles | File Explorer / Files（Windows 的引擎） | robocopy /MT:16 | FastCopy 5.12 | TeraCopy |
+|---|--:|--:|--:|--:|--:|
+| 10,000 個小檔案（40 MB） | **1.0 秒** | 17.0 秒 | **1.0 秒** | 5.1 秒 | 5.3 秒 |
+| 150 張照片與影片片段（3.3 GB） | **0.70 秒** | 1.32 秒 | 0.82 秒 | 0.98 秒 | 3.02 秒 |
+| 一個 4.3 GB 的檔案 | 1.53 秒 | 1.92 秒 | 1.66 秒 | **1.35 秒** | 3.41 秒 |
+| 10,000 個小檔案，複製到無 DRAM 的 SSD（exFAT） | 3.9 秒 | 44.9 秒 | **2.0 秒** | 32.5 秒 | 17.4 秒 |
+
+在傳統硬碟上（包括 USB 外接盒中的），rustyfiles 與 File Explorer 一樣，一次只複製一個檔案。
+
+#### 刪除與解壓縮
+
+|  | rustyfiles | Windows 的引擎（File Explorer） |
 |---|--:|--:|
-| 在 100 個資料夾中複製 10,000 個小檔案（41 MB） | 25.6 秒 | **1.8 秒**（14×） |
-| 複製一個 1 GB 檔案 | 0.61 秒 | 0.44 秒 |
-| 解壓縮一個有 10,000 個檔案的 ZIP | 32.4 秒 | **3.6 秒**（9×） |
+| 將 20,000 個檔案移到資源回收筒 | **0.03 秒** | 2.7 秒 |
+| 解壓縮一個有 10,000 個檔案的 ZIP | **3.2 秒** | 26.2 秒 |
 
-複製時會把小檔案分散到多個資料夾，因為同時寫入同一個資料夾的執行緒會彼此等待；單一大檔案的速度受限於磁碟，而非引擎。
-它會自行處理名稱衝突（取代、略過或兩者都保留），可以暫停與繼續，能逐位元組驗證每一次複製，也能限制速度。
-複製測試腳本為 `crates/rf-win/examples/copybench.rs`。
+複製引擎會自行處理名稱衝突（取代、略過或兩者都保留），可以暫停與繼續，能逐位元組驗證每一次複製，也能限制速度。複製測試腳本為 `crates/rf-win/examples/copybench.rs`。
 
-所有數字：同一台電腦（Ryzen 7 9800X3D、NVMe SSD、Windows 11），2026 年 11 月。
+所有數字：同一台電腦（Ryzen 7 9800X3D、32 GB、NVMe SSD、Windows 11），2026 年 11 月與 12 月。
 
 </details>
 

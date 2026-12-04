@@ -36,7 +36,7 @@ fn item(p: &Path) -> anyhow::Result<IShellItem> {
     }
 }
 
-fn new_op(flags: u32) -> anyhow::Result<IFileOperation> {
+pub(crate) fn new_op(flags: u32) -> anyhow::Result<IFileOperation> {
     ensure_com();
     let op: IFileOperation = unsafe { CoCreateInstance(&FileOperation, None, CLSCTX_ALL)? };
     unsafe { op.SetOperationFlags(FILEOPERATION_FLAGS(flags))? };
@@ -95,6 +95,7 @@ pub fn shell_copy(sources: &[PathBuf], dest_dir: &Path, flags: u32) -> anyhow::R
         let dest = item(&dest_dir)?;
         for s in &sources {
             let it = item(s)?;
+            life.beat();
             unsafe { op.CopyItem(&it, &dest, PCWSTR::null(), None)? };
         }
         anyhow::ensure!(perform_tracked(&op, quiet_tracker(), life)?, "the copy was aborted");
@@ -126,6 +127,7 @@ fn transfer_through_engine(kind: Transfer, sources: &[PathBuf], dest_dir: &Path,
             let dest = item(&dest_dir)?;
             for s in &sources {
                 let it = item(s)?;
+                life.beat();
                 unsafe {
                     match kind {
                         Transfer::Copy => op.CopyItem(&it, &dest, PCWSTR::null(), None)?,
@@ -204,6 +206,7 @@ fn delete_through_engine(paths: &[PathBuf], permanent: bool, flags: u32, tracker
             let op = new_op(flags | extra)?;
             for p in &paths {
                 unsafe { op.DeleteItem(&item(p)?, None)? };
+                life.beat();
             }
             perform_tracked(&op, tracker, life)
         })

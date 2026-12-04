@@ -71,7 +71,21 @@ fn rank(f: &Folded, q: &str) -> Option<i32> {
         };
         best = best.max(s);
     }
-    best
+    if best.is_some() {
+        return best;
+    }
+    let tokens: Vec<&str> = q.split_whitespace().collect();
+    if tokens.len() >= 2 {
+        let has_word = |hay: &str, tok: &str| hay.split(|c: char| !c.is_alphanumeric()).any(|w| w.starts_with(tok));
+        if tokens.iter().all(|t| has_word(&f.name, t)) {
+            let page = f.entry.place.is_empty() && !f.entry.launch.is_classic();
+            return Some(260 + if page { PAGE_FIRST } else { 0 });
+        }
+        if tokens.iter().all(|t| has_word(&f.name, t) || f.words.iter().any(|w| has_word(w, t))) {
+            return Some(220);
+        }
+    }
+    None
 }
 
 fn rows_of(all: &[Folded], q: &str, lift: &dyn Fn(&Target) -> i32) -> Vec<Item> {
@@ -235,5 +249,16 @@ mod tests {
     fn what_the_user_opens_often_comes_first() {
         let rows = rows_of(&sample(), &fold("ses"), &|t| if matches!(t, Target::Setting { name, .. } if name == "Ses düzeyi karıştırıcısı") { 500 } else { 0 });
         assert_eq!(rows[0].title, "Ses düzeyi karıştırıcısı");
+    }
+
+    #[test]
+    fn multi_word_queries_match_non_adjacent_title_and_keyword_words() {
+        let all = vec![
+            entry("Add or remove programs", "Apps & features", "uninstall", Launch::Page("SettingsPageAppsSizes".into())),
+            entry("Bluetooth and other devices settings", "", "bluetooth;pairing", Launch::Page("SettingsPageDevices".into())),
+        ];
+        assert_eq!(rows_of(&all, &fold("add remove"), &|_| 0)[0].title, "Add or remove programs");
+        assert_eq!(rows_of(&all, &fold("bluetooth"), &|_| 0)[0].title, "Bluetooth and other devices settings");
+        assert_eq!(rows_of(&all, &fold("bluetooth pairing"), &|_| 0)[0].title, "Bluetooth and other devices settings");
     }
 }

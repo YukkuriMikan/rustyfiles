@@ -73,7 +73,7 @@ impl DiskScan {
             bytes: Arc::new(AtomicU64::new(0)),
         });
         let (tree, done, cancelled, entries, bytes) = (scan.tree.clone(), scan.done.clone(), scan.cancelled.clone(), scan.entries.clone(), scan.bytes.clone());
-        std::thread::Builder::new()
+        if std::thread::Builder::new()
             .name("rf-diskusage".into())
             .spawn(move || {
                 let root = Path::new(&root);
@@ -82,12 +82,18 @@ impl DiskScan {
                 let name = root.file_name().map_or_else(|| root.display().to_string(), |n| n.to_string_lossy().into_owned());
                 let mut node = w.dir(root, name);
                 if !w.cancelled.load(Ordering::Relaxed) {
-                    sort(&mut node);
-                    *tree.lock().unwrap() = Some(node);
+                    sort(&mut node, &w.cancelled);
+                    let mut result = tree.lock().unwrap();
+                    if !w.cancelled.load(Ordering::Relaxed) {
+                        *result = Some(node);
+                    }
                 }
                 done.store(true, Ordering::Release);
             })
-            .ok();
+            .is_err()
+        {
+            scan.done.store(true, Ordering::Release);
+        }
         scan
     }
 
@@ -102,6 +108,10 @@ impl DiskScan {
 
     pub fn bytes(&self) -> u64 {
         self.bytes.load(Ordering::Relaxed)
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
     }
 
     pub fn cancel(&self) {
@@ -128,6 +138,18 @@ impl DiskScan {
                 describe(c, cid, if c.is_rest { path.clone() } else { path.join(&c.name) })
             })
             .collect()
+    }
+}
+
+impl Drop for DiskScan {
+    fn drop(&mut self) {
+        self.cancel();
+        // A completed tree can be large; don't tear it down on the UI thread.
+        if let Some(tree) = self.tree.lock().unwrap().take() {
+            let _ = std::thread::Builder::new()
+                .name("rf-diskusage-cleanup".into())
+                .spawn(move || drop(tree));
+        }
     }
 }
 
@@ -165,9 +187,10 @@ fn find<'a>(root: &'a Node, root_path: &Path, id: &[u32]) -> Option<(&'a Node, P
     Some((n, p))
 }
 
-fn sort(n: &mut Node) {
+fn sort(n: &mut Node, cancelled: &AtomicBool) {
+    if cancelled.load(Ordering::Relaxed) { return; }
     n.children.sort_by(|a, b| b.size.cmp(&a.size));
-    n.children.par_iter_mut().for_each(sort);
+    n.children.par_iter_mut().for_each(|child| sort(child, cancelled));
 }
 
 struct Walk {
@@ -187,6 +210,7 @@ impl Walk {
         let mut files = Vec::new();
         let mut dirs = Vec::new();
         for e in rd.flatten() {
+            if self.cancelled.load(Ordering::Relaxed) { return node; }
             let Ok(m) = std::fs::symlink_metadata(e.path()) else { continue };
             let n = e.file_name().to_string_lossy().into_owned();
             if m.is_dir() {
@@ -218,6 +242,29 @@ impl Walk {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancelling_a_scan_stops_the_worker_and_does_not_publish_partial_results() {
+        let d = std::env::temp_dir().join(format!("rf-mac-du-cancel-{}", std::process::id()));
+        std::fs::create_dir(&d).unwrap();
+        for n in 0..2_000 {
+            std::fs::write(d.join(n.to_string()), b"x").unwrap();
+        }
+        let scan = DiskScan::start(d.display().to_string());
+        scan.cancel();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !scan.is_done() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(scan.is_done());
+        assert!(scan.is_cancelled());
+        // A scheduler may let the walk finish before cancel() runs. In that case the
+        // published tree must be complete, never a partially walked directory.
+        if let Some(root) = scan.item(vec![]) {
+            assert_eq!(root.files, 2_000);
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn sizes_add_up_and_children_come_biggest_first() {

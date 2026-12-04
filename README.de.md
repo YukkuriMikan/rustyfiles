@@ -13,7 +13,7 @@
 
 <p align="center"><sub>Dies ist eine Übersetzung; maßgeblich ist die englische <a href="README.md">README</a>.</sub></p>
 
-<img alt="rustyfiles: ein Dateimanager für Windows und macOS, der nie einfriert. In Rust geschrieben. Dargestellt als rustyfiles-Fenster mit einem Ordner mit 100,000 Dateien, geöffnet in 281 ms" src="docs/readme/cover.png" width="100%">
+<img alt="rustyfiles: ein Dateimanager für Windows und macOS, der nie einfriert. In Rust geschrieben. Dargestellt als rustyfiles-Fenster mit einem Ordner mit 100,000 Dateien, geöffnet in 105 ms" src="docs/readme/cover.png" width="100%">
 
 <p align="center">
   <b>Ein Dateimanager, der nie auf die Festplatte wartet.</b><br>
@@ -36,7 +36,10 @@
   <br>
   <a href="https://rustyfiles.com"><img alt="Website" src="https://img.shields.io/badge/rustyfiles.com-232326?style=flat-square&logo=googlechrome&logoColor=white"></a>
   <a href="https://discord.gg/K2banZ36zJ"><img alt="Dem Discord beitreten" src="https://img.shields.io/badge/Discord-5865F2?style=flat-square&logo=discord&logoColor=white"></a>
+  <a href="https://github.com/sponsors/gelenmedya"><img alt="Auf GitHub sponsern" src="https://img.shields.io/badge/Sponsor-EA4AAA?style=flat-square&logo=githubsponsors&logoColor=white"></a>
   <a href="https://www.buymeacoffee.com/ozerguzel"><img alt="Spendier mir einen Kaffee" src="https://img.shields.io/badge/Buy_me_a_coffee-FFDD00?style=flat-square&logo=buymeacoffee&logoColor=black"></a>
+  <br>
+  <sub>Von einer einzigen Person entwickelt. Wird rustyfiles zum täglichen Dateimanager, hilft jede Unterstützung.</sub>
 </p>
 
 <table>
@@ -49,7 +52,7 @@
     <td width="33%" valign="top">
       <b>Die Arbeit des Explorers, schneller erledigt</b><br>
       Tabs, zwei Fensterbereiche, Archive als Ordner, ein Namensindex für sofortige Suche, Massenumbenennung, Rückgängig,
-      und eine eigene Kopier-Engine: 14-mal schneller bei kleinen Dateien.
+      und eine eigene Kopier-Engine: 17-mal schneller bei kleinen Dateien.
     </td>
     <td width="33%" valign="top">
       <b>Kostenlos und deins</b><br>
@@ -68,32 +71,28 @@
 
 ## Wie schnell
 
-<img alt="Ein Geschwindigkeitstest, dargestellt als rustyfiles-Liste: Das Öffnen eines Ordners mit 100,000 Dateien dauert 281 ms in rustyfiles und 2,318 ms im File Explorer (8-mal schneller); ein Ordner mit 2,000 Bildern 278 ms gegen 2,177 ms (8-mal); Kopieren von 10,000 kleinen Dateien 1.8 s gegen 25.6 s (14-mal); Entpacken eines ZIP mit 10,000 Dateien 3.6 s gegen 32.4 s (9-mal)" src="docs/readme/speed.png" width="100%">
+<img alt="Öffnen von Ordnern: rustyfiles im Vergleich mit File Explorer, Files, Arke und Sigma" src="docs/readme/compare-speed.png" width="100%">
 
-Ein Ordner mit 100,000 Dateien öffnet sich in 281 ms (File Explorer: 2.3 s). Die Zahlen stammen aus dem Geschwindigkeitstest,
-der in die App eingebaut ist, Einstellungen › Geschwindigkeitstest, damit Sie sie auf Ihrem eigenen PC prüfen können.
+Ein Ordner mit 100,000 Dateien öffnet sich in 105 ms, solange rustyfiles im Hintergrund läuft (Einstellungen › Erweitert), und in 211 ms
+bei einem Kaltstart der App; der File Explorer braucht 1.15 s. Die Zahlen stammen aus dem Geschwindigkeitstest, der in die App eingebaut ist, Einstellungen › Geschwindigkeitstest, damit Sie sie auf Ihrem eigenen PC prüfen können.
 
 <details>
 <summary><b>Jede Messung und ihre Methode</b></summary>
 
 #### Öffnen eines Ordners
 
-Zeit vom Start der App, bis die Liste des Ordners stillsteht, in einem neuen Fenster, wobei der Ordner bereits im Dateicache des Betriebssystems liegt. Median aus drei Läufen nach einem Aufwärmlauf.
+Zeit vom Start der App, bis die Liste des Ordners stillsteht, in einem neuen Fenster. Median aus drei Läufen nach einem Aufwärmlauf; der Ordner und die Programme liegen bei jeder App bereits im Dateicache von Windows. „Im Hintergrund“: Der Prozess der App lief bereits, wie ihn rustyfiles, Arke und Files standardmäßig behalten (rustyfiles: Einstellungen › Erweitert › Im Hintergrund weiterlaufen, wenn das Fenster geschlossen wird). „Von Grund auf“: Es lief kein Prozess der App.
 
-| Ordner | rustyfiles | File Explorer | [Files](https://files.community) |
-|---|--:|--:|--:|
-| Leerer Ordner | 281 ms | 1,006 ms | 813 ms |
-| 1,000 Dateien | 284 ms | 2,214 ms | 1,893 ms |
-| 10,000 Dateien | 286 ms | 2,221 ms | 1,053 ms |
-| 100,000 Dateien | 281 ms | 2,318 ms | 4,069 ms |
-| 2,000 Bilder (Vorschaubilder) | 278 ms | 2,177 ms | 1,075 ms |
-| Speicher nach dem Auflisten von 10,000 Dateien | 39 MB | 69 MB | 204 MB |
+| Ordner | rustyfiles, im Hintergrund | rustyfiles, von Grund auf | File Explorer | [Files](https://files.community) (im Hintergrund) | [Arke](https://github.com/Koimsurai/Arke), im Hintergrund | Arke, von Grund auf | [Explorer++](https://explorerplusplus.com) | [Double Commander](https://doublecmd.sourceforge.io) |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|
+| Leerer Ordner | **57 ms** | 198 ms | 973 ms | 471 ms | 95 ms | 348 ms | 494 ms | 544 ms |
+| 1,000 Dateien | 96 ms | 209 ms | 1,147 ms | 1,444 ms | **76 ms** | 334 ms | 824 ms | 590 ms |
+| 10,000 Dateien | 93 ms | 221 ms | 1,088 ms | 878 ms | **77 ms** | 336 ms | 1,986 ms | 589 ms |
+| 100,000 Dateien | **105 ms** | 211 ms | 1,148 ms | 3,661 ms | 107 ms | 358 ms | 14,913 ms | 1,395 ms |
+| 2,000 Bilder | 99 ms | 201 ms | 1,152 ms | 1,230 ms | **91 ms** | 352 ms | 839 ms | 548 ms |
+| Speicher nach dem Auflisten von 100,000 Dateien | 52 MB | 62 MB | 87 MB | 301 MB | 51 MB | 64 MB | 226 MB | 140 MB |
 
-Gemessen auf einem Rechner (Ryzen 7 9800X3D, NVMe-SSD, Windows 11) am 2026-11-16, mit rustyfiles
-0.8.6 und Files 4.3. rustyfiles und der Explorer starteten jeweils einen neuen Prozess. Files lief bereits im Hintergrund,
-daher sind seine Zeiten keine Kaltstarts; außerdem baut es seine Liste schrittweise auf, und die Zeit zählt, bis sich das Bild nicht mehr ändert.
-Der Speicher ist der private Working Set, die Zahl, die der Task-Manager anzeigt. Mit eingeschaltetem „Im Hintergrund weiterlaufen“
-startet ein neues rustyfiles-Fenster keinen Prozess und zeigte einen aufgelisteten Ordner in 93–168 ms (2026-11-06, eine frühere Version).
+[Sigma File Manager](https://github.com/aleksey-hoffman/sigma-file-manager) startet in 346 ms; man kann ihm nicht vorgeben, welchen Ordner es öffnen soll, deshalb hat es keine eigene Zeile. Gemessen auf einem Rechner (Ryzen 7 9800X3D, 32 GB, NVMe-SSD, Windows 11) am 2026-12-02 mit rustyfiles 1.0.7, Files 4.3, Arke 0.11, Explorer++ und Double Commander (aktuelle Versionen). Der Speicher ist der private Working Set des eigenen Prozesses des Fensters (die Zahl des Task-Managers); bei Apps mit mehreren Prozessen zählt nur dieser eine.
 
 #### Ein Ordner mit 100,000 Dateien, der sich ständig ändert
 
@@ -174,22 +173,31 @@ RAR lesen mit [rarchive](https://github.com/gelenmedya/rarchive), unserer eigene
 | 400 MB solid | 0.95 s | **0.21 s** (4.5×) |
 | 400 MB, 520 Dateien | 1.03 s | **0.063 s** (16×) |
 
-#### Kopieren und Entpacken
+#### Kopieren
 
-Unsere eigenen Engines gegen die von Windows (rustyfiles 0.8.6, 2026-11-16):
+<img alt="Kopieren: rustyfiles im Vergleich mit File Explorer, robocopy, FastCopy und TeraCopy" src="docs/readme/copy-speed.png" width="100%">
 
-| | Windows | rustyfiles |
+Von einer NVMe-SSD auf eine andere (C: nach E:), jedes Werkzeug bis zu dem Moment, in dem es „fertig“ meldet, Median aus drei Läufen:
+
+|  | rustyfiles | File Explorer / Files (Engine von Windows) | robocopy /MT:16 | FastCopy 5.12 | TeraCopy |
+|---|--:|--:|--:|--:|--:|
+| 10,000 kleine Dateien (40 MB) | **1.0 s** | 17.0 s | **1.0 s** | 5.1 s | 5.3 s |
+| 150 Fotos und Clips (3.3 GB) | **0.70 s** | 1.32 s | 0.82 s | 0.98 s | 3.02 s |
+| Eine 4.3-GB-Datei | 1.53 s | 1.92 s | 1.66 s | **1.35 s** | 3.41 s |
+| 10,000 kleine Dateien auf eine SSD ohne DRAM (exFAT) | 3.9 s | 44.9 s | **2.0 s** | 32.5 s | 17.4 s |
+
+Auf einer Festplatte mit Magnetscheiben (auch in einem USB-Gehäuse) kopiert rustyfiles jeweils eine Datei nach der anderen, wie es der File Explorer tut.
+
+#### Löschen und Entpacken
+
+|  | rustyfiles | Engine von Windows (File Explorer) |
 |---|--:|--:|
-| Kopieren von 10,000 kleinen Dateien in 100 Ordnern (41 MB) | 25.6 s | **1.8 s** (14×) |
-| Kopieren einer 1 GB großen Datei | 0.61 s | 0.44 s |
-| Entpacken eines ZIP mit 10,000 Dateien | 32.4 s | **3.6 s** (9×) |
+| 20,000 Dateien in den Papierkorb | **0.03 s** | 2.7 s |
+| Entpacken eines ZIP mit 10,000 Dateien | **3.2 s** | 26.2 s |
 
-Das Kopieren verteilt kleine Dateien auf mehrere Ordner, weil Threads, die in denselben Ordner schreiben, aufeinander warten;
-eine einzelne große Datei wird von der Festplatte begrenzt, nicht von der Engine. Namenskonflikte behandelt sie selbst (ersetzen,
-überspringen oder beide behalten), sie kann pausieren und fortsetzen, jede Kopie Byte für Byte prüfen und ihre Geschwindigkeit begrenzen.
-Das Testskript ist `crates/rf-win/examples/copybench.rs`.
+Die Kopier-Engine behandelt Namenskonflikte selbst (ersetzen, überspringen oder beide behalten), kann pausieren und fortsetzen, jede Kopie Byte für Byte prüfen und ihre Geschwindigkeit begrenzen. Das Testskript für das Kopieren ist `crates/rf-win/examples/copybench.rs`.
 
-Alle Zahlen: ein Rechner (Ryzen 7 9800X3D, NVMe-SSD, Windows 11), November 2026.
+Alle Zahlen: ein Rechner (Ryzen 7 9800X3D, 32 GB, NVMe-SSD, Windows 11), November und Dezember 2026.
 
 </details>
 

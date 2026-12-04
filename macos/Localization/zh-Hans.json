@@ -907,5 +907,9 @@
 "just now": "刚刚",
 "{n} min ago": "{n} 分钟前",
 "{n} h ago": "{n} 小时前",
-"{n} d ago": "{n} 天前"
+"{n} d ago": "{n} 天前",
+"Alternating row colors": "交替行颜色",
+"In Details, List and Columns, every other row is lightly shaded, so that rows next to each other are easier to tell apart.": "在详细信息、列表和分栏视图中，每隔一行使用浅色底纹，让相邻行更容易区分。",
+"Stop scan": "停止分析",
+"Scan stopped": "分析已停止"
 }

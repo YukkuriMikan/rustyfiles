@@ -2511,5 +2511,13 @@
  "e0782fe3": "Dyski sieciowe (udziały SMB) są indeksowane, gdy zostaną tu wybrane: zmiany są śledzone, a indeks jest od czasu do czasu ponownie przeglądany. Jeśli nie wybrano żadnego dysku, dyski lokalne są indeksowane automatycznie.",
  "c37c3a51": "Szukaj wszędzie",
  "3aae437a": "Ikony zasobnika na prawej wyspie zachowują zwykły rozmiar i stoją w dwóch rzędach: w tej samej szerokości mieści się ich dwa razy więcej. Dotyczy tylko ikon programów widocznych na wyspie, nie tych w panelu ^ ani wskaźników samego systemu Windows (sieć, dźwięk, zabezpieczenia).",
- "2e8c7ea1": "Ikony obszaru powiadomień prawej wyspy są ułożone bliżej siebie; w tym samym miejscu mieści się więcej ikon. Dotyczy tylko ikon programów widocznych na wyspie, nie tych w panelu ^ ani wskaźników samego systemu Windows (sieć, dźwięk, zabezpieczenia)."
+ "2e8c7ea1": "Ikony obszaru powiadomień prawej wyspy są ułożone bliżej siebie; w tym samym miejscu mieści się więcej ikon. Dotyczy tylko ikon programów widocznych na wyspie, nie tych w panelu ^ ani wskaźników samego systemu Windows (sieć, dźwięk, zabezpieczenia).",
+ "8b74d71b": "Foldery w chmurze",
+ "2716175c": "Foldery w chmurze, takie jak OneDrive, wybiera się tutaj: wybrany folder dostaje własny indeks, a niewybrany jest pomijany podczas przeglądania jego dysku.",
+ "89ba9e89": "Pokaż miniatury także w układzie Lista",
+ "1c183f80": "Podwójny widok: foldery obu paneli na karcie",
+ "7cf1d9e4": "Pokaż plakietki, które aplikacje umieszczają na swoich przyciskach na pasku zadań",
+ "85389958": "Na przykład liczba nieprzeczytanych wiadomości czatu pojawia się na jego ikonie w Docku. Wymaga ikon zasobnika; aplikacja, która już działała, pokaże plakietkę po ponownym uruchomieniu.",
+ "9abb8662": "Karta z podwójnym widokiem pokazuje w tytule foldery obu paneli, najpierw lewego; część aktywnego panelu jest wyróżniona",
+ "551b5dda": "To okno to sesja „{name}”: Zapisz aktualizuje ją kartami tego okna. Wpisz inną nazwę, aby zapisać nową sesję."
 }

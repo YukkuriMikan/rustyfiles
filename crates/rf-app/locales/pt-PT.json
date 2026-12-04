@@ -2511,5 +2511,13 @@
  "e0782fe3": "As unidades de rede (partilhas SMB) são indexadas quando escolhidas aqui: as alterações são vigiadas e o índice é novamente percorrido de vez em quando. Sem nenhuma unidade escolhida, as unidades locais são indexadas automaticamente.",
  "c37c3a51": "Pesquisar em toda a parte",
  "3aae437a": "Os ícones do tabuleiro na ilha direita mantêm o tamanho habitual e ficam em duas linhas: cabem o dobro na mesma largura. Aplica-se apenas aos ícones de programas mostrados na ilha, não aos do painel ^ nem aos indicadores do próprio Windows (rede, som, segurança).",
- "2e8c7ea1": "Os ícones da área de notificação da ilha direita ficam mais juntos; cabem mais ícones no mesmo espaço. Aplica-se apenas aos ícones de programas mostrados na ilha, não aos do painel ^ nem aos indicadores do próprio Windows (rede, som, segurança)."
+ "2e8c7ea1": "Os ícones da área de notificação da ilha direita ficam mais juntos; cabem mais ícones no mesmo espaço. Aplica-se apenas aos ícones de programas mostrados na ilha, não aos do painel ^ nem aos indicadores do próprio Windows (rede, som, segurança).",
+ "8b74d71b": "Pastas na nuvem",
+ "2716175c": "As pastas na nuvem como o OneDrive escolhem-se aqui: uma pasta escolhida tem um índice próprio, e uma não escolhida fica de fora da análise da sua unidade.",
+ "89ba9e89": "Mostrar miniaturas também no esquema Lista",
+ "1c183f80": "Painel duplo: pastas dos dois painéis no separador",
+ "7cf1d9e4": "Mostrar os emblemas que as aplicações colocam nos botões da barra de tarefas",
+ "85389958": "O número de mensagens não lidas de uma conversa, por exemplo, aparece no respetivo ícone no Dock. Requer os ícones da bandeja; uma aplicação que já estava em execução mostra o emblema depois de ser reiniciada.",
+ "9abb8662": "Um separador de painel duplo mostra no título as pastas dos dois painéis, o esquerdo primeiro; a parte do painel ativo fica realçada",
+ "551b5dda": "Esta janela é a sessão “{name}”: Guardar atualiza-a com os separadores desta janela. Escreva outro nome para guardar uma nova sessão."
 }

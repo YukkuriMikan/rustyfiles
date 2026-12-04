@@ -11,7 +11,7 @@
   <a href="README.tr.md">Türkçe</a>
 </p>
 
-<img alt="rustyfiles: a file manager for Windows and macOS that never freezes. Written in Rust. Drawn as a rustyfiles window on a folder of 100,000 files, opened in 281 ms" src="docs/readme/cover.png" width="100%">
+<img alt="rustyfiles: a file manager for Windows and macOS that never freezes. Written in Rust. Drawn as a rustyfiles window on a folder of 100,000 files, opened in 105 ms" src="docs/readme/cover.png" width="100%">
 
 <p align="center">
   <b>A file manager that never waits on the disk.</b><br>
@@ -34,7 +34,10 @@
   <br>
   <a href="https://rustyfiles.com"><img alt="Website" src="https://img.shields.io/badge/rustyfiles.com-232326?style=flat-square&logo=googlechrome&logoColor=white"></a>
   <a href="https://discord.gg/K2banZ36zJ"><img alt="Join the Discord" src="https://img.shields.io/badge/Discord-5865F2?style=flat-square&logo=discord&logoColor=white"></a>
+  <a href="https://github.com/sponsors/gelenmedya"><img alt="Sponsor on GitHub" src="https://img.shields.io/badge/Sponsor-EA4AAA?style=flat-square&logo=githubsponsors&logoColor=white"></a>
   <a href="https://www.buymeacoffee.com/ozerguzel"><img alt="Buy me a coffee" src="https://img.shields.io/badge/Buy_me_a_coffee-FFDD00?style=flat-square&logo=buymeacoffee&logoColor=black"></a>
+  <br>
+  <sub>Made by one person. If rustyfiles becomes your everyday file manager, please consider supporting it.</sub>
 </p>
 
 <table>
@@ -47,7 +50,7 @@
     <td width="33%" valign="top">
       <b>Explorer's work, done faster</b><br>
       Tabs, dual panes, archives as folders, a name index for instant search, bulk rename, undo,
-      and its own copy engine: 14 times faster on small files.
+      and its own copy engine: 17 times faster than File Explorer on small files.
     </td>
     <td width="33%" valign="top">
       <b>Free and yours</b><br>
@@ -66,34 +69,36 @@
 
 ## How fast
 
-<img alt="A speed test drawn as a rustyfiles list: opening a folder of 100,000 files takes 281 ms in rustyfiles and 2,318 ms in File Explorer (8 times faster); a folder of 2,000 pictures 278 ms against 2,177 ms (8 times); copying 10,000 small files 1.8 s against 25.6 s (14 times); extracting a ZIP of 10,000 files 3.6 s against 32.4 s (9 times)" src="docs/readme/speed.png" width="100%">
+<img alt="Opening folders: rustyfiles against File Explorer, Files, Arke and Sigma" src="docs/readme/compare-speed.png" width="100%">
 
-A folder of 100,000 files opens in 281 ms (File Explorer: 2.3 s). The numbers come from the speed test
-built into the app, Settings › Speed test, so you can check them on your own PC.
+A folder of 100,000 files opens in 105 ms while rustyfiles runs in the background (Settings › Advanced), and in 211 ms from a
+cold start of the app;
+File Explorer takes 1.15 s. The numbers come from the speed test built into the app, Settings › Speed test, so you can check
+them on your own PC.
 
 <details>
 <summary><b>Every measurement, and how it was taken</b></summary>
 
 #### Opening a folder
 
-Time from starting the app to the folder's list standing still, in a new window, with the folder
-already in the OS file cache. Median of three runs after a warm-up.
+Time from starting the app to the folder's list standing still, in a new window. Median of three runs after a warm-up; the folder
+and the programs are already in Windows' file cache for every app. "In the background": the app's process was already running, as
+rustyfiles, Arke and Files keep it by default (rustyfiles: Settings › Advanced › Keep running in the background when the window is closed). "From scratch":
+no process of the app was running.
 
-| Folder | rustyfiles | File Explorer | [Files](https://files.community) |
-|---|--:|--:|--:|
-| Empty folder | 281 ms | 1,006 ms | 813 ms |
-| 1,000 files | 284 ms | 2,214 ms | 1,893 ms |
-| 10,000 files | 286 ms | 2,221 ms | 1,053 ms |
-| 100,000 files | 281 ms | 2,318 ms | 4,069 ms |
-| 2,000 pictures (thumbnails) | 278 ms | 2,177 ms | 1,075 ms |
-| Memory after listing 10,000 files | 39 MB | 69 MB | 204 MB |
+| Folder | rustyfiles, in the background | rustyfiles, from scratch | File Explorer | [Files](https://files.community) (in the background) | [Arke](https://github.com/Koimsurai/Arke), in the background | Arke, from scratch | [Explorer++](https://explorerplusplus.com) | [Double Commander](https://doublecmd.sourceforge.io) |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|
+| Empty folder | **57 ms** | 198 ms | 973 ms | 471 ms | 95 ms | 348 ms | 494 ms | 544 ms |
+| 1,000 files | 96 ms | 209 ms | 1,147 ms | 1,444 ms | **76 ms** | 334 ms | 824 ms | 590 ms |
+| 10,000 files | 93 ms | 221 ms | 1,088 ms | 878 ms | **77 ms** | 336 ms | 1,986 ms | 589 ms |
+| 100,000 files | **105 ms** | 211 ms | 1,148 ms | 3,661 ms | 107 ms | 358 ms | 14,913 ms | 1,395 ms |
+| 2,000 pictures | 99 ms | 201 ms | 1,152 ms | 1,230 ms | **91 ms** | 352 ms | 839 ms | 548 ms |
+| Memory with 100,000 files listed | 52 MB | 62 MB | 87 MB | 301 MB | 51 MB | 64 MB | 226 MB | 140 MB |
 
-Measured on one machine (Ryzen 7 9800X3D, NVMe SSD, Windows 11) on 2026-11-16, with rustyfiles
-0.8.6 and Files 4.3. rustyfiles and Explorer each started a new process. Files was already running
-in the background, so its times are not those of a cold start; it also fills its list in steps, and
-the time counts until the picture stops changing. Memory is the private working set, the figure Task
-Manager shows. With "keep running in the background" on, a new rustyfiles window starts no process
-and showed a listed folder in 93–168 ms (2026-11-06, an earlier version).
+[Sigma File Manager](https://github.com/aleksey-hoffman/sigma-file-manager) starts in 346 ms; it can't be told which folder to open,
+so it has no row of its own. Measured on one machine (Ryzen 7 9800X3D, 32 GB, NVMe SSD, Windows 11) on 2026-12-02 with rustyfiles
+1.0.7, Files 4.3, Arke 0.11, Explorer++ and Double Commander (current releases). Memory is the private working set of the window's
+own process (Task Manager's figure); for apps with several processes it counts only that one.
 
 #### A 100,000-file folder that keeps changing
 
@@ -178,22 +183,33 @@ official UnRAR (decode and check every CRC, archives in the file cache):
 | 400 MB solid | 0.95 s | **0.21 s** (4.5×) |
 | 400 MB, 520 files | 1.03 s | **0.063 s** (16×) |
 
-#### Copying and extracting
+#### Copying
 
-Our own engines against Windows' (rustyfiles 0.8.6, 2026-11-16):
+<img alt="Copying: rustyfiles against File Explorer, robocopy, FastCopy and TeraCopy" src="docs/readme/copy-speed.png" width="100%">
 
-| | Windows | rustyfiles |
+From one NVMe SSD to another (C: to E:), each tool until it says it is done, median of three:
+
+| | rustyfiles | File Explorer / Files (Windows' engine) | robocopy /MT:16 | FastCopy 5.12 | TeraCopy |
+|---|--:|--:|--:|--:|--:|
+| 10,000 small files (40 MB) | **1.0 s** | 17.0 s | **1.0 s** | 5.1 s | 5.3 s |
+| 150 photos and clips (3.3 GB) | **0.70 s** | 1.32 s | 0.82 s | 0.98 s | 3.02 s |
+| One 4.3 GB file | 1.53 s | 1.92 s | 1.66 s | **1.35 s** | 3.41 s |
+| 10,000 small files to a DRAM-less SSD (exFAT) | 3.9 s | 44.9 s | **2.0 s** | 32.5 s | 17.4 s |
+
+On a spinning disk (also in a USB enclosure) rustyfiles copies one file at a time, as File Explorer does.
+
+#### Deleting and extracting
+
+| | rustyfiles | Windows' engine (File Explorer) |
 |---|--:|--:|
-| Copying 10,000 small files in 100 folders (41 MB) | 25.6 s | **1.8 s** (14×) |
-| Copying one 1 GB file | 0.61 s | 0.44 s |
-| Extracting a ZIP of 10,000 files | 32.4 s | **3.6 s** (9×) |
+| 20,000 files to the Recycle Bin | **0.03 s** | 2.7 s |
+| Extracting a ZIP of 10,000 files | **3.2 s** | 26.2 s |
 
-Copying spreads small files across folders, because threads writing into one folder wait on each
-other; a single large file is limited by the disk, not the engine. It handles name conflicts itself
+The copy engine handles name conflicts itself
 (replace, skip or keep both), pauses and resumes, can verify every copy byte by byte and can cap its
 speed. The copy test script is `crates/rf-win/examples/copybench.rs`.
 
-All numbers: one machine (Ryzen 7 9800X3D, NVMe SSD, Windows 11), November 2026.
+All numbers: one machine (Ryzen 7 9800X3D, 32 GB, NVMe SSD, Windows 11), November and December 2026.
 
 </details>
 

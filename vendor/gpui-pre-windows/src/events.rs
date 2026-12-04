@@ -102,8 +102,10 @@ fn smooth_step(handle: HWND) -> Option<PlatformInput> {
         let mut m = m.borrow_mut();
         let key = handle.0 as isize;
         let s = m.get_mut(&key)?;
-        let now = std::time::Instant::now();
-        let dt = (now - s.last).as_secs_f32().clamp(0.001, 0.05);
+        // Stepped by the vblank clock, not by when this paint arrived: the frames are shown at evenly spaced vblanks, and a step
+        // sized by the paint's own (jittery) time would move the list unevenly on screen.
+        let now = crate::vsync::last_vsync().unwrap_or_else(std::time::Instant::now);
+        let dt = now.saturating_duration_since(s.last).as_secs_f32().clamp(0.001, 0.05);
         s.last = now;
         let k = 1.0 - (-dt / SMOOTH_TAU).exp();
         let done = s.remaining.x.abs() < 0.1 && s.remaining.y.abs() < 0.1;
@@ -894,10 +896,9 @@ impl WindowsWindowInner {
                 s.modifiers = modifiers;
             });
             self.state.callbacks.input.set(Some(func));
+            // The next vblank draws it (a parked vsync thread wakes and invalidates at once). Invalidating here as well drew an
+            // extra frame between two vblanks for every notch, which the compositor then dropped.
             crate::demand::request();
-            unsafe {
-                let _ = InvalidateRect(Some(handle), None, false);
-            }
             return Some(0);
         }
         let input = PlatformInput::Scroll(ScrollEvent {
@@ -1686,6 +1687,11 @@ impl WindowsWindowInner {
         }
         let devices = lparam.0 as *const DirectXDevices;
         let devices = unsafe { &*devices };
+        // rustyfiles: a window can be asked twice to move to the same device (a window that was being made while the renderer
+        // switched is caught both by `open_window` and by `switch_backend`, see there); the second time there is nothing to do.
+        if devices.graceful_switch && self.state.renderer.borrow().uses_device(&devices.device) {
+            return Some(0);
+        }
         if devices.graceful_switch {
             // Planned hybrid-renderer switch (not a lost device): build the new backend, keep the
             // old frame on screen, and let the forced redraw that follows present + commit.
@@ -1735,9 +1741,16 @@ impl WindowsWindowInner {
             // `begin_vsync_thread`), so the deferred frame still gets drawn,
             // at most one vsync late.
             unsafe { ValidateRect(Some(handle), None).ok().log_err() };
+            // rustyfiles: with demand-driven frames (demand.rs) the vsync thread re-invalidates only windows that asked, so ask.
+            crate::demand::request();
             return Some(0);
         };
         let mut request_frame = self.state.callbacks.request_frame.take()?;
+        // rustyfiles: validate before drawing, not after. A frame that takes longer than a refresh period (a maximized window at
+        // 180 Hz: ~7 ms against 5.6 ms) is still being drawn when the vsync thread invalidates the window for the next one; a
+        // ValidateRect at the end wiped that invalidation, the demand that caused it was already used up, and no frame came until
+        // the next input (a smooth scroll stopped between wheel notches: 60-120 ms stalls, measured).
+        unsafe { ValidateRect(Some(handle), None).ok().log_err() };
 
         self.state.direct_manipulation.update();
 
@@ -1794,7 +1807,6 @@ impl WindowsWindowInner {
 
         self.state.callbacks.request_frame.set(Some(request_frame));
         self.update_ime_enabled(handle);
-        unsafe { ValidateRect(Some(handle), None).ok().log_err() };
 
         Some(0)
     }

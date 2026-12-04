@@ -207,7 +207,19 @@ impl EjectView {
             if failed {
                 log::warn!("dock: a drive could not be removed safely: {done:?}");
             }
-            let now = cx.background_executor().spawn(async { read_drives() }).await;
+            // Windows takes the drive away a moment after it says yes: looked at at once, a removal that worked looked failed (issue 622)
+            let now = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut now = read_drives();
+                    let until = Instant::now() + Duration::from_secs(6);
+                    while !failed && now.iter().any(|(l, _)| *l == letter) && Instant::now() < until {
+                        std::thread::sleep(Duration::from_millis(250));
+                        now = read_drives();
+                    }
+                    now
+                })
+                .await;
             cx.update(|cx| {
                 // (a drive that is still there after a removal that "worked" is in use after all)
                 let still = now.iter().any(|(l, _)| *l == letter);

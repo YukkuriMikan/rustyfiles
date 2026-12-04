@@ -2511,5 +2511,13 @@
  "e0782fe3": "Drive jaringan (berbagi SMB) diindeks saat dipilih di sini: perubahannya dipantau dan indeksnya dibaca ulang dari waktu ke waktu. Jika tidak ada drive yang dipilih, drive lokal diindeks secara otomatis.",
  "c37c3a51": "Cari di mana saja",
  "3aae437a": "Ikon baki di pulau kanan tetap berukuran biasa dan tersusun dalam dua baris: dua kali lebih banyak muat di lebar yang sama. Hanya berlaku untuk ikon program yang ditampilkan di pulau, bukan yang ada di panel ^ atau indikator bawaan Windows (jaringan, suara, keamanan).",
- "2e8c7ea1": "Ikon baki sistem di pulau kanan berjarak lebih rapat; lebih banyak ikon muat di ruang yang sama. Hanya berlaku untuk ikon program yang ditampilkan di pulau, bukan yang ada di panel ^ atau indikator bawaan Windows (jaringan, suara, keamanan)."
+ "2e8c7ea1": "Ikon baki sistem di pulau kanan berjarak lebih rapat; lebih banyak ikon muat di ruang yang sama. Hanya berlaku untuk ikon program yang ditampilkan di pulau, bukan yang ada di panel ^ atau indikator bawaan Windows (jaringan, suara, keamanan).",
+ "8b74d71b": "Folder cloud",
+ "2716175c": "Folder cloud seperti OneDrive dipilih di sini: folder yang dipilih mendapat indeksnya sendiri, dan yang tidak dipilih dilewati saat drive-nya ditelusuri.",
+ "89ba9e89": "Tampilkan gambar mini juga di tata letak Daftar",
+ "1c183f80": "Panel ganda: folder kedua panel pada tab",
+ "7cf1d9e4": "Tampilkan lencana yang dipasang aplikasi pada tombol bilah tugasnya",
+ "85389958": "Jumlah pesan belum dibaca dari sebuah obrolan, misalnya, muncul pada ikonnya di Dock. Memerlukan ikon baki; aplikasi yang sudah berjalan menampilkan lencananya setelah dimulai ulang.",
+ "9abb8662": "Tab panel ganda menampilkan folder kedua panel di judulnya, panel kiri lebih dulu; bagian panel yang aktif disorot",
+ "551b5dda": "Jendela ini adalah sesi “{name}”: Simpan memperbaruinya dengan tab di jendela ini. Ketik nama lain untuk menyimpan sesi baru."
 }

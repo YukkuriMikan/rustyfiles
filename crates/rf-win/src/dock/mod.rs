@@ -75,6 +75,7 @@
 
 pub mod appmenu;
 pub mod attention;
+pub mod badges;
 pub mod band;
 pub mod calendar;
 pub mod clock;

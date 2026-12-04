@@ -15191,6 +15191,54 @@
   "en": "The tray icons of the right island stand closer together; more icons fit in the same room. Applies only to the program icons shown on the island, not to those in the ^ panel or Windows' own indicators (network, sound, security)."
  },
  {
+  "id": "8b74d71b",
+  "key": "Bulut klasörleri",
+  "tr": "Bulut klasörleri",
+  "en": "Cloud folders"
+ },
+ {
+  "id": "2716175c",
+  "key": "OneDrive ve benzeri bulut klasörleri buradan seçilir: seçilen klasörün kendi dizini tutulur, seçilmeyen disk taranırken atlanır.",
+  "tr": "OneDrive ve benzeri bulut klasörleri buradan seçilir: seçilen klasörün kendi dizini tutulur, seçilmeyen disk taranırken atlanır.",
+  "en": "Cloud folders such as OneDrive are picked here: a picked folder gets an index of its own, and an unpicked one is left out of its drive's walk."
+ },
+ {
+  "id": "89ba9e89",
+  "key": "Liste düzeninde de küçük resim göster",
+  "tr": "Liste düzeninde de küçük resim göster",
+  "en": "Show thumbnails in the List layout too"
+ },
+ {
+  "id": "1c183f80",
+  "key": "Çift bölmede sekmede iki bölmenin klasörü",
+  "tr": "Çift bölmede sekmede iki bölmenin klasörü",
+  "en": "Dual pane: both panes' folders on the tab"
+ },
+ {
+  "id": "7cf1d9e4",
+  "key": "Show the badges apps put on their taskbar buttons",
+  "tr": "Show the badges apps put on their taskbar buttons",
+  "en": "Show the badges apps put on their taskbar buttons"
+ },
+ {
+  "id": "85389958",
+  "key": "A chat's unread count, for example, shows on its icon in the dock. Needs the tray icons; an app that was already running shows its badge after it is restarted.",
+  "tr": "A chat's unread count, for example, shows on its icon in the dock. Needs the tray icons; an app that was already running shows its badge after it is restarted.",
+  "en": "A chat's unread count, for example, shows on its icon in the dock. Needs the tray icons; an app that was already running shows its badge after it is restarted."
+ },
+ {
+  "id": "9abb8662",
+  "key": "Çift bölmeli sekme başlığında her iki bölmenin klasörünü gösterir (sol bölme önce); etkin bölmenin kısmı vurgulanır",
+  "tr": "Çift bölmeli sekme başlığında her iki bölmenin klasörünü gösterir (sol bölme önce); etkin bölmenin kısmı vurgulanır",
+  "en": "A dual-pane tab shows both panes' folders in its title, left pane first; the focused pane's part is highlighted"
+ },
+ {
+  "id": "551b5dda",
+  "key": "Bu pencere «{name}» oturumu: Kaydet onu bu penceredeki sekmelerle günceller. Yeni bir oturum için başka bir ad yazın.",
+  "tr": "Bu pencere «{name}» oturumu: Kaydet onu bu penceredeki sekmelerle günceller. Yeni bir oturum için başka bir ad yazın.",
+  "en": "This window is the session “{name}”: Save updates it with this window's tabs. Type another name to save a new session."
+ },
+ {
   "id": "26d86c97",
   "key": "Resmi sürümler GitHub üzerinden denetlenir.",
   "tr": "Resmi sürümler GitHub üzerinden denetlenir.",

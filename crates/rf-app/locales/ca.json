@@ -2511,5 +2511,13 @@
  "e0782fe3": "Les unitats de xarxa (recursos compartits SMB) s'indexen quan es trien aquí: se'n vigilen els canvis i l'índex es torna a recórrer de tant en tant. Si no se'n tria cap, les unitats locals s'indexen automàticament.",
  "c37c3a51": "Cerca a tot arreu",
  "3aae437a": "Les icones de la safata de l'illa dreta mantenen la mida habitual i es disposen en dues files: hi caben el doble d'icones en la mateixa amplada. Només s'aplica a les icones de programes que es mostren a l'illa, no a les del tauler ^ ni als indicadors propis de Windows (xarxa, so, seguretat).",
- "2e8c7ea1": "Les icones de la safata de l'illa dreta queden més juntes; hi caben més icones en el mateix espai. Només s'aplica a les icones de programes que es mostren a l'illa, no a les del tauler ^ ni als indicadors propis de Windows (xarxa, so, seguretat)."
+ "2e8c7ea1": "Les icones de la safata de l'illa dreta queden més juntes; hi caben més icones en el mateix espai. Només s'aplica a les icones de programes que es mostren a l'illa, no a les del tauler ^ ni als indicadors propis de Windows (xarxa, so, seguretat).",
+ "8b74d71b": "Carpetes al núvol",
+ "2716175c": "Les carpetes al núvol com OneDrive es trien aquí: una carpeta triada té el seu propi índex i una que no s'ha triat queda fora del recorregut de la seva unitat.",
+ "89ba9e89": "Mostra les miniatures també a la disposició Llista",
+ "1c183f80": "Panell dual: les carpetes dels dos panells a la pestanya",
+ "7cf1d9e4": "Mostra les insígnies que les aplicacions posen als botons de la barra de tasques",
+ "85389958": "El nombre de missatges sense llegir d’un xat, per exemple, es mostra a la seva icona al Dock. Necessita les icones de la safata; una aplicació que ja s’executava mostra la insígnia després de reiniciar-la.",
+ "9abb8662": "Una pestanya de panell dual mostra al títol les carpetes dels dos panells, primer el de l’esquerra; la part del panell actiu es ressalta",
+ "551b5dda": "Aquesta finestra és la sessió «{name}»: Desa l'actualitza amb les pestanyes d'aquesta finestra. Escriviu un altre nom per desar una sessió nova."
 }

@@ -376,6 +376,57 @@ fn an_hdr_backdrop_reads_as_the_sdr_picture_it_shows() {
     });
 }
 
+#[test]
+fn rotated_source_crops_into_upright_region_for_all_orientations() {
+    if !can_draw() {
+        return;
+    }
+    // Asymmetric 2x2 panel texture (160x120): TL=red, TR=green, BL=blue, BR=white in panel coords.
+    let (tw, th) = (160u32, 120u32);
+    let data = picture(tw, th, |x, y| match (x < tw / 2, y < th / 2) {
+        (true, true) => [255, 0, 0],
+        (false, true) => [0, 255, 0],
+        (true, false) => [0, 0, 255],
+        (false, false) => [255, 255, 255],
+    });
+    let look = bare_optics();
+    with_renderer(true, |r| unsafe {
+        let check = |rot: super::gpu::Rotation, sample_at: (i32, i32), want_rgb: [u8; 3]| {
+            let mut src = Source::new(&r.g, tw, th, Some(&data)).expect("source");
+            src.rotation = rot;
+            let (dw, dh) = src.desktop_size();
+            let geo = Geometry { w: 40, h: 40, origin: sample_at, scale: 1.0, radius_px: 0.0, cut_corners: false, shape: None, shadow: None };
+            let region = Region::new(&r.g, geo.w, geo.h, 8).expect("region");
+            let prepared = prep(r, &region, &src, &geo, &look, false);
+            let target = super::gpu::tex2d(
+                &r.g,
+                geo.w,
+                geo.h,
+                1,
+                windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
+                (windows::Win32::Graphics::Direct3D11::D3D11_BIND_RENDER_TARGET.0 | windows::Win32::Graphics::Direct3D11::D3D11_BIND_SHADER_RESOURCE.0) as u32,
+            )
+            .expect("target");
+            let rtv = super::gpu::rtv_mip(&r.g, &target, windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM, 0).expect("rtv");
+            super::gpu::glass_pass(r, &region, &prepared, &geo, &rtv);
+            let out = super::gpu::readback(&r.g, &target, geo.w, geo.h, 4).expect("readback");
+            let off = (20 * geo.w as usize + 20) * 4;
+            let got = [out[off + 2], out[off + 1], out[off]];
+            assert!(
+                (got[0] as i32 - want_rgb[0] as i32).abs() < 20
+                    && (got[1] as i32 - want_rgb[1] as i32).abs() < 20
+                    && (got[2] as i32 - want_rgb[2] as i32).abs() < 20,
+                "rot={rot:?} desktop=({dw}x{dh}) at={sample_at:?} got={got:?} want={want_rgb:?}"
+            );
+        };
+        // Desktop TL of 90 CW = panel BL (blue); desktop TL of 180 = panel BR (white); desktop TL of 270 CW = panel TR (green).
+        check(super::gpu::Rotation::Identity, (10, 10), [255, 0, 0]);
+        check(super::gpu::Rotation::Deg90, (10, 10), [0, 0, 255]);
+        check(super::gpu::Rotation::Deg180, (10, 10), [255, 255, 255]);
+        check(super::gpu::Rotation::Deg270, (10, 10), [0, 255, 0]);
+    });
+}
+
 /// The value the app reads: unknown until the engine has measured, only for a window the app still holds, gone with the glass.
 #[test]
 fn the_brightness_is_unknown_until_measured_and_goes_with_the_glass() {

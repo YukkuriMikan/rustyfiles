@@ -2511,5 +2511,13 @@
  "e0782fe3": "Netwerkaandrywers (SMB-deelings) word geïndekseer wanneer hulle hier gekies word: veranderinge word dopgehou en die indeks word van tyd tot tyd weer deurloop. As geen aandrywer gekies is nie, word plaaslike aandrywers outomaties geïndekseer.",
  "c37c3a51": "Soek oral",
  "3aae437a": "Die laai-ikone in die regtereiland behou hul gewone grootte en staan in twee rye: twee keer soveel pas in dieselfde breedte. Geld net vir die programikone wat op die eiland gewys word, nie vir dié in die ^-paneel of Windows se eie aanwysers nie (netwerk, klank, sekuriteit).",
- "2e8c7ea1": "Die kennisgewingsarea-ikone van die regter eiland staan nader aan mekaar; meer ikone pas in dieselfde ruimte. Geld net vir die programikone wat op die eiland gewys word, nie vir dié in die ^-paneel of Windows se eie aanwysers nie (netwerk, klank, sekuriteit)."
+ "2e8c7ea1": "Die kennisgewingsarea-ikone van die regter eiland staan nader aan mekaar; meer ikone pas in dieselfde ruimte. Geld net vir die programikone wat op die eiland gewys word, nie vir dié in die ^-paneel of Windows se eie aanwysers nie (netwerk, klank, sekuriteit).",
+ "8b74d71b": "Wolkvouers",
+ "2716175c": "Wolkvouers soos OneDrive word hier gekies: 'n gekose vouer kry sy eie indeks, en 'n ongekose een word uit sy skyf se deurloop gelaat.",
+ "89ba9e89": "Wys duimnaels ook in die Lys-uitleg",
+ "1c183f80": "Dubbelruit: albei ruite se vouers op die oortjie",
+ "7cf1d9e4": "Wys die kentekens wat programme op hul taakbalkknoppies plaas",
+ "85389958": "’n Geselsie se ongelese telling, byvoorbeeld, verskyn op sy ikoon in die Dock. Vereis die systeemhoekikone; ’n program wat reeds loop, wys sy kenteken nadat dit herbegin is.",
+ "9abb8662": "’n Dubbelruit-oortjie wys albei ruite se vouers in sy titel, linkerruit eerste; die ruit met fokus word uitgelig",
+ "551b5dda": "Hierdie venster is die sessie “{name}”: Stoor werk dit by met hierdie venster se oortjies. Tik 'n ander naam om 'n nuwe sessie te stoor."
 }

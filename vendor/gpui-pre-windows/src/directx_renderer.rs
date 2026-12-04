@@ -81,6 +81,8 @@ pub(crate) struct DirectXRendererDevices {
 struct DirectXResources {
     // Direct3D rendering objects
     swap_chain: IDXGISwapChain1,
+    /// rustyfiles: signalled when the swap chain can take a frame without queueing it behind another (see `FrameLatency`).
+    frame_latency: Option<FrameLatency>,
     render_target: Option<ID3D11Texture2D>,
     render_target_view: Option<ID3D11RenderTargetView>,
 
@@ -218,6 +220,11 @@ impl DirectXRenderer {
     /// DirectComposition visual) until [`finish_switch`](Self::finish_switch) runs after the first
     /// frame has been rendered on the new device. The caller must force a full redraw afterwards
     /// (the atlas starts empty on the new device).
+    /// Whether this renderer draws with `device` (the same COM object).
+    pub(crate) fn uses_device(&self, device: &ID3D11Device) -> bool {
+        self.devices.as_ref().is_some_and(|d| d.device.as_raw() == device.as_raw())
+    }
+
     pub(crate) fn begin_switch(&mut self, directx_devices: &DirectXDevices) -> Result<()> {
         if self.direct_composition.is_none() {
             // Without DirectComposition the swap chain is bound to the HWND and a second one
@@ -337,13 +344,17 @@ impl DirectXRenderer {
 
     #[inline]
     fn present(&mut self) -> Result<()> {
-        let result = unsafe {
-            self.resources
-                .as_ref()
-                .expect("resources missing")
-                .swap_chain
-                .Present(0, DXGI_PRESENT(0))
+        let resources = self.resources.as_ref().expect("resources missing");
+        // rustyfiles: a frame the swap chain has room for is shown at the next vblank (sync interval 1), so each vblank shows exactly
+        // one frame. With sync interval 0 the compositor showed whichever frame was newest when it composed: frames drawn just after
+        // a vblank came in late or two at a time, a third of them were never shown (PresentMon: 152 of 485 while scrolling at
+        // 180 Hz) and the ones shown stayed up for one to four vblanks, which looks like stutter. Without room (the window is not
+        // being composed, or a frame came out of turn), it is presented as before rather than waiting for one.
+        let sync = match &resources.frame_latency {
+            Some(f) if f.wait() => 1,
+            _ => 0,
         };
+        let result = unsafe { resources.swap_chain.Present(sync, DXGI_PRESENT(0)) };
         result.ok().context("Presenting swap chain failed")
     }
 
@@ -663,7 +674,7 @@ impl DirectXRenderer {
                     width,
                     height,
                     RENDER_TARGET_FORMAT,
-                    DXGI_SWAP_CHAIN_FLAG(0),
+                    SWAP_CHAIN_FLAGS,
                 )
                 .context("Failed to resize swap chain")?;
         }
@@ -1062,8 +1073,10 @@ impl DirectXResources {
         ) = create_resources(devices, &swap_chain, width, height)?;
         set_rasterizer_state(&devices.device, &devices.device_context)?;
 
+        let frame_latency = FrameLatency::new(&swap_chain);
         Ok(Self {
             swap_chain,
+            frame_latency,
             render_target: Some(render_target),
             render_target_view,
             path_intermediate_texture,
@@ -1591,7 +1604,7 @@ fn create_swap_chain_for_composition(
         Scaling: DXGI_SCALING_STRETCH,
         SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
         AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
-        Flags: 0,
+        Flags: SWAP_CHAIN_FLAGS.0 as u32,
     };
     Ok(unsafe { dxgi_factory.CreateSwapChainForComposition(device, &desc, None)? })
 }
@@ -1619,7 +1632,7 @@ fn create_swap_chain(
         Scaling: DXGI_SCALING_NONE,
         SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
         AlphaMode: DXGI_ALPHA_MODE_IGNORE,
-        Flags: 0,
+        Flags: SWAP_CHAIN_FLAGS.0 as u32,
     };
     let swap_chain =
         unsafe { dxgi_factory.CreateSwapChainForHwnd(device, hwnd, &desc, None, None) }?;
@@ -1967,6 +1980,36 @@ fn report_live_objects(device: &ID3D11Device) -> Result<()> {
 }
 
 const BUFFER_COUNT: usize = 3;
+/// rustyfiles: every swap chain is made, and resized, with a frame-latency waitable object (see `FrameLatency`).
+const SWAP_CHAIN_FLAGS: DXGI_SWAP_CHAIN_FLAG = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+
+/// rustyfiles: a swap chain's frame-latency waitable object, with one frame allowed in its queue. It is signalled when the frame
+/// presented last has been taken by the compositor, that is when a frame presented now is shown at the next vblank.
+struct FrameLatency(windows::Win32::Foundation::HANDLE);
+
+impl FrameLatency {
+    fn new(swap_chain: &IDXGISwapChain1) -> Option<Self> {
+        let swap_chain = swap_chain.cast::<IDXGISwapChain2>().log_err()?;
+        unsafe {
+            swap_chain.SetMaximumFrameLatency(1).log_err()?;
+            let handle = swap_chain.GetFrameLatencyWaitableObject();
+            (!handle.is_invalid()).then_some(Self(handle))
+        }
+    }
+
+    /// Waits for room in the queue, at most a little over one refresh period: true when there is room.
+    fn wait(&self) -> bool {
+        use windows::Win32::{Foundation::WAIT_OBJECT_0, System::Threading::WaitForSingleObject};
+        let ms = (crate::vsync::interval().as_micros() as u32).div_ceil(1000) + 1;
+        unsafe { WaitForSingleObject(self.0, ms.min(20)) == WAIT_OBJECT_0 }
+    }
+}
+
+impl Drop for FrameLatency {
+    fn drop(&mut self) {
+        unsafe { windows::Win32::Foundation::CloseHandle(self.0).log_err() };
+    }
+}
 
 pub(crate) mod shader_resources {
     use anyhow::Result;

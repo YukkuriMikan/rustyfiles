@@ -51,6 +51,8 @@ pub fn subscribe(tx: UnboundedSender<()>) {
         feed.watch = tasklist::watch(on_change).map_err(|e| log::warn!("dock: cannot watch the task windows: {e:#}")).ok();
         // a window that asks for attention (or stops) is news too: its icon gets or loses its dot
         rf_win::dock::attention::start(|| on_change(Changes { list: false, titles: false, active: true }));
+        // so is a badge an app puts on its taskbar button, or takes away
+        rf_win::dock::badges::on_change(|| on_change(Changes { list: false, titles: false, active: true }));
         // Windows' notification banners stand right above the dock, not where Windows' own margin puts them
         rf_win::dock::toastpos::start();
     }

@@ -69,6 +69,8 @@ gpui_kit::actions!(
         OpenWith,
         SelectLeft,
         SelectRight,
+        ExtendLeft,
+        ExtendRight,
         ViewDetails,
         ViewGrid,
         TogglePreview,
@@ -238,6 +240,9 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("ctrl-shift-c", CopyPath, f),
         KeyBinding::new("left", SelectLeft, f),
         KeyBinding::new("right", SelectRight, f),
+        // (the selection grows sideways in the grid, as Shift+Up / Down grow it by a row: issue 908)
+        KeyBinding::new("shift-left", ExtendLeft, f),
+        KeyBinding::new("shift-right", ExtendRight, f),
         KeyBinding::new("ctrl-shift-1", ViewDetails, None),
         KeyBinding::new("ctrl-shift-2", ViewGrid, None),
         KeyBinding::new("ctrl-shift-3", ViewColumns, None),
