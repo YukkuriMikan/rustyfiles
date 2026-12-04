@@ -1,8 +1,8 @@
 //! `dwData = 0`: `SHAppBarMessage`. shell32 wraps the `APPBARDATA` the program passed in an enhanced block that also carries the
 //! message number and a shared-memory handle, so the taskbar can write results back (a `WM_COPYDATA` is one way).
 //!
-//! Two layouts are known; which one 26H2 sends is **UNVERIFIED** (the `tray_spy` example settles it). A parse picks by the length of
-//! the block (`cbData`):
+//! Two layouts are known. Windows 11 (build 26300, read with the `tray_spy` example on 2026-12-04) sends V3: 0x40 bytes, the
+//! shared-memory handle as 64 bits at 0x30, the process id at 0x38. A parse picks by the length of the block (`cbData`):
 //!
 //! ```text
 //! APPBARDATAV2 (both layouts)                       V3 (ManagedShell, 0x40 bytes)     Vista (Chappell, 0x38 bytes)
@@ -13,6 +13,12 @@
 //! 0x10 16 rc (left, top, right, bottom as i32)       0x3C 4  padding   (UNSURE)
 //! 0x20 8  lParam (i64)
 //! ```
+//!
+//! WHOSE the shared memory is (read from the same spy log, and tried): shell32 allocates the block for the answer with
+//! `SHAllocShared(.., pid)` IN THE PROCESS THAT OWNS THE TRAY WINDOW IT FOUND and writes that process's id into `dwSourceProcessId`;
+//! the taskbar opens it with `SHLockShared(handle, that id)`. The id is therefore the tray window's process, not the sender's (a
+//! request the dock sent while a spy of another process was the first tray window carried the spy's id). The block that is shared is
+//! the first [`ABD_LEN`] bytes (the `APPBARDATA`), and the taskbar writes the edge and the rectangle into it ([`reply`]).
 //!
 //! Unsure, marked in the fields below: the padding words, whether the shared-memory handle is 32 or 64 bits wide in the block, the
 //! meaning of `lParam` per message (the `APPBARDATA.lParam` of `ABM_SETAUTOHIDEBAR`, `ABM_SETSTATE`, `ABM_WINDOWPOSCHANGED`), and the
@@ -146,8 +152,8 @@ pub struct AppBarRequest {
     /// `APPBARDATA.lParam`. Meaning per message UNSURE (see the module docs).
     pub lparam: i64,
     pub message: AbMessage,
-    /// The sender's shared-memory handle for the reply, sign-extended when the layout holds only 32 bits. Valid only in the sender's
-    /// process (open it with `SHLockShared(handle, source_pid)`).
+    /// The shared-memory handle for the reply, sign-extended when the layout holds only 32 bits. Valid in the process `source_pid`
+    /// names, which is the tray window's own (open it with `SHLockShared(handle, source_pid)`; see the module docs).
     pub shared_memory: i64,
     pub source_pid: u32,
     /// Bytes after the layout's end (opaque).
@@ -229,6 +235,15 @@ impl AppBarRequest {
         }
         b
     }
+}
+
+/// What the taskbar wrote into the shared `APPBARDATA` of a request that asks for an answer (`ABM_QUERYPOS`, `ABM_SETPOS`,
+/// `ABM_GETTASKBARPOS`): the edge and the rectangle. `None`: fewer than [`ABD_LEN`] bytes.
+pub fn reply(abd: &[u8]) -> Option<(u32, Rect)> {
+    if abd.len() < ABD_LEN {
+        return None;
+    }
+    Some((u32_at(abd, 0x0C)?, Rect { left: i32_at(abd, 0x10)?, top: i32_at(abd, 0x14)?, right: i32_at(abd, 0x18)?, bottom: i32_at(abd, 0x1C)? }))
 }
 
 #[cfg(test)]
@@ -401,5 +416,33 @@ mod tests {
         let r = AppBarRequest::parse(&b).unwrap();
         assert_eq!(r.trailing_len, 500_000);
         assert_eq!(r.message, AbMessage::SetPos);
+    }
+
+    /// A request as shell32 really sent it on Windows 11 build 26300 (the spy's log of 2026-12-04, message 162): the dock's band on a
+    /// second monitor asking for the bottom edge, while a spy of process 7540 was the first tray window.
+    const SEEN: [u8; 0x40] = [
+        0x28, 0x00, 0x00, 0x00, 0x84, 0x04, 0x59, 0x00, 0x01, 0x80, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, //
+        0x00, 0x0a, 0x00, 0x00, 0x96, 0xfd, 0xff, 0xff, 0xa0, 0x0f, 0x00, 0x00, 0x96, 0x07, 0x00, 0x00, //
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, //
+        0xda, 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x74, 0x1d, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ];
+
+    #[test]
+    fn a_request_seen_on_windows_11_reads_as_v3_and_is_built_again_byte_for_byte() {
+        let r = AppBarRequest::parse(&SEEN).unwrap();
+        assert_eq!(r.layout, AppBarLayout::V3);
+        assert_eq!((r.abd_cb_size, r.hwnd, r.callback_message, r.edge), (0x28, 0x0059_0484, 0x8001, 3));
+        assert_eq!(r.rect, Rect { left: 2560, top: -618, right: 4000, bottom: 1942 });
+        assert_eq!((r.message, r.shared_memory, r.source_pid), (AbMessage::QueryPos, 0xc0da, 7540));
+        assert_eq!(r.encode(), SEEN, "what the dock sends itself is what shell32 sends");
+    }
+
+    #[test]
+    fn the_answer_is_the_edge_and_the_rectangle_of_the_shared_block() {
+        // (the taskbar's answer to a position query on this PC: the bottom edge, the taskbar's strip)
+        let mut abd = SEEN[..ABD_LEN].to_vec();
+        abd[0x10..0x20].copy_from_slice(&[0, 0, 0, 0, 0x70, 0x05, 0, 0, 0x00, 0x0a, 0, 0, 0xa0, 0x05, 0, 0]);
+        assert_eq!(reply(&abd), Some((3, Rect { left: 0, top: 1392, right: 2560, bottom: 1440 })));
+        assert_eq!(reply(&abd[..ABD_LEN - 1]), None);
     }
 }

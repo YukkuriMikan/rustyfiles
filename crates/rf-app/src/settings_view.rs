@@ -4451,7 +4451,26 @@ fn update_card(p: &Palette) -> AnyElement {
             window.refresh();
         }),
     };
-    card(p, L::RefreshCw, t!("Güncellemeler"), Some(&text), control)
+    shell(p)
+        .relative()
+        .overflow_hidden()
+        .when(matches!(state, State::Checking), |d| {
+            d.child(glow(p.accent, 0.22).w(relative(0.3)).with_animation(
+                "upd-sweep",
+                Animation::new(std::time::Duration::from_millis(1200)).repeat().with_easing(ease_in_out),
+                |el, t| el.left(relative(-0.3 + 1.3 * t)),
+            ))
+        })
+        .child(card_body(p, L::RefreshCw, t!("Güncellemeler").into(), Some(text.into()), Some(control)))
+        .into_any_element()
+}
+
+/// A soft band of light: transparent at both edges, `alpha` in the middle.
+fn glow(c: Hsla, alpha: f32) -> Div {
+    let half = |from: f32, to: f32| {
+        div().flex_1().h_full().bg(linear_gradient(90., linear_color_stop(c.opacity(from), 0.), linear_color_stop(c.opacity(to), 1.)))
+    };
+    div().absolute().top_0().bottom_0().flex().child(half(0., alpha)).child(half(alpha, 0.))
 }
 
 /// Runs a metadata check off the UI thread.

@@ -123,6 +123,8 @@ enum MainMenu {
         m.addItem(item(String(localized: "Hide Sidebar"), #selector(W.toggleSidebar(_:)), "s", [.command, .control]))
         m.addItem(item(String(localized: "Show Preview"), #selector(W.togglePreviewPane(_:)), "p", [.command, .shift]))
         m.addItem(item(String(localized: "Show Shelf"), #selector(W.toggleShelf(_:)), "s", [.command, .option]))
+        m.addItem(item(String(localized: "Show Bookmarks Bar"), #selector(W.toggleBookmarksBar(_:)), "b", [.command, .shift]))
+        m.addItem(item(String(localized: "Bookmark This Folder"), #selector(W.bookmarkThisFolder(_:)), "b", [.command, .control]))
         m.addItem(item(String(localized: "Dual Pane"), #selector(W.toggleDualPane(_:)), "d", [.command, .option]))
         m.addItem(item(String(localized: "Switch Pane"), #selector(W.switchPane(_:)), key(NSF6FunctionKey), []))
         m.addItem(item(String(localized: "Copy to Other Pane"), #selector(W.copyToOtherPane(_:)), key(NSF5FunctionKey), .shift))
@@ -157,6 +159,17 @@ enum MainMenu {
         m.addItem(item(String(localized: "Next Tab"), #selector(W.selectNextTab(_:)), "\t", .control))
         m.addItem(item(String(localized: "Previous Tab"), #selector(W.selectPreviousTab(_:)), "\t", [.control, .shift]))
         m.addItem(item(String(localized: "Search Tabs…"), #selector(W.searchTabs(_:)), "\\", [.command, .shift]))
+        // ⌃1…⌃8 go to that tab, ⌃9 to the last one (Windows' Ctrl+1…9; ⌘1…4 are the views here)
+        let go = NSMenu(title: String(localized: "Go to Tab"))
+        for n in 1...9 {
+            let title = n == 9 ? String(localized: "Last Tab") : String(format: String(localized: "Tab %d"), n)
+            let i = item(title, #selector(W.selectTabByNumber(_:)), "\(n)", .control)
+            i.tag = n
+            go.addItem(i)
+        }
+        let goItem = NSMenuItem(title: go.title, action: nil, keyEquivalent: "")
+        goItem.submenu = go
+        m.addItem(goItem)
         return m
     }
 }

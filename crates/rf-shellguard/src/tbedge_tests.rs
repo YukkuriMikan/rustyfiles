@@ -886,3 +886,98 @@ fn single_monitor_parked_taskbar_recovers_lost_band_soon_and_then_at_most_once_p
     let answers = w.work_sets.len() - before;
     assert!((10..=16).contains(&answers), "{answers} answers in ten minutes");
 }
+
+// ---------------------------------------------------------------- Explorer's own auto-hide: the bands are Explorer's to keep
+
+/// The world of a host that turned Explorer's auto-hide on: the taskbar reserves no strip, the dock's band is registered with Explorer.
+fn autohiding() -> (Controller, FakeWorld) {
+    let (mut c, mut w) = world(true);
+    w.autohides = true;
+    w.monitors[0].work = [0, 0, 2560, 1440 - BAND];
+    w.monitors[1].work = B;
+    c.set_other_bands(&mut w, vec![("B".into(), BAND)]);
+    (c, w)
+}
+
+#[test]
+fn with_explorers_auto_hide_on_the_dock_keeps_its_band_with_explorer_and_no_work_area_is_ever_set() {
+    let (mut c, mut w) = autohiding();
+    on(&mut c, &mut w);
+    assert_eq!(c.status(), Status::Hidden(2));
+    assert_eq!(c.edge(), Edge::Free, "the edge is not taken: Explorer computes the work area from the dock's own band");
+    assert_eq!(w.count("dock.take"), 0);
+    assert_eq!(w.count("work:"), 0);
+    assert_eq!(w.count("dock.others:B=78"), 1, "the dock on the other monitor registers its band with Explorer, too");
+    // Explorer recomputes whenever it likes (its taskbar slid in and out, another program's toolbar came or went): nothing of ours is
+    // lost by that, so nothing is answered - not at once, not after a minute
+    for _ in 0..90 {
+        w.now += 1_000;
+        w.monitors[0].work = A;
+        c.work_area_changed(&mut w);
+        c.tick(&mut w);
+    }
+    assert_eq!(w.count("work:"), 0);
+    assert_eq!(w.count("dock.take"), 0);
+    assert_eq!(w.count("dock.others:"), 1, "said once, not at every look");
+    assert!(w.state.original_work_areas().is_empty(), "nothing was changed, so nothing is written down to put back");
+}
+
+#[test]
+fn an_edge_taken_before_the_auto_hide_came_on_is_given_back_to_explorer() {
+    let (mut c, mut w) = settled();
+    c.set_other_bands(&mut w, vec![("B".into(), BAND)]);
+    w.calls.clear();
+    w.autohides = true;
+    w.now += 1_000;
+    c.tick(&mut w);
+    assert_eq!(c.edge(), Edge::Free);
+    assert_eq!(w.count("dock.give"), 1, "the dock registers its band with Explorer again");
+    assert_eq!(w.count("dock.others:B=78"), 1);
+    assert!(w.state.original_work_areas().is_empty(), "the rectangles written down for the taken edge are not put back later");
+    assert!(w.state.hidden_taskbar().is_some(), "the record of the hidden windows stays");
+    let sets = w.count("work:");
+    for _ in 0..10 {
+        w.now += 1_000;
+        c.tick(&mut w);
+    }
+    assert_eq!(w.count("dock.give"), 1);
+    assert_eq!(w.count("work:"), sets);
+}
+
+#[test]
+fn when_the_auto_hide_goes_off_the_other_docks_bands_come_back_and_the_edge_is_taken_as_before() {
+    let (mut c, mut w) = autohiding();
+    on(&mut c, &mut w);
+    w.calls.clear();
+    // the taskbar is a hidden one that keeps its strip again
+    w.autohides = false;
+    w.monitors[0].work = [0, 0, 2560, 1392 - BAND];
+    w.monitors[1].work = [-1440, -200, 0, 2311];
+    w.now += 1_000;
+    c.tick(&mut w);
+    in_order(&w, &["dock.others:", "dock.take:0,1362,2560,1440", "work:0,0,2560,1362"]);
+    assert_eq!(w.calls.iter().find(|c| c.starts_with("dock.others:")).map(String::as_str), Some("dock.others:"), "an empty list: none");
+    assert_eq!(c.edge(), Edge::Ours);
+    assert_eq!(work_b(&w), [-1440, -200, 0, 2359 - BAND]);
+}
+
+#[test]
+fn leaving_takes_the_other_docks_bands_back_from_explorer() {
+    let (mut c, mut w) = autohiding();
+    on(&mut c, &mut w);
+    w.calls.clear();
+    c.set_wanted(&mut w, false);
+    assert_eq!(w.calls.iter().filter(|c| c.starts_with("dock.others:")).map(String::as_str).collect::<Vec<_>>(), ["dock.others:"]);
+    assert_eq!(w.count("work:"), 0, "no work area was ours, so none is put back");
+    assert_eq!(c.status(), Status::Off);
+}
+
+#[test]
+fn a_changed_band_of_another_dock_is_told_again_while_explorer_keeps_the_bands() {
+    let (mut c, mut w) = autohiding();
+    on(&mut c, &mut w);
+    c.set_other_bands(&mut w, vec![("B".into(), 30)]);
+    assert_eq!(w.count("dock.others:B=30"), 1);
+    c.set_other_bands(&mut w, vec![]);
+    assert_eq!(w.calls.last().map(String::as_str), Some("dock.others:"));
+}

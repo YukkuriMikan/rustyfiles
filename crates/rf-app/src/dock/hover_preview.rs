@@ -5,7 +5,7 @@
 //!
 //! THE TIMING is `rf_win::dock::preview::Machine` (pure, tested): this file feeds it the icons' hover events and the preview's own, carries
 //! out what it answers, and sleeps until its next deadline (no polling for the timing). Moving from the icon into the preview keeps it
-//! open, moving to a neighbouring running icon swaps it at once, leaving both closes it after 300 ms, a click on an icon closes it, a
+//! open, resting on a neighbouring running icon swaps it (crossing one on the way to a card does not), leaving both closes it after 300 ms, a click on an icon closes it, a
 //! right click replaces it with the menu (the menu blocks the machine while it is open), and it closes when the dock hides.
 //!
 //! IT IS NEVER ACTIVATED AND NEVER TAKES THE KEYBOARD. The dock's panels are activated (they need the keys); this is not a panel. Its
@@ -92,6 +92,8 @@ struct PreviewHost {
     /// Bumped at every show and hide: a task of an earlier state sees that and does nothing.
     generation: u64,
     basis: Option<(f32, Rect, i32)>,
+    /// Each app's windows in the order they were first seen (`preview::keep_order`): the cards keep their places.
+    orders: std::collections::HashMap<String, Vec<isize>>,
 }
 
 impl Global for PreviewHost {}
@@ -110,6 +112,7 @@ fn host_g(cx: &mut App) -> &mut PreviewHost {
             shown: false,
             generation: 0,
             basis: None,
+            orders: std::collections::HashMap::new(),
         });
     }
     cx.global_mut::<PreviewHost>()
@@ -127,8 +130,15 @@ pub fn icon_hover(info: Option<IconInfo>, cx: &mut App) {
     let input = match info {
         Some(i) => {
             let key = i.app.key.clone();
-            let refs = winops::refs(&i.app.windows);
+            let mut refs = winops::refs(&i.app.windows);
             let host = host_g(cx);
+            // (the app's list follows which of its windows was in front last; the cards do not)
+            let now: Vec<isize> = refs.iter().map(|r| r.hwnd).collect();
+            let order = preview::keep_order(host.orders.entry(key.clone()).or_default(), &now);
+            refs.sort_by_key(|r| order.iter().position(|h| *h == r.hwnd).unwrap_or(usize::MAX));
+            if refs.is_empty() {
+                host.orders.remove(&key);
+            }
             host.refs = refs;
             host.info = Some(i);
             Input::Icon(Some(key))
@@ -337,8 +347,10 @@ fn show_now(key: String, started: Instant, cx: &mut App) {
     cx.spawn(async move |cx| {
         rf_win::window::set_dark_mode(hwnd, dark);
         geo::show_at(hwnd, rect);
+        // (the pointer inside the window, logical px: it may be resting on a card already, and then no hover event comes)
+        let pointer = geo::cursor().map(|(x, y)| ((x - rect.left) as f32 / scale, (y - rect.top) as f32 / scale));
         cx.update(|cx| {
-            let live = handle.update(cx, |v, _, cx| v.on_shown(dark, cx)).unwrap_or(0);
+            let live = handle.update(cx, |v, _, cx| v.on_shown(dark, pointer, cx)).unwrap_or(0);
             log::info!(
                 "dock: hover preview shown in {:?} at x={anchor} ({count} cards, {live} live pictures, shapes asked in {probe_took:?}, {unknown} of unknown shape{}{})",
                 started.elapsed(),
@@ -516,7 +528,13 @@ impl PreviewView {
 
     /// The window is on the screen: the glass goes on, then the live pictures (after the glass, so that nothing of the engine can be
     /// above them). Returns how many cards have a live picture.
-    fn on_shown(&mut self, dark: bool, cx: &mut Context<Self>) -> usize {
+    fn on_shown(&mut self, dark: bool, pointer: Option<(f32, f32)>, cx: &mut Context<Self>) -> usize {
+        // The card under a pointer that did not move: after a window was closed with the x the cards are laid out anew under it, and
+        // the toolkit reports a card's hover only when the pointer comes onto it (the next card stayed unmarked until the pointer
+        // left and came back).
+        if self.shown {
+            self.hover = pointer.and_then(|p| self.layout.card_at(p)).filter(|i| *i < self.cards.len());
+        }
         if self.popup.is_none() && self.shown {
             self.popup = Some(PopupGlass::start_dock_panel_thin_rim(self.hwnd, dark, rim_cap()));
             self._watch = Some(glass_watch::watch(cx, |this: &mut Self| this.popup.as_mut()));
@@ -641,8 +659,8 @@ impl Render for PreviewView {
                 .items_center()
                 .justify_center()
                 .when(!live, |d| d.bg(icon_tile).when_some(self.icon.clone(), |d, img| d.child(gpui_kit::img(img).size(px(48.)))));
-            // the title row: the small icon, the title, and the x on the card under the pointer (not over the picture: DWM's picture is
-            // drawn over everything of ours that lies on it)
+            // the title row, above the picture: the small icon, the title, and the x at the card's top right corner, on every card and
+            // all the time (not over the picture: DWM's picture is drawn over everything of ours that lies on it)
             let row = div()
                 .absolute()
                 .left(px(b.title_in_card[0]))
@@ -655,27 +673,25 @@ impl Render for PreviewView {
                 .gap(px(6.))
                 .child(div().size(px(16.)).flex_shrink_0().when_some(self.icon_small.clone(), |d, img| d.child(gpui_kit::img(img).size(px(16.)))))
                 .child(div().flex_1().min_w_0().truncate().child(title))
-                .when(hot, |d| {
-                    d.child(
-                        div()
-                            .id(("pv-close", i))
-                            .size(px(preview::CLOSE_SIZE))
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_full()
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(card_hot))
-                            .child(Icon::new(L::X).size(px(12.)).text_color(secondary))
-                            // the press is the x's: the card under it took the click as its own, brought the window forward and closed
-                            // the preview, and the x never got it; the window closed only at a second try (issue 132)
-                            .on_mouse_down(MouseButton::Left, cx.listener(move |_, _, _, cx| {
-                                cx.stop_propagation();
-                                close_window(win);
-                            })),
-                    )
-                });
+                .child(
+                    div()
+                        .id(("pv-close", i))
+                        .size(px(preview::CLOSE_SIZE))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(card_hot))
+                        .child(Icon::new(L::X).size(px(12.)).text_color(if hot { text } else { secondary }))
+                        // the press is the x's: the card under it took the click as its own, brought the window forward and closed
+                        // the preview, and the x never got it; the window closed only at a second try (issue 132)
+                        .on_mouse_down(MouseButton::Left, cx.listener(move |_, _, _, cx| {
+                            cx.stop_propagation();
+                            close_window(win);
+                        })),
+                );
             root = root.child(
                 div()
                     .id(("pv-card", i))

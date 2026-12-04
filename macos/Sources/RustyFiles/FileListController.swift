@@ -1,5 +1,6 @@
 import AppKit
 import Quartz
+import UniformTypeIdentifiers
 
 /// Details (the table), or the grid in one of its styles (folder_view.rs `GridStyle`): Tiles,
 /// Cards (wide, with type, size and date beside the picture) and List (a small icon and the
@@ -191,7 +192,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         table.action = #selector(singleClicked(_:))
         table.setDraggingSourceOperationMask([.copy, .move], forLocal: false)
         table.setDraggingSourceOperationMask([.copy, .move], forLocal: true)
-        table.registerForDraggedTypes([.fileURL] + ArchiveDrag.draggedTypes)
+        table.registerForDraggedTypes([.fileURL] + ArchiveDrag.draggedTypes + ForeignDrop.types)
 
         scroll.documentView = table
         // under the rows (their own drawing is clear where the lens is)
@@ -224,7 +225,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         tiles.list = self
         tiles.setDraggingSourceOperationMask([.copy, .move], forLocal: false)
         tiles.setDraggingSourceOperationMask([.copy, .move], forLocal: true)
-        tiles.registerForDraggedTypes([.fileURL] + ArchiveDrag.draggedTypes)
+        tiles.registerForDraggedTypes([.fileURL] + ArchiveDrag.draggedTypes + ForeignDrop.types)
         tileScroll.documentView = tiles
         tileScroll.drawsBackground = false
         tileScroll.hasVerticalScroller = true
@@ -274,6 +275,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         card.onLayout = { [weak self] in self?.layoutCard() }
         NotificationCenter.default.addObserver(self, selector: #selector(statusCenterChanged), name: .rfStatusCenterChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(cutChanged), name: .rfCutChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(folderSized), name: .rfFolderSized, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(updateChanged), name: .rfUpdateChanged, object: nil)
         status.onUpdate = { Updater.restart() }
         applyScrollBars()
@@ -782,6 +784,10 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             showHidden = AppSettings.showHidden
         case "hoverDetails", "alternatingRows":
             if folder != nil { reloadItems() }
+        case "tileNameLines", "videoBadge":
+            tileSizeChanged()
+        case "toolbarCommands":
+            commandBar.reloadCustom()
         case "showSystemFiles":
             setShowSystemFiles(show: AppSettings.showSystemFiles)
             rearrange()
@@ -1036,6 +1042,8 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
 
     private func wireCommandBar() {
         let b = commandBar
+        b.reloadCustom()
+        b.onCustom = { [weak self] i in self?.runQuickCommand(i) }
         b.newFolder.action = { [weak self] _ in self?.newFolder() }
         b.terminal.action = { [weak self] _ in if let u = self?.url { MenuActions.openInTerminal(u) } }
         b.hiddenItems.action = { _ in AppSettings.showHidden.toggle() }
@@ -1636,6 +1644,8 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     /// new things in.
     var isGathered: Bool { url.map { !$0.isFileURL } ?? false }
     var onOpenInNewTab: ((URL) -> Void)?
+    /// Opens a tab without switching to it ("Open in new tab in background").
+    var onOpenInBackgroundTab: ((URL) -> Void)?
 
     /// A middle click on an item: a folder (or an archive or smart folder shown as one) opens in
     /// a new tab, as Cmd-click's "Open in new tab" does (issue 325).
@@ -1745,6 +1755,9 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     private static func pruned(_ menu: NSMenu) -> NSMenu {
         typealias C = AppSettings.MenuCommand
         let titles: [C: [String]] = [
+            .open: [String(localized: "Open")], .refresh: [String(localized: "Refresh")], .select: [String(localized: "Select")],
+            .properties: [String(localized: "Properties")],
+            .backgroundTab: [String(localized: "Open in new tab in background")],
             .newTab: [String(localized: "Open in new tab")], .newWindow: [String(localized: "Open in new window")],
             .copyPath: [String(localized: "Copy item path")], .alias: [String(localized: "Make alias")],
             .pin: [String(localized: "Pin to sidebar"), String(localized: "Unpin from sidebar")],
@@ -1787,6 +1800,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         let singleArchive = archive == nil && items.count == 1 && !items[0].isDir && AppSettings.archivesAsFolders && urls.first.map { isArchive(path: $0.path) } == true
         if singleDir || singleArchive, let u = urls.first {
             b.add(String(localized: "Open in new tab"), "square-plus") { [weak self] in self?.onOpenInNewTab?(u) }
+            b.add(String(localized: "Open in new tab in background"), "square-plus") { [weak self] in self?.onOpenInBackgroundTab?(u) }
             b.add(String(localized: "Open in new window"), "app-window") { [weak self] in self?.onOpenInNewWindow?(u) }
         }
         if hasFiles { b.sub(String(localized: "Open with"), "layout-grid") { MenuActions.openWithMenu(urls, $0) } }
@@ -1797,6 +1811,11 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             b.add(String(localized: "Bulk rename…"), "pencil-line", key: String(Character(UnicodeScalar(NSF2FunctionKey)!)), mods: []) { [weak self] in self?.bulkRename() }
         }
         b.add(String(localized: "Copy item path"), "clipboard-copy", key: "c", mods: [.command, .option]) { MenuActions.copyPaths(urls) }
+        // the commands seldom needed come with ⌥ or ⇧ held, as Windows' extended ones with Shift
+        if archive == nil, !NSEvent.modifierFlags.intersection([.option, .shift]).isEmpty {
+            b.add(String(localized: "Programs using it"), "lock") { [weak self] in Lockers.show(urls, window: self?.card.window) }
+            b.add(String(localized: "Delete Immediately…"), "eraser") { [weak self] in self?.deleteImmediately(urls) }
+        }
         if archive == nil { b.add(String(localized: "Add to shelf"), "archive-restore", key: "s", mods: [.command, .shift]) { [weak self] in self?.addToShelf() } }
         b.add(String(localized: "Make alias"), "link") { [weak self] in
             self?.run { try urls.map { try FileOps.makeAlias($0) } } done: { made in
@@ -1860,6 +1879,10 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             b.add(String(localized: "Download with HyperDownload"), "download") { HyperDownload.download(.torrentFile(urls[0]), into: here) }
         }
         b.sub(String(localized: "Tags"), "tag") { MenuActions.tagsMenu(urls, $0) }
+        selectMenu(b)
+        for (i, c) in QuickCommands.all.enumerated() where c.inMenu && archive == nil {
+            b.add(c.name, "zap") { [weak self] in self?.runQuickCommand(i) }
+        }
         b.menu.addItem(FerryMenu.make(for: urls))
         if singleDir, let u = urls.first {
             b.separator()
@@ -1931,6 +1954,22 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         }
     }
 
+    /// Runs your command `i` on the folder shown and the selection.
+    func runQuickCommand(_ i: Int) {
+        let all = QuickCommands.all
+        guard all.indices.contains(i) else { return }
+        QuickCommands.run(all[i], folder: url?.isFileURL == true ? url : nil, selection: archive == nil ? selectedURLs : []) { [weak self] e in self?.onError?(e) }
+    }
+
+    /// "Select": all, none, invert, as the command bar's buttons do (Windows' `select` menu part).
+    private func selectMenu(_ b: MenuBuilder) {
+        b.sub(String(localized: "Select"), "list-checks") { m in
+            m.add(String(localized: "Select all"), "check-check") { [weak self] in self?.selectAllItems() }
+            m.add(String(localized: "Select none"), "x") { [weak self] in self?.selectNoItems() }
+            m.add(String(localized: "Invert selection"), "arrow-left-right") { [weak self] in self?.invertSelection() }
+        }
+    }
+
     /// Right-click on empty space (`background_menu`): paste, layout, sort, refresh, new, the
     /// folder's own commands, Terminal.
     private func backgroundMenu() -> NSMenu {
@@ -1972,6 +2011,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         let g = b.sub(String(localized: "Group by"), "list-tree") { _ in }
         g.submenu = groups.menu
         b.add(String(localized: "Refresh"), "rotate-cw", key: "r") { [weak self] in self?.onRefresh?() }
+        if folder.map({ $0.count() > 0 }) ?? false { selectMenu(b) }
         b.separator()
         let um = FileUndo.shared.manager
         if um.canUndo { b.add(um.undoMenuItemTitle, "undo-2", key: "z") { um.undo() } }
@@ -2005,8 +2045,9 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             b.add(String(localized: "Open in Terminal"), "square-terminal") { MenuActions.openInTerminal(dir) }
             // Developer tools › “Open in editor”
             if Editors.offered(for: dir) { b.add(String(localized: "Open in \(Editors.name)"), "code") { Editors.open([dir]) } }
+            if archive == nil, !isGathered { gitBackgroundMenu(b, dir: dir) }
         }
-        return b.done()
+        return Self.pruned(b.done())
     }
 
     /// Inside an archive: open, copy and extract (it is read only here).
@@ -2160,10 +2201,11 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         Self.sizeQueue.addOperation {
             let size = onDisk ? Self.sizeOnDisk(path) : folderSize(path: path)
             DispatchQueue.main.async {
-                MainActor.assumeIsolated { [weak self] in
+                MainActor.assumeIsolated {
                     Self.sizing.remove(key)
                     Self.remember(key, path: path, size: size)
-                    self?.reloadSize(of: path)
+                    // every list showing the folder (another tab, the other pane, a search)
+                    NotificationCenter.default.post(name: .rfFolderSized, object: path)
                 }
             }
         }
@@ -2184,16 +2226,24 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         return (try? url.resourceValues(forKeys: [.isVolumeKey]).isVolume) ?? false
     }
 
+    /// Redraws the size cell of `path` wherever it is shown here. Search results and
+    /// subfolder views list items of other folders, so the row is found by its path, not
+    /// by its name in this folder (issue 963: such a row stayed at "Calculating…").
     private func reloadSize(of path: String) {
-        guard let folder, let url else { return }
-        let name = URL(fileURLWithPath: path).lastPathComponent
-        guard URL(fileURLWithPath: path).deletingLastPathComponent().standardizedFileURL == url.standardizedFileURL,
-            let row = folder.rowOf(name: name)
-        else { return }
+        guard let folder, viewMode == .details else { return }
         let col = table.column(withIdentifier: .init(ListColumn.size.rawValue))
-        if viewMode == .details, col >= 0 {
-            table.reloadData(forRowIndexes: [Int(row)], columnIndexes: [col])
+        guard col >= 0 else { return }
+        let visible = table.rows(in: table.visibleRect)
+        guard visible.length > 0 else { return }
+        var rows = IndexSet()
+        for row in visible.location..<(visible.location + visible.length) where folder.childPath(row: UInt32(row)) == path {
+            rows.insert(row)
         }
+        if !rows.isEmpty { table.reloadData(forRowIndexes: rows, columnIndexes: [col]) }
+    }
+
+    @objc private func folderSized(_ note: Notification) {
+        if let path = note.object as? String { reloadSize(of: path) }
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) { selectionChanged() }
@@ -2454,6 +2504,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             tile.facts.textColor = Palette.of(collectionView).textSecondary
         }
         tile.label.textColor = Palette.of(collectionView).text
+        tile.isVideo = !entry.isDir && (UTType(filenameExtension: (entry.name as NSString).pathExtension)?.conforms(to: .movie) ?? false)
         tile.alphaValue = entry.hidden || Clipboard.isCut(path) ? 0.6 : 1
         tile.isSelected = item.isSelected
         tile.detailTip = AppSettings.hoverDetails ? { [weak self] in self?.hoverDetails(row: row) } : nil
@@ -2541,7 +2592,45 @@ extension FileListController {
         let mods = NSEvent.modifierFlags
         if mods.contains(.option) { return .copy }
         if mods.contains(.command) { return .move }
-        return Transfer.defaultKind(urls, into: dest)
+        switch AppSettings.plainDrag {
+        case "move": return .move
+        case "copy": return .copy
+        default: return Transfer.defaultKind(urls, into: dest)
+        }
+    }
+
+    /// A drop that asks what to do: one made with the right button, or any plain one when
+    /// Settings › Dragging and dropping says "Ask with a menu".
+    static func dropAsks() -> Bool {
+        if RightDrag.active { return true }
+        return AppSettings.plainDrag == "ask" && NSEvent.modifierFlags.intersection([.option, .command]).isEmpty
+    }
+
+    /// The right-button drop's menu at the pointer: Move here, Copy here, Make alias here.
+    func askDrop(_ urls: [URL], into dest: URL, in view: NSView) {
+        let b = MenuBuilder()
+        let auto = Transfer.defaultKind(urls, into: dest)
+        b.add(String(localized: "Move here"), "move") { [weak self] in
+            self?.transfer(urls, into: dest, kind: .move, selectHere: dest == self?.url)
+        }
+        b.add(String(localized: "Copy here"), "copy") { [weak self] in
+            self?.transfer(urls, into: dest, kind: .copy, selectHere: dest == self?.url)
+        }
+        b.add(String(localized: "Make alias here"), "link") { [weak self] in
+            self?.run { try urls.map { try FileOps.makeAlias($0, in: dest) } } done: { made in
+                FileUndo.shared.record(.trash(made), title: String(localized: "Make Alias"))
+                if dest == self?.url { self?.reloadSelecting(made.map(\.lastPathComponent)) }
+            }
+        }
+        b.separator()
+        b.add(String(localized: "Cancel")) {}
+        let menu = b.done()
+        // the item the drop would do by itself comes first in bold, as Windows shows it
+        if let first = menu.items.first(where: { $0.title == (auto == .copy ? String(localized: "Copy here") : String(localized: "Move here")) }) {
+            first.attributedTitle = NSAttributedString(string: first.title, attributes: [.font: NSFont.boldSystemFont(ofSize: NSFont.systemFontSize)])
+        }
+        let at = view.convert(view.window?.mouseLocationOutsideOfEventStream ?? .zero, from: nil)
+        DispatchQueue.main.async { menu.popUp(positioning: nil, at: at, in: view) }
     }
 
     /// The folder a drop lands in: the folder row under the pointer, else the folder shown.
@@ -2566,6 +2655,8 @@ extension FileListController {
         // out of an archive: written out, then copied here
         if ArchiveDrag.carries(info) { return .copy }
         let urls = Self.droppedURLs(info)
+        // from another app with no file of its own (a browser's picture, a mail's attachment)
+        if urls.isEmpty, ForeignDrop.carries(info) { return .copy }
         // nothing into itself, nothing back where it already is
         let d = dest.standardizedFileURL.path
         guard !urls.isEmpty, !urls.contains(where: { let s = $0.standardizedFileURL.path; return d == s || d.hasPrefix(s + "/") }) else { return [] }
@@ -2588,6 +2679,19 @@ extension FileListController {
             return true
         }
         let urls = Self.droppedURLs(info)
+        if urls.isEmpty, ForeignDrop.carries(info) {
+            ForeignDrop.receive(info, into: dest) { [weak self] made, error in
+                if let error { self?.onError?(error.localizedDescription) }
+                guard !made.isEmpty else { return }
+                FileUndo.shared.record(.trash(made), title: String(localized: "Drop"))
+                if dest == self?.url { self?.reloadSelecting(made.map(\.lastPathComponent)) }
+            }
+            return true
+        }
+        if Self.dropAsks() {
+            askDrop(urls, into: dest, in: viewMode == .details ? table : tiles)
+            return true
+        }
         transfer(urls, into: dest, kind: Self.dropKind(info, urls, into: dest), selectHere: dest == url)
         return true
     }

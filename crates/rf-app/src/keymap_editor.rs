@@ -100,7 +100,7 @@ pub fn init(cx: &mut App) {
         });
         // bind just the new key (re-binding the whole map would stack duplicates)
         match cx.build_action(&format!("rustyfiles::{action}"), None) {
-            Ok(a) => match KeyBinding::load(&keys, a, None, false, None, cx) {
+            Ok(a) => match crate::actions::user_binding(&keys, a, cx) {
                 Ok(b) => cx.bind_keys([b]),
                 Err(e) => log::warn!("keybinding {keys:?}: {e}"),
             },

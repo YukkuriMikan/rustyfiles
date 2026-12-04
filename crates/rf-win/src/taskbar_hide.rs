@@ -118,11 +118,13 @@ struct RealWorld {
     child: Option<Child>,
     ready: Option<isize>,
     done: Option<isize>,
+    /// Whether Explorer's taskbar hides itself, as last asked, and when.
+    autohides: Option<(std::time::Instant, bool)>,
 }
 
 impl RealWorld {
     fn new(cfg: Config) -> RealWorld {
-        RealWorld { cfg, host_pid: std::process::id(), child: None, ready: None, done: None }
+        RealWorld { cfg, host_pid: std::process::id(), child: None, ready: None, done: None, autohides: None }
     }
 
     fn state_path(&self) -> PathBuf {
@@ -202,6 +204,23 @@ impl HideWorld for RealWorld {
 
     fn dock_give_back_edge(&mut self) {
         crate::dock::system::give_back_edge();
+    }
+
+    fn explorer_keeps_bands(&mut self) -> bool {
+        // (a message to Explorer: asked at most twice a second, the edge is looked at more often than that)
+        let now = std::time::Instant::now();
+        if let Some((at, on)) = self.autohides
+            && now.duration_since(at) < Duration::from_millis(500)
+        {
+            return on;
+        }
+        let on = crate::taskbar_autohide::get() == Some(true);
+        self.autohides = Some((now, on));
+        on
+    }
+
+    fn dock_other_bands(&mut self, bands: &[(String, i32)]) {
+        crate::dock::system::set_other_bands(bands.to_vec());
     }
 
     fn any_fullscreen(&mut self) -> bool {

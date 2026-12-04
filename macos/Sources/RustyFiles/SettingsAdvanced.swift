@@ -47,6 +47,37 @@ extension AppSettings {
         set { store(newValue, "progressPlace") }
     }
 
+    /// Finished operations leave the Status Center this many hours after they ended; 0: never
+    /// (Windows' status_clear_hours, discussion 700).
+    static var statusClearHours: Int {
+        get { d.object(forKey: "statusClearHours") as? Int ?? 0 }
+        set { store(newValue, "statusClearHours") }
+    }
+
+    /// What a drop without ⌥ or ⌘ does: "auto" (move on the same disk, copy to another, as
+    /// Finder), "move", "copy", or "ask" (a menu, as a right-button drop gives). Windows' plain_drag.
+    static var plainDrag: String {
+        get { d.string(forKey: "plainDrag") ?? "auto" }
+        set { store(newValue, "plainDrag") }
+    }
+
+    /// Dragging with the right button (or a two-finger press) and letting go shows Move here /
+    /// Copy here / Make alias here, as on Windows.
+    static var rightDrag: Bool {
+        get { d.object(forKey: "rightDrag") as? Bool ?? true }
+        set { store(newValue, "rightDrag") }
+    }
+
+    /// The git program the Git bar runs (Windows' git_path): /usr/bin/git unless another is chosen.
+    nonisolated static var gitProgram: String {
+        get {
+            let v = UserDefaults.standard.string(forKey: "gitProgram") ?? ""
+            return !v.isEmpty && FileManager.default.isExecutableFile(atPath: v) ? v : "/usr/bin/git"
+        }
+    }
+
+    static func setGitProgram(_ path: String) { store(path, "gitProgram") }
+
     /// Check copies: "off", "fast" (size and date), "full" (content).
     static var verifyCopies: String {
         get { d.string(forKey: "verifyCopies") ?? "off" }
@@ -249,6 +280,17 @@ extension SettingsContent {
                     }),
                 ])),
             .card(
+                title: String(localized: "Git program"), detail: AppSettings.gitProgram, icon: "git-branch",
+                control: .buttons([
+                    (String(localized: "Choose…"), {
+                        let panel = NSOpenPanel()
+                        panel.directoryURL = URL(fileURLWithPath: "/opt/homebrew/bin")
+                        panel.message = String(localized: "Choose the git program to use (for example one from Homebrew).")
+                        if panel.runModal() == .OK, let u = panel.url { AppSettings.setGitProgram(u.path) }
+                    }),
+                    (String(localized: "Default"), { AppSettings.setGitProgram("") }),
+                ])),
+            .card(
                 title: String(localized: "“Open in editor” in the menus"), detail: nil, icon: "square-code",
                 control: .choice(
                     options: [("git", String(localized: "In Git repositories")), ("always", String(localized: "Always")), ("never", String(localized: "Never"))],
@@ -303,6 +345,22 @@ extension SettingsContent {
                 control: .choice(
                     options: [("status", String(localized: "In the status bar")), ("card", String(localized: "On a floating card")), ("center", String(localized: "Only in the Status Center"))],
                     get: { AppSettings.progressPlace }, set: { AppSettings.progressPlace = $0 })),
+            .card(
+                title: String(localized: "Dragging and dropping"),
+                detail: String(localized: "What a drop does without ⌥ (copy) or ⌘ (move)."), icon: "move",
+                control: .choice(
+                    options: [("auto", String(localized: "Move on the same disk, copy to another")), ("move", String(localized: "Always move")), ("copy", String(localized: "Always copy")), ("ask", String(localized: "Ask with a menu"))],
+                    get: { AppSettings.plainDrag }, set: { AppSettings.plainDrag = $0 })),
+            .card(
+                title: String(localized: "Drag with the right button"),
+                detail: String(localized: "Letting go asks: move here, copy here or make an alias here."), icon: "mouse-pointer-click",
+                control: .toggle(get: { AppSettings.rightDrag }, set: { AppSettings.rightDrag = $0 })),
+            .card(
+                title: String(localized: "Clear finished operations"),
+                detail: String(localized: "Finished operations leave the Status Center by themselves after this long."), icon: "eraser",
+                control: .choice(
+                    options: [("0", String(localized: "Never")), ("1", String(localized: "After 1 hour")), ("24", String(localized: "After 1 day")), ("168", String(localized: "After 1 week"))],
+                    get: { String(AppSettings.statusClearHours) }, set: { AppSettings.statusClearHours = Int($0) ?? 0 })),
             .card(
                 title: String(localized: "Notify when long operations finish"),
                 detail: String(localized: "Copies, moves and archives that took more than 10 seconds while rustyfiles was in the background."), icon: "bell",

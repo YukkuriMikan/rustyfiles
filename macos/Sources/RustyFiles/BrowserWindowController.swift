@@ -159,6 +159,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     private let sidebar = SidebarView()
     private let handle = SidebarResizeHandle()
     private let paneDivider = PaneDivider()
+    private let bookmarksBar = BookmarksBar()
+    private let leftPath = PanePathStrip(), rightPath = PanePathStrip()
     private var lastPaneArea: NSRect = .zero
     /// The left pane's share of a dual pane's width, kept across starts (0.5: half each).
     private var paneShare: CGFloat = {
@@ -227,7 +229,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         window.contentView = frame
         applyMaterial()
         applyScale()
-        [sidebar, handle, leftList.card, rightList.card, paneDivider, navBar, titleBar].forEach(root.addSubview)
+        [sidebar, handle, leftList.card, rightList.card, leftPath, rightPath, paneDivider, navBar, bookmarksBar, titleBar].forEach(root.addSubview)
+        bookmarksBar.onOpen = { [weak self] url, newTab in
+            if newTab { self?.openTab(url) } else { self?.navigate(to: url) }
+        }
+        bookmarksBar.current = { [weak self] in self.map { $0.tab.isPage ? nil : $0.tab.url } ?? nil }
+        leftPath.onClick = { [weak self] in self?.focusPane(right: false) }
+        rightPath.onClick = { [weak self] in self?.focusPane(right: true) }
         paneDivider.onDrag = { [weak self] x in
             guard let self else { return }
             if let x, self.lastPaneArea.width > 0 {
@@ -267,7 +275,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         let b = root.bounds
         titleBar.frame = NSRect(x: 0, y: 0, width: b.width, height: Metrics.titleBarHeight)
         navBar.frame = NSRect(x: 0, y: Metrics.titleBarHeight, width: b.width, height: Metrics.navRowHeight)
-        let top = Metrics.titleBarHeight + Metrics.navRowHeight
+        // Settings › Appearance › Bookmarks bar: under the address bar, across the window
+        let bar = AppSettings.bookmarksBar ? BookmarksBar.height : 0
+        bookmarksBar.isHidden = bar == 0
+        bookmarksBar.frame = NSRect(x: 0, y: Metrics.titleBarHeight + Metrics.navRowHeight, width: b.width, height: bar)
+        let top = Metrics.titleBarHeight + Metrics.navRowHeight + bar
         let sw = sidebarShown ? sidebarWidth : 0
         sidebar.isHidden = !sidebarShown
         handle.isHidden = !sidebarShown
@@ -278,11 +290,24 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         let area = NSRect(x: left, y: top, width: b.width - left - Metrics.cardRightMargin, height: b.height - top - Metrics.bottomSpacer)
         rightList.card.isHidden = !dual
         paneDivider.isHidden = !dual
+        let paths = dual && AppSettings.dualPanePaths
+        leftPath.isHidden = !paths
+        rightPath.isHidden = !paths
         if dual {
             // two cards side by side, 6 apart (workspace.rs dual pane); the gap moves the split
             let w = floor(min(max((area.width - 6) * paneShare, 240), area.width - 6 - 240))
-            leftList.card.frame = NSRect(x: area.minX, y: area.minY, width: w, height: area.height)
-            rightList.card.frame = NSRect(x: area.minX + w + 6, y: area.minY, width: area.width - w - 6, height: area.height)
+            let strip: CGFloat = paths ? 22 : 0
+            let cards = NSRect(x: area.minX, y: area.minY + strip, width: area.width, height: area.height - strip)
+            leftList.card.frame = NSRect(x: cards.minX, y: cards.minY, width: w, height: cards.height)
+            rightList.card.frame = NSRect(x: cards.minX + w + 6, y: cards.minY, width: cards.width - w - 6, height: cards.height)
+            leftPath.frame = NSRect(x: area.minX, y: area.minY, width: w, height: strip)
+            rightPath.frame = NSRect(x: area.minX + w + 6, y: area.minY, width: area.width - w - 6, height: strip)
+            if paths, let r = tabs[active].right {
+                leftPath.text = Self.paneTitle(tabs[active])
+                rightPath.text = Self.paneTitle(r)
+                leftPath.active = !rightActive
+                rightPath.active = rightActive
+            }
             paneDivider.frame = NSRect(x: area.minX + w, y: area.minY, width: 6, height: area.height)
             lastPaneArea = area
         } else {
@@ -318,6 +343,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         if key == "material" || key == "theme" { applyMaterial() }
         if key == "interfacePercent" { applyScale() }
         if key == "tabPath" { refreshTabs() }
+        if key == "dualPanePaths" || key == "bookmarksBar" { root.needsLayout = true }
         if key == "compactWindow" {
             [leftList, rightList].forEach { $0.card.applyCompact(); $0.card.needsLayout = true }
             root.needsLayout = true
@@ -456,6 +482,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         l.onFocus = { [weak self] in self?.focusPane(right: right) }
         l.onOpenFolder = { url in pane { $0.navigate(to: url) }() }
         l.onOpenInNewTab = { [weak self] url in self?.openTab(url) }
+        l.onOpenInBackgroundTab = { [weak self] url in self?.openTab(url, activate: false) }
         l.onReveal = { url in pane { $0.navigate(to: url.deletingLastPathComponent(), selecting: url.lastPathComponent) }() }
         l.onShowInFolder = { [weak self] url in self?.openTab(url.deletingLastPathComponent(), activate: true, selecting: url.lastPathComponent) }
         l.onOpenInNewWindow = { url in AppDelegate.shared.openWindow(at: url) }
@@ -489,6 +516,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     }
 
     // MARK: dual pane
+
+    /// What a pane's path strip says: the folder's path (~ for the home folder), else the page's title.
+    private static func paneTitle(_ t: BrowserTab) -> String {
+        t.url.isFileURL && !t.isPage ? (t.url.path as NSString).abbreviatingWithTildeInPath : t.info.title
+    }
 
     /// The pane `right` takes the keyboard: the address bar, Back, Up and the menus follow it.
     private func focusPane(right: Bool) {
@@ -654,6 +686,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     // MARK: command palette (command_palette.rs)
 
     @objc func toggleShelf(_ sender: Any?) { list.shelfShown.toggle() }
+    @objc func toggleBookmarksBar(_ sender: Any?) { AppSettings.bookmarksBar.toggle() }
+    /// Bookmarks › Bookmark This Folder: the folder shown goes on the bar (which shows itself).
+    @objc func bookmarkThisFolder(_ sender: Any?) {
+        guard !tab.isPage, tab.url.isFileURL else { return }
+        Bookmarks.add([tab.url])
+        if !AppSettings.bookmarksBar { AppSettings.bookmarksBar = true }
+    }
     @objc func addToShelf(_ sender: Any?) { list.addToShelf() }
 
     /// Go › Disk Usage: where the space under the open folder goes (or the home folder's).
@@ -819,6 +858,15 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     private func closeTab(at i: Int) {
         guard tabs.indices.contains(i) else { return }
         if tabs.count == 1 {
+            // Settings › Closing the last tab: the window stays and the tab goes Home
+            if AppSettings.lastTabClose == "home" {
+                if !tabs[0].isHome || tabs[0].right != nil {
+                    closedTabs.append(tabs[0].url)
+                    if tabs[0].right != nil { toggleDualPane(nil) }
+                    navigate(to: BrowserTab.homeURL)
+                }
+                return
+            }
             window?.performClose(nil)
             return
         }
@@ -833,6 +881,12 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
 
     @objc func selectNextTab(_ sender: Any?) { activate((active + 1) % tabs.count) }
     @objc func selectPreviousTab(_ sender: Any?) { activate((active - 1 + tabs.count) % tabs.count) }
+    /// ⌃1…⌃8: that tab, if there is one; ⌃9: the last tab.
+    @objc func selectTabByNumber(_ sender: Any?) {
+        guard let n = (sender as? NSMenuItem)?.tag, n >= 1 else { return }
+        let i = n == 9 ? tabs.count - 1 : n - 1
+        if tabs.indices.contains(i), i != active { activate(i) }
+    }
 
     // MARK: navigation
 
@@ -935,6 +989,24 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         t.searchHits = []
         t.searchDone = false
         let pl = listFor(t) ?? list
+        // "tag:red AND work", "tag:red OR blue NOT done" (Windows' tag query): Spotlight's tags
+        if let expr = TagQuery.expression(spec.query) {
+            let (column, ascending, first, hidden) = (pl.sortKey.sort, pl.ascending, pl.foldersFirst, pl.showHidden)
+            let names = TagStore.all.map(\.name)
+            let label = t.url.absoluteString
+            Task.detached(priority: .userInitiated) {
+                let paths = TagQuery.run(expr, under: spec.root.path, known: names)
+                let f = Folder.gathered(label: label, paths: paths, column: column, ascending: ascending, foldersFirst: first, showHidden: hidden)
+                await MainActor.run { [weak self] in
+                    guard let self, t.loadID == id else { return }
+                    t.folder = f
+                    t.error = nil
+                    t.searchDone = true
+                    self.refreshPane(t)
+                }
+            }
+            return
+        }
         let job = SearchJob.start(root: spec.root.path, query: spec.query, includeHidden: pl.showHidden)
         t.search = job
         if t.folder == nil || t.searchHits.isEmpty {
@@ -1104,6 +1176,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     }
 
     private func updateChrome() {
+        if dual && AppSettings.dualPanePaths { root.needsLayout = true }
         navBar.back.isEnabled = !tab.back.isEmpty
         navBar.forward.isEnabled = !tab.forward.isEmpty
         navBar.up.isEnabled = !tab.isHome && (tab.isSettings || tab.tagName != nil || tab.smartFolder != nil || tab.searchSpec != nil || tab.diskRoot != nil || tab.url.path != "/")
@@ -1354,6 +1427,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         case #selector(toggleDualPane(_:)):
             item.state = dual ? .on : .off
             return true
+        case #selector(toggleBookmarksBar(_:)):
+            item.title = AppSettings.bookmarksBar ? String(localized: "Hide Bookmarks Bar") : String(localized: "Show Bookmarks Bar")
+            return true
+        case #selector(bookmarkThisFolder(_:)):
+            return !tab.isPage && tab.url.isFileURL && !Bookmarks.contains(tab.url)
         case #selector(toggleShelf(_:)):
             item.title = list.shelfShown ? String(localized: "Hide Shelf") : String(localized: "Show Shelf")
             return true

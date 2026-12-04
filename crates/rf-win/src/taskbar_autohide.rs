@@ -4,6 +4,14 @@
 //! its taskbar was seen every time until the Dock came. With Explorer's own auto-hide on, Explorer starts with its taskbar already
 //! out of sight, so the Dock is the first bar seen.
 //!
+//! WHAT IT MEANS FOR THE DOCK'S ROOM. A taskbar that hides itself reserves no strip, and it slides in and out; at each of those
+//! moves, and whenever any program's toolbar changes, Explorer computes the work areas anew from its own toolbar list. 1.0.7 to 1.0.10
+//! turned auto-hide on and still kept the dock's room by setting the work area themselves: measured on a PC with two monitors
+//! (2026-12-04), that rectangle was wiped five times in the eight seconds after a dock start and came back only after the answer's
+//! growing pause (up to a minute), and the second monitor never got its room at all (issues 883, 888, 999). While auto-hide is on
+//! the dock therefore keeps its bands REGISTERED WITH EXPLORER, on every monitor (`rf_shellguard::tbctl`, `explorer_keeps_bands`;
+//! `rf_win::dock::system`), and sets no work area: on the same PC those bands held through every recomputation that was forced.
+//!
 //! The rule: [`engage`] (the hide is wanted) notes the user's own value once, in `taskbar-autohide-before` in the settings folder,
 //! and turns auto-hide on; [`release`] (the hide was turned off, the Dock was switched off or told to stop, or rustyfiles is
 //! uninstalled) puts the noted value back and removes the note. A plain shutdown (signing out, the PC going down) does neither:

@@ -12,9 +12,15 @@
 //! window) to 0.7.3 has this.
 //!
 //! THE RULE. First thing in `main`, a program whose working directory lies inside its own installation moves to a neutral folder
-//! (the user's profile; the temporary folder when there is none). A working directory anywhere else is left alone: a terminal that
-//! starts `rustyfiles .` means the folder it stands in, and relative arguments keep their meaning. Nothing in the program reads
-//! files relative to the working directory.
+//! (the user's profile; the temporary folder when there is none). Nothing in the program reads files relative to the working
+//! directory.
+//!
+//! AND ANY OTHER FOLDER IT WAS STARTED IN, unless an argument needs it (issue 622: a USB disk "in use" at every eject, with no
+//! window showing it). A process keeps a handle on its working directory for as long as it lives, and a drive with an open handle
+//! cannot be ejected. Whoever starts rustyfiles chooses that directory: a program that opens a folder on the disk, a shortcut's
+//! "Start in", AutoPlay. The dock, DirectLook and every program opened from a folder view inherit it. So the process leaves it
+//! too, when none of its arguments is a path written relative to it ([`needs_the_folder`]): a terminal's `rustyfiles .` or
+//! `rustyfiles sub\file.txt` still means the folder the terminal stands in, and there the directory is kept.
 
 use std::path::{Path, PathBuf};
 
@@ -52,15 +58,33 @@ pub fn must_leave(exe: &Path, cwd: &Path) -> bool {
     install_root(exe).is_some_and(|root| is_inside(cwd, &root))
 }
 
-/// Called first thing by every program of rustyfiles: leaves the installation folder when the process was started in it. Returns
-/// the folder it moved to, `None` when it stays where it is (or cannot move: then nothing has changed).
+/// Whether one of the arguments (without the program's own name) only means something from the working directory: a path that is
+/// not written in full. Options without a value (`--dock`), full paths (`E:\`, `\\server\share`), shell names (`shell:Downloads`,
+/// `::{…}`) and addresses (`ftp://…`) do not. Anything else counts as needing it, an option's value too (`--select=notes.txt`,
+/// `/select,notes.txt`): keeping the directory is what every version did, so a doubt changes nothing. Pure.
+pub fn needs_the_folder(args: &[String]) -> bool {
+    args.iter().any(|a| {
+        let a = a.trim().trim_matches('"');
+        let whole = Path::new(a).is_absolute() || a.starts_with(r"\\") || a.starts_with("::") || a.contains("://") || a.to_ascii_lowercase().starts_with("shell:");
+        let bare_option = a.starts_with("--") && !a.contains('=');
+        !(a.is_empty() || whole || bare_option)
+    })
+}
+
+/// Called first thing by every program of rustyfiles: leaves the installation folder when the process was started in it, and any
+/// other folder when no argument needs it. Returns the folder it moved to, `None` when it stays where it is (or cannot move: then
+/// nothing has changed).
 pub fn leave() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let cwd = std::env::current_dir().ok()?;
-    if !must_leave(&exe, &cwd) {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if !must_leave(&exe, &cwd) && needs_the_folder(&args) {
         return None;
     }
     let to = neutral(std::env::var_os("USERPROFILE").map(PathBuf::from).filter(|p| p.is_dir()), std::env::temp_dir());
+    if parts(&to) == parts(&cwd) {
+        return None;
+    }
     // (a neutral folder that is itself inside the installation would be no way out)
     if is_inside(&to, &install_root(&exe)?) {
         return None;
@@ -104,6 +128,31 @@ mod tests {
         let copy = Path::new(r"C:\Users\x\AppData\Local\Temp\rustyfiles-update\rustyfiles-update.exe");
         assert!(!must_leave(copy, Path::new(r"C:\Users\x\AppData\Local\Temp")));
         assert!(must_leave(copy, Path::new(r"C:\Users\x\AppData\Local\Temp\rustyfiles-update")));
+    }
+
+    #[test]
+    fn only_an_argument_written_from_the_folder_keeps_the_process_in_it() {
+        let needs = |a: &[&str]| needs_the_folder(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        // what AutoPlay, a folder's "Open" and our own starts give: nothing that needs the folder (issue 622)
+        assert!(!needs(&[]));
+        assert!(!needs(&[r"N:\"]));
+        assert!(!needs(&[r#""N:\Photos\2026""#]));
+        assert!(!needs(&[r"\\server\share\x"]));
+        assert!(!needs(&["--dock"]));
+        assert!(!needs(&["--background"]));
+        assert!(!needs(&["shell:Downloads"]));
+        assert!(!needs(&["::{645FF040-5081-101B-9F08-00AA002F954E}"]));
+        assert!(!needs(&["ftp://example.org/pub"]));
+        // a terminal's way of naming things
+        assert!(needs(&["."]));
+        assert!(needs(&[r"sub\file.txt"]));
+        assert!(needs(&["notes.txt"]));
+        assert!(needs(&["C:notes.txt"]), "a drive without a root is read from that drive's own directory");
+        // an option's value may be such a path: the directory stays, as before
+        assert!(needs(&["--select", "notes.txt"]));
+        assert!(needs(&["--select=notes.txt"]));
+        assert!(needs(&["/select,notes.txt"]));
+        assert!(needs(&[r"N:\", "."]));
     }
 
     #[test]

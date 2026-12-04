@@ -660,7 +660,7 @@ pub fn main() {
     rf_win::thumbs::keep_gdiplus_alive();
     // Logs go to stderr and to rustyfiles.log in the settings folder; override the level with
     // RUST_LOG. The hybrid renderer (gpui_windows) logs its GPU/CPU switches at info level.
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,gpui_windows=info"))
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,gpui_windows=info,rustyfiles::start=info"))
         .target(env_logger::Target::Pipe(Box::new(logfile::Tee::new())))
         .format_timestamp_millis()
         .init();
@@ -669,6 +669,21 @@ pub fn main() {
     if std::env::args().nth(1).as_deref() == Some(update_splash::ARG) {
         update_splash::run();
         return;
+    }
+    // The start at sign-in: the dock first, before anything of the app's own is prepared (see `dock::control::start_early`). One
+    // line in the log says how long after Explorer this process came, so that a slow sign-in can be read from the log afterwards.
+    // Not for a test copy that runs beside the real app.
+    if std::env::args().nth(1).as_deref() == Some(background::START_ARG) && std::env::var_os("RUSTYFILES_MULTI_INSTANCE").is_none() {
+        let age = rf_win::process_age_ms();
+        let started = dock::control::start_early(&settings::Settings::load());
+        let after_explorer = rf_win::explorer_age_ms().map(|e| e.saturating_sub(rf_win::process_age_ms()));
+        log::info!(
+            target: "rustyfiles::start",
+            "sign-in start: this process was created {} after Explorer's and reached this line {age} ms later; the dock was {} at {} ms",
+            after_explorer.map_or("an unknown time".to_string(), |ms| format!("{ms} ms")),
+            if started { "started" } else { "not started here (off, running already, or a side process)" },
+            rf_win::process_age_ms()
+        );
     }
 
     // As default file manager we also receive shell namespaces (Control Panel = "::{…}") and

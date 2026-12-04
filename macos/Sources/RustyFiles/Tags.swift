@@ -175,3 +175,66 @@ extension SettingsContent {
         ]
     }
 }
+
+
+/// A search for tags: "tag:red", "tag:red AND work", "tag:red OR blue NOT done", read left to
+/// right as on Windows (tags.rs parse_query / eval_query); "etiket:" and "ve / veya / değil" too.
+enum TagQuery {
+    enum Join: Equatable { case and, or, not }
+
+    /// The expression after "tag:", or nil when the search is not one for tags.
+    static func expression(_ query: String) -> String? {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        for prefix in ["tag:", "etiket:"] where q.lowercased().hasPrefix(prefix) {
+            let rest = String(q.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+            return rest.isEmpty ? nil : rest
+        }
+        return nil
+    }
+
+    static func parse(_ text: String) -> [(Join, String)] {
+        var out: [(Join, String)] = []
+        var join = Join.or
+        var name = ""
+        func flush() {
+            if !name.isEmpty { out.append((join, name)); name = "" }
+        }
+        for word in text.split(whereSeparator: \.isWhitespace).map(String.init) {
+            switch word.lowercased() {
+            case "and", "ve", "&", "&&": flush(); join = .and
+            case "or", "veya", "|", "||": flush(); join = .or
+            case "not", "değil", "degil", "!": flush(); join = .not
+            default: name += (name.isEmpty ? "" : " ") + word
+            }
+        }
+        flush()
+        return out
+    }
+
+    static func eval(_ terms: [(Join, String)], with: (String) -> Set<String>, all: () -> Set<String>) -> Set<String> {
+        var set = Set<String>()
+        for (i, (join, name)) in terms.enumerated() {
+            let tagged = with(name)
+            switch join {
+            case .or: set.formUnion(tagged)
+            case .and: set.formIntersection(tagged)
+            case .not:
+                if i == 0 { set = all() }
+                set.subtract(tagged)
+            }
+        }
+        return set
+    }
+
+    /// The paths under `root` that the expression asks for; a tag is named as in `known`,
+    /// whatever its letter case.
+    nonisolated static func run(_ expr: String, under root: String, known: [String]) -> [String] {
+        let inside = root == "/" ? "/" : root + "/"
+        func tagged(_ name: String) -> Set<String> {
+            let real = known.first { $0.compare(name, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame } ?? name
+            return Set(TagStore.files(tagged: real).filter { $0.hasPrefix(inside) })
+        }
+        let result = eval(parse(expr), with: tagged, all: { known.reduce(into: Set<String>()) { $0.formUnion(tagged($1)) } })
+        return result.sorted()
+    }
+}

@@ -668,3 +668,27 @@ final class SidebarResizeHandle: FlippedView {
 
     override func mouseUp(with event: NSEvent) { start = nil }
 }
+
+/// Dual pane: the pane's own folder above it (Windows' dual_pane_paths, discussion 732). The
+/// address bar shows only the active pane's; this says where the other one is. A click on it
+/// makes that pane the active one.
+@MainActor
+final class PanePathStrip: FlippedView {
+    var text = "" { didSet { if text != oldValue { needsDisplay = true; toolTip = text } } }
+    var active = false { didSet { if active != oldValue { needsDisplay = true } } }
+    var onClick: (() -> Void)?
+
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func mouseDown(with event: NSEvent) { onClick?() }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let p = Palette.of(self)
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingHead
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: Metrics.textXs, .foregroundColor: active ? p.text : p.textSecondary, .paragraphStyle: style,
+        ]
+        let h = (text as NSString).size(withAttributes: attrs).height
+        (text as NSString).draw(in: NSRect(x: 12, y: (bounds.height - h) / 2, width: bounds.width - 24, height: h), withAttributes: attrs)
+    }
+}

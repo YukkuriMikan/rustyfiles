@@ -380,7 +380,7 @@ pub fn status() -> Vec<(PathBuf, State, usize, usize)> {
 pub fn local_roots(hard_drives: bool) -> Vec<PathBuf> {
     crate::drives::list_drives()
         .into_iter()
-        .filter(|d| d.kind == crate::drives::DriveKind::Fixed && matches!(d.fs.to_ascii_uppercase().as_str(), "NTFS" | "REFS"))
+        .filter(indexed_by_itself)
         // hard drives only when asked for (Settings): walking one is minutes of seeking that can be heard; unknown counts as an SSD
         .filter(|d| hard_drives || crate::drives::seek_penalty(&d.root) != Some(true))
         .map(|d| d.root)
@@ -422,6 +422,16 @@ pub fn roots_for_letters(letters: &[String]) -> Vec<PathBuf> {
 /// so a walk downloads no file.
 fn is_cloud_drive(root: &Path) -> bool {
     crate::drives::list_drives().iter().any(|d| d.root == root && looks_like_cloud(d))
+}
+
+/// Whether a drive is indexed without being picked by its letter: an internal fixed disk with NTFS or ReFS.
+///
+/// NOT AN EXTERNAL DISK (issue 622: "the drive is in use" at every eject). Windows calls a USB hard disk fixed, so it was indexed
+/// like an internal one, and the index keeps a handle on the root of every drive it follows (seen on this PC with a handle list:
+/// one on each indexed drive's root for as long as rustyfiles runs). A drive with an open handle cannot be ejected. A disk picked
+/// by its letter in Settings is still indexed, whatever it is.
+fn indexed_by_itself(d: &crate::drives::Drive) -> bool {
+    d.kind == crate::drives::DriveKind::Fixed && !d.external && matches!(d.fs.to_ascii_uppercase().as_str(), "NTFS" | "REFS")
 }
 
 fn looks_like_cloud(d: &crate::drives::Drive) -> bool {
@@ -493,6 +503,18 @@ mod tests {
         assert!(!looks_like_cloud(&drive(Removable, "FAT32", false)));
         assert!(!looks_like_cloud(&drive(Network, "NTFS", false)));
         assert!(!looks_like_cloud(&drive(Fixed, "", false)));
+    }
+
+    #[test]
+    fn an_external_disk_is_not_indexed_unless_it_is_picked() {
+        use crate::drives::DriveKind::*;
+        assert!(indexed_by_itself(&drive(Fixed, "NTFS", false)));
+        assert!(indexed_by_itself(&drive(Fixed, "ReFS", false)));
+        // (issue 622) a USB hard disk: fixed to Windows, and ejected by its user
+        assert!(!indexed_by_itself(&drive(Fixed, "NTFS", true)));
+        assert!(!indexed_by_itself(&drive(Removable, "NTFS", false)));
+        assert!(!indexed_by_itself(&drive(Fixed, "exFAT", false)));
+        assert!(!indexed_by_itself(&drive(Network, "NTFS", false)));
     }
 
     /// A start whose saved index can be caught up from the change journal must get through: it caught up, saved the index and went on

@@ -33,6 +33,55 @@ enum SelfTest {
         tileItem.prepareForReuse()
         check(!tileItem.tile.hovered && tileItem.tile.hoverPoint == nil, "a reused grid tile forgets the old item's hover")
 
+        var crc = CRC32()
+        crc.update(Data("123456789".utf8))
+        check(crc.value == 0xCBF4_3926, "CRC32 gives the standard check value")
+        check(PropertiesWindow.normalizedHash(" 0xAB-CD:ef 12 ") == "abcdef12", "a pasted hash is compared without spaces, dashes and 0x")
+        let sample = """
+            <!DOCTYPE NETSCAPE-Bookmark-file-1>
+            <DL><p>
+                <DT><H3 ADD_DATE="1" PERSONAL_TOOLBAR_FOLDER="true">Bookmarks bar</H3>
+                <DL><p>
+                    <DT><A HREF="file:///Users/me/My%20Folder" ICON="data:x">My Folder</A>
+                    <DT><H3>More</H3>
+                    <DL><p>
+                        <DT><A HREF="https://example.com/a?b=1&amp;c=2">Web &amp; more</A>
+                    </DL><p>
+                </DL><p>
+                <DT><A HREF="file:///Applications">Apps</A>
+            </DL><p>
+            """
+        let marks = Bookmarks.parse(sample)
+        check(marks == [
+            .link(name: "My Folder", target: "/Users/me/My Folder"),
+            .folder(name: "More", children: [.link(name: "Web & more", target: "https://example.com/a?b=1&c=2")]),
+            .link(name: "Apps", target: "/Applications"),
+        ], "a browser's bookmark file is read, its toolbar folder first")
+        check(Bookmarks.parse(Bookmarks.toHTML(marks)) == marks, "the bookmarks bar is written as a bookmark file that reads back the same")
+        check(GitRepo.isValidBranchName("feature/new-look") && !GitRepo.isValidBranchName("bad name")
+              && !GitRepo.isValidBranchName("a..b") && !GitRepo.isValidBranchName("-x") && !GitRepo.isValidBranchName("x.lock"),
+              "a branch name is checked as git does")
+        let tagged: [String: Set<String>] = ["red": ["/a", "/b"], "work": ["/b", "/c"], "done": ["/c"]]
+        let tq = { (q: String) in TagQuery.eval(TagQuery.parse(TagQuery.expression(q) ?? ""), with: { tagged[$0] ?? [] }, all: { ["/a", "/b", "/c"] }) }
+        check(tq("tag:red AND work") == ["/b"] && tq("tag:red OR work NOT done") == ["/a", "/b"] && tq("etiket:değil done") == ["/a", "/b"],
+              "tag searches with AND, OR and NOT read left to right")
+        let held = root.appendingPathComponent("held.txt")
+        try? "x".write(to: held, atomically: true, encoding: .utf8)
+        let holder = Process()
+        holder.executableURL = URL(fileURLWithPath: "/usr/bin/tail")
+        holder.arguments = ["-f", held.path]
+        holder.standardOutput = FileHandle.nullDevice
+        try? holder.run()
+        Thread.sleep(forTimeInterval: 0.3)
+        check(Lockers.holders([held]).contains { $0.pid == holder.processIdentifier }, "\"Programs using it\" finds a program that has the file open")
+        holder.terminate()
+        let qa = QuickCommands.arguments("--open \"two words\" {selection} -C {folder}", folder: URL(fileURLWithPath: "/tmp/d"),
+                                         selection: [URL(fileURLWithPath: "/a b"), URL(fileURLWithPath: "/c")])
+        check((try? qa.get()) == ["--open", "two words", "/a b", "/c", "-C", "/tmp/d"], "a command's arguments get the folder and the selection")
+        if case .failure(.noSelection) = QuickCommands.arguments("{selection}", folder: nil, selection: []) {
+            check(true, "a command that needs a selection says so when there is none")
+        } else { check(false, "a command that needs a selection says so when there is none") }
+
         // 0. the Git look-up ends at the disk's root and finds a repository from inside it (issue 429)
         check(GitRepo.repoRoot(URL(fileURLWithPath: "/")) == nil, "no repository above the root")
         check(GitRepo.repoRoot(URL(string: "file:///../")!) == nil, "a URL above the root ends too")

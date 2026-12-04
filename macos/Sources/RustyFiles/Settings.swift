@@ -194,6 +194,18 @@ enum AppSettings {
         set { set(newValue, "showThumbnails") }
     }
 
+    /// A play mark on videos' pictures in the grid.
+    static var videoBadge: Bool {
+        get { bool("videoBadge", true) }
+        set { set(newValue, "videoBadge") }
+    }
+
+    /// Lines of a name under a tile in the grid, 2 to 4.
+    static var tileNameLines: Int {
+        get { TileMetrics.nameLines }
+        set { set(newValue, "tileNameLines") }
+    }
+
     static var decimalSizes: Bool {
         get { bool("decimalSizes", false) }
         set { set(newValue, "decimalSizes") }

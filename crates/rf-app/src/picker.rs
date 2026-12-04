@@ -271,9 +271,19 @@ fn ok_label(req: &Request) -> SharedString {
 
 /// The size the user left the dialog at, else room for the list and the preview side by side: 1100x700, at most 70 % of the screen
 /// (issue 89: 1240x780 up to 85 % covered nearly all of a 1080p laptop's screen at its usual scaling).
-fn picker_size(cx: &App) -> Size<Pixels> {
-    let screen = cx.primary_display().map(|d| d.bounds().size).unwrap_or(size(px(1920.), px(1080.)));
+fn picker_size(display: Option<DisplayId>, cx: &App) -> Size<Pixels> {
+    let on = display.and_then(|id| cx.displays().into_iter().find(|d| d.id() == id)).or_else(|| cx.primary_display());
+    let screen = on.map(|d| d.bounds().size).unwrap_or(size(px(1920.), px(1080.)));
     picker_size_for(cx.global::<crate::settings::Settings>().picker_size, screen)
+}
+
+/// The display the window `owner` is on (a display's id is its monitor's handle), when the toolkit lists it.
+fn owner_display(owner: isize, cx: &App) -> Option<DisplayId> {
+    if owner == 0 {
+        return None;
+    }
+    let id = DisplayId::new(rf_win::dock::monitors::monitor_of_window(owner)? as u64);
+    cx.displays().into_iter().any(|d| d.id() == id).then_some(id)
 }
 
 fn picker_size_for(kept: Option<[u16; 2]>, screen: Size<Pixels>) -> Size<Pixels> {
@@ -328,8 +338,12 @@ fn open_window(pipe: File, req: Request, cx: &mut App) {
         if req.app.is_empty() { base } else { format!("{base} — {}", req.app.trim_end_matches(".exe")) }
     };
     let owner = req.owner;
+    // On the monitor of the window that asked, as Windows' own dialog is (issue 1022: an app on the second monitor got its Open
+    // dialog in the middle of the primary one). Without an owner, or with one whose monitor the toolkit does not list: the primary.
+    let display = owner_display(owner, cx);
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::centered(picker_size(cx), cx)),
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(display, picker_size(display, cx), cx))),
+        display_id: display,
         window_min_size: Some(size(px(640.), px(400.))),
         window_background: crate::theme::window_material(WindowBackgroundAppearance::MicaBackdrop),
         ..gpui_kit::component::TitleBar::window_options()

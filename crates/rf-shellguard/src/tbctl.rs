@@ -77,6 +77,15 @@ pub trait HideWorld {
     fn monitors(&mut self) -> Vec<MonitorGeom>;
     /// Explorer may park taskbars on other monitors while any display is in full screen.
     fn any_fullscreen(&mut self) -> bool { false }
+    /// Does Explorer's taskbar hide itself (its own auto-hide is on)? Then it reserves no strip, and a band that is registered with
+    /// Explorer is the whole reservation - kept by Explorer through every recomputation of the work area. (A work area set behind
+    /// Explorer's back is lost at each of them: measured, it came back seconds to a minute later, and never on a second monitor.)
+    fn explorer_keeps_bands(&mut self) -> bool { false }
+    /// The docks on the other monitors register these bands with Explorer themselves (monitor id, thickness in device px), as the
+    /// dock on the primary monitor does with its own. An empty list: none, the registrations are given back. Does not wait.
+    fn dock_other_bands(&mut self, bands: &[(String, i32)]) {
+        let _ = bands;
+    }
     /// Sets the session's work area for the monitor that holds `rect` (never stored: no profile update).
     fn set_work_area(&mut self, rect: [i32; 4]) -> Result<(), String>;
     /// Holds the work area of a monitor whose edge is ours while Explorer's taskbar is hidden: from `from` (what it has now) to `to`.
@@ -179,6 +188,8 @@ pub struct Controller {
     next_edge_try_ms: u64,
     /// The "another toolbar reserves room" line was said already.
     foreign_said: bool,
+    /// The bands the docks on the other monitors were last told to register with Explorer themselves (empty: none are).
+    others_told: Vec<(String, i32)>,
     /// The last restore did not complete: it is tried again on the timer until it does (or the retries run out).
     restore_pending: bool,
     restore_attempts: u32,
@@ -215,6 +226,7 @@ impl Controller {
             edge_failures: 0,
             next_edge_try_ms: 0,
             foreign_said: false,
+            others_told: Vec::new(),
             restore_pending: false,
             restore_attempts: 0,
             next_restore_ms: 0,
@@ -499,6 +511,9 @@ impl Controller {
     /// with no band and no hidden strip. Nothing else is put back: Explorer computed the work areas anew with the restart, and the
     /// written-down record stays for the way out. Called after a pass that left `hidden` empty; the next pass starts from `Free`.
     fn release_unheld_edge(&mut self, w: &mut dyn HideWorld) {
+        if self.hidden.is_empty() {
+            self.take_back_other_bands(w);
+        }
         if !self.hidden.is_empty() || self.edge == Edge::Free {
             return;
         }
@@ -660,6 +675,11 @@ impl Controller {
             }
             return;
         }
+        if w.explorer_keeps_bands() {
+            self.leave_edges_to_explorer(w);
+            return;
+        }
+        self.take_back_other_bands(w);
         match self.edge {
             Edge::Free => {
                 // the dock has not said what its band is: wait for its word (`set_band` drives the edge when it comes)
@@ -698,6 +718,45 @@ impl Controller {
             }
             Edge::Releasing { .. } => self.continue_release(w, now),
             Edge::Ours => self.hold_edge(w, now),
+        }
+    }
+
+    /// Explorer's taskbar hides itself, so its strip is not in the work area: the edge is not taken. The dock keeps (or gets back) its
+    /// own band registration and the docks on the other monitors register theirs, and Explorer computes every work area from them.
+    /// Nothing is set here and nothing is written down: there is nothing of ours for Explorer to take back, and nothing to put back
+    /// on the way out.
+    fn leave_edges_to_explorer(&mut self, w: &mut dyn HideWorld) {
+        if self.edge != Edge::Free {
+            w.log("taskbar: Explorer's taskbar hides itself; the dock's band is Explorer's to keep and the edge is given back");
+            w.dock_give_back_edge();
+            self.dock_edge = None;
+            self.edge = Edge::Free;
+            self.held.clear();
+            self.edge_failures = 0;
+            self.next_edge_try_ms = 0;
+            // The rectangles written down when the edge was taken are of a taskbar that kept its strip: nothing of ours is in the work
+            // areas any more, so there is nothing to put back on the way out (the record of the hidden windows stays).
+            let mut st = w.load_state();
+            if !st.original_work_areas().is_empty() {
+                st.set_original_work_areas(&[]);
+                if let Err(e) = w.save_state(&st) {
+                    w.warn(&format!("taskbar: the written-down work areas could not be removed from the state file: {e}"));
+                }
+            }
+        }
+        self.band_owed = false;
+        if self.others_told != self.other_bands {
+            w.dock_other_bands(&self.other_bands);
+            self.others_told.clone_from(&self.other_bands);
+        }
+    }
+
+    /// The docks on the other monitors give their registrations back: their bands are set by this controller again (the edge is
+    /// taken), or the hide is over.
+    fn take_back_other_bands(&mut self, w: &mut dyn HideWorld) {
+        if !self.others_told.is_empty() {
+            w.dock_other_bands(&[]);
+            self.others_told.clear();
         }
     }
 
@@ -930,6 +989,7 @@ impl Controller {
                 return Err(format!("{bad} work area(s) could not be put back"));
             }
         }
+        self.take_back_other_bands(w);
         // The dock registers its band with Explorer again only now: the taskbar is shown and the user's work areas are back, so
         // Explorer computes the band's place from them (registered earlier, the written-down rectangles would overrule it).
         if self.edge != Edge::Free {

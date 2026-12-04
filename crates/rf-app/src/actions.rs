@@ -150,7 +150,7 @@ pub fn bind_user(cx: &mut App) {
     for (keys, action) in map {
         let name = if action.contains("::") { action.clone() } else { format!("rustyfiles::{action}") };
         match cx.build_action(&name, None) {
-            Ok(a) => match KeyBinding::load(&keys, a, None, false, None, cx) {
+            Ok(a) => match user_binding(&keys, a, cx) {
                 Ok(b) => bindings.push(b),
                 Err(e) => log::warn!("keybinding {keys:?}: {e}"),
             },
@@ -158,6 +158,34 @@ pub fn bind_user(cx: &mut App) {
         }
     }
     cx.bind_keys(bindings);
+}
+
+/// A shortcut of the user's own, bound everywhere. One whose keys type a character ([`types_text`]) is left out while a text box
+/// has the keyboard (the rename box, the address bar, a dialog's field), so the character is typed there.
+///
+/// WHY (issue 1031: "I set F as the shortcut for New folder; typing F in the new folder's name creates another one"). A binding is
+/// matched before the text box is asked, and the box has no binding of its own for a letter, so the shortcut took every F typed.
+pub(crate) fn user_binding(keys: &str, action: Box<dyn Action>, cx: &App) -> Result<KeyBinding, InvalidKeystrokeError> {
+    // ("Input" is the component library's context for every text box; a rule with `!` is false when it is anywhere on the focus path)
+    let outside_text = if types_text(keys) { KeyBindingContextPredicate::parse("!Input").ok().map(std::rc::Rc::new) } else { None };
+    KeyBinding::load(keys, action, outside_text, false, None, cx)
+}
+
+/// Whether pressing these keys types a character into a text box: a single key that is a letter, a digit, a sign or the space bar,
+/// with no Ctrl, Alt or Windows key held (Shift only makes another character). Pure.
+pub(crate) fn types_text(keys: &str) -> bool {
+    let mut strokes = keys.split_whitespace();
+    let (Some(stroke), None) = (strokes.next(), strokes.next()) else { return false };
+    // ("ctrl--" and "-" end with the minus key itself)
+    let (mods, key) = if stroke == "-" {
+        ("", "-")
+    } else if let Some(m) = stroke.strip_suffix("--") {
+        (m, "-")
+    } else {
+        stroke.rsplit_once('-').unwrap_or(("", stroke))
+    };
+    let typed = key == "space" || key.chars().count() == 1;
+    typed && mods.split('-').all(|m| m.is_empty() || m.eq_ignore_ascii_case("shift"))
 }
 
 /// Binds built-in shortcuts, leaving out those of a command the user gave keys of their own in Settings: a custom shortcut
@@ -337,7 +365,7 @@ fn bind_layout_shifted(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     // (not `super::*`: gpui's `test` macro would take the place of `#[test]`)
-    use super::{DuplicateItems, FOLDER_CTX, NewTab, ZoomIn, short_name, without_customized};
+    use super::{DuplicateItems, FOLDER_CTX, NewTab, ZoomIn, short_name, types_text, without_customized};
     use gpui_kit::KeyBinding;
 
     #[test]
@@ -356,5 +384,16 @@ mod tests {
         // settings.toml may name the action with or without its namespace; all of its built-in keys go
         let custom = ["DuplicateItems".to_string(), short_name("rustyfiles::ZoomIn").to_string()].into_iter().collect();
         assert_eq!(names(without_customized(defaults(), &custom)), ["NewTab"]);
+    }
+
+    #[test]
+    fn a_shortcut_that_types_a_character_is_known_from_one_that_does_not() {
+        // (issue 1031: F as the shortcut for a new folder)
+        for keys in ["f", "F", "shift-f", "1", "-", "shift--", "/", "space", "shift-space", "ğ"] {
+            assert!(types_text(keys), "{keys}");
+        }
+        for keys in ["ctrl-f", "alt-f", "ctrl-shift-n", "win-e", "ctrl--", "f2", "f12", "delete", "enter", "shift-f10", "ctrl-k ctrl-f", "g g", ""] {
+            assert!(!types_text(keys), "{keys}");
+        }
     }
 }

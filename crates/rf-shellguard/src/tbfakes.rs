@@ -75,6 +75,9 @@ pub struct FakeWorld {
     /// the tray host): the band stays in the work area.
     pub explorer_keeps_band: bool,
     dock_looks: u32,
+    /// Explorer's taskbar hides itself (its auto-hide is on): it reserves no strip, and a band registered with Explorer is kept by
+    /// Explorer.
+    pub autohides: bool,
     /// The band (thickness) the dock has registered with Explorer now: it is part of the primary monitor's work area.
     pub dock_band: Option<i32>,
     /// The band the dock registers again when it is given the edge back.
@@ -121,6 +124,7 @@ impl FakeWorld {
             dock_stuck: false,
             explorer_keeps_band: false,
             dock_looks: 0,
+            autohides: false,
             dock_band: None,
             dock_wants_band: None,
             monitors: vec![],
@@ -163,6 +167,15 @@ impl FakeWorld {
 
 impl HideWorld for FakeWorld {
     fn any_fullscreen(&mut self) -> bool { self.fullscreen_active }
+
+    fn explorer_keeps_bands(&mut self) -> bool {
+        self.autohides
+    }
+
+    fn dock_other_bands(&mut self, bands: &[(String, i32)]) {
+        let list: Vec<String> = bands.iter().map(|(id, t)| format!("{id}={t}")).collect();
+        self.calls.push(format!("dock.others:{}", list.join(",")));
+    }
 
     fn now_ms(&mut self) -> u64 {
         self.now

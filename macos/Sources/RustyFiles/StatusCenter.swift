@@ -122,6 +122,8 @@ final class StatusCenter {
     func add(title: String, folder: URL?, cancel: (() -> Void)?) -> Card {
         let c = Card(title: title, folder: folder, cancel: cancel)
         cards.insert(c, at: 0)
+        _ = sweeper
+        dropOld()
         changed()
         return c
     }
@@ -144,6 +146,19 @@ final class StatusCenter {
                 if sent >= 1_000_000_000 { t.invalidate() }
             }
         }
+    }
+
+    /// Settings › Advanced › Clear finished operations: cards that ended longer ago than that go.
+    func dropOld() {
+        let hours = AppSettings.statusClearHours
+        guard hours > 0 else { return }
+        let before = cards.count
+        cards.removeAll { $0.state != .running && ($0.ended.map { -$0.timeIntervalSinceNow > Double(hours) * 3600 } ?? false) }
+        if cards.count != before { changed() }
+    }
+
+    private lazy var sweeper: Timer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { _ in
+        MainActor.assumeIsolated { StatusCenter.shared.dropOld() }
     }
 
     func clearFinished() {

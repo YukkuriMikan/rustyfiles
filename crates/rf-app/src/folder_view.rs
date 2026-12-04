@@ -1033,8 +1033,9 @@ impl FolderView {
         cx.observe_global::<crate::settings::Settings>(move |this, cx| {
             let s = cx.global::<crate::settings::Settings>();
             let sizes = (s.default_row_size, s.default_grid_size);
-            if sizes != std::mem::replace(&mut default_sizes, sizes) {
-                this.default_sizes_changed(sizes, cx);
+            let before = std::mem::replace(&mut default_sizes, sizes);
+            if sizes != before {
+                this.default_sizes_changed(before, sizes, cx);
             }
             let s = cx.global::<crate::settings::Settings>();
             let (hidden, system, dot) = (s.show_hidden, s.show_system_files, !s.show_dot_files);
@@ -3144,18 +3145,37 @@ impl FolderView {
         });
     }
 
-    /// Settings › the default row or icon size changed: a folder shown with the defaults (no layout of its own, the layouts not
-    /// shared) takes the new size now, not only when it is opened again (issue 878: "no visible effect").
-    fn default_sizes_changed(&mut self, (row, grid): (u8, u8), cx: &mut Context<Self>) {
+    /// Settings › the default row or icon size changed: a folder shown with the defaults (no layout of its own) takes the new size
+    /// now, not only when it is opened again (issue 878: "no visible effect").
+    ///
+    /// WITH THE LAYOUTS SHARED ("the same layout in all folders") there is one layout, so the default size IS its size: every tab takes
+    /// the size that changed and the shared layout keeps it. Until 1.0.10 the setting was never read in that mode (a new tab began
+    /// with the built-in size or the shared layout's): one way it can "still not work" after the two earlier fixes.
+    fn default_sizes_changed(&mut self, before: (u8, u8), now: (u8, u8), cx: &mut Context<Self>) {
+        let (row, grid) = (now.0.min(ROW_SIZES.len() as u8 - 1), now.1.min(GRID_SIZES.len() as u8 - 1));
         if cx.global::<crate::settings::Settings>().sync_layout {
+            // (only the size that was changed: the other may have been chosen in the tab)
+            if before.0 != now.0 {
+                self.row_size = row;
+            }
+            if before.1 != now.1 {
+                self.grid_size = grid;
+            }
+            let key = std::path::Path::new(SHARED_LAYOUT);
+            let mut shared = crate::layouts::get(key, cx).unwrap_or_else(|| self.layout_now());
+            let sizes = shared_sizes_after((shared.row_size, shared.grid_size), before, (row, grid));
+            if sizes != (shared.row_size, shared.grid_size) {
+                (shared.row_size, shared.grid_size) = sizes;
+                crate::layouts::set(key, shared, cx);
+            }
             return;
         }
         let Location::Path(p) = self.location().clone() else { return };
         if crate::layouts::get(&p, cx).is_some() {
             return;
         }
-        self.row_size = row.min(ROW_SIZES.len() as u8 - 1);
-        self.grid_size = grid.min(GRID_SIZES.len() as u8 - 1);
+        self.row_size = row;
+        self.grid_size = grid;
     }
 
     /// Per-folder memory: the user changed the view, sort or grouping of this folder.
@@ -3219,8 +3239,15 @@ impl FolderView {
         let first = !std::mem::replace(&mut self.layout_seeded, true);
         if s.sync_layout {
             // the tab keeps its own from folder to folder; a new tab (and every tab at a start) begins with the shared one
-            if first && let Some(l) = crate::layouts::get(std::path::Path::new(SHARED_LAYOUT), cx) {
-                self.apply_layout_values(l, false, cx);
+            if first {
+                match crate::layouts::get(std::path::Path::new(SHARED_LAYOUT), cx) {
+                    Some(l) => self.apply_layout_values(l, false, cx),
+                    // nothing shared yet: the default sizes of Settings, as without sharing (issue 878)
+                    None => {
+                        self.row_size = s.default_row_size.min(ROW_SIZES.len() as u8 - 1);
+                        self.grid_size = s.default_grid_size.min(GRID_SIZES.len() as u8 - 1);
+                    }
+                }
             }
             return;
         }
@@ -8761,6 +8788,26 @@ fn cut_to_width(text: &str, avail: Pixels, width: &dyn Fn(&str) -> Pixels) -> St
         }
     }
     "…".to_string()
+}
+
+/// The shared layout's (row, grid) sizes after the default sizes of Settings went from `before` to `now`: the one that changed is
+/// taken, the other stays as the shared layout has it. Pure.
+fn shared_sizes_after(shared: (u8, u8), before: (u8, u8), now: (u8, u8)) -> (u8, u8) {
+    (if before.0 != now.0 { now.0 } else { shared.0 }, if before.1 != now.1 { now.1 } else { shared.1 })
+}
+
+#[cfg(test)]
+mod shared_size_tests {
+    use super::shared_sizes_after;
+
+    #[test]
+    fn the_default_size_that_changed_becomes_the_shared_layouts_and_the_other_stays() {
+        // (issue 878, with the same layout in all folders) the row default goes from 1 to 4: the shared grid size, chosen in a tab, stays
+        assert_eq!(shared_sizes_after((1, 3), (1, 2), (4, 2)), (4, 3));
+        assert_eq!(shared_sizes_after((2, 3), (1, 2), (1, 0)), (2, 0));
+        assert_eq!(shared_sizes_after((2, 3), (1, 2), (4, 0)), (4, 0));
+        assert_eq!(shared_sizes_after((2, 3), (1, 2), (1, 2)), (2, 3));
+    }
 }
 
 /// The key in the layouts file under which "the same layout in all folders" keeps its one layout (`<` cannot start a real path).

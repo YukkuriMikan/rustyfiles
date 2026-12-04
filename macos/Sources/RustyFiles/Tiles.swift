@@ -14,7 +14,12 @@ enum TileMetrics {
         return min(max(v, 0), sizes.count - 1)
     }
     static var width: CGFloat { sizes[size].0 }
-    static var rowHeight: CGFloat { sizes[size].1 }
+    /// Lines of a name under a tile (2 to 4; Windows' tile_name_lines, issue 452): the row grows
+    /// by a line for each one past two.
+    static var nameLines: Int { min(max(UserDefaults.standard.object(forKey: "tileNameLines") as? Int ?? 2, 2), 4) }
+    static var rowHeight: CGFloat { sizes[size].1 + CGFloat(nameLines - 2) * lineHeight }
+    /// One line of `text_xs` (12 pt).
+    static let lineHeight: CGFloat = 15
     static let gap: CGFloat = 4
     /// The picture drawn: three quarters of the one asked for.
     static var visual: CGFloat { sizes[size].2 * 0.75 }
@@ -110,6 +115,9 @@ final class TileView: HoverView, NSViewToolTipOwner {
     /// (a tile moved by the layout may now be on the other kind of line)
     override var frame: NSRect { didSet { if style == .list && frame.origin != oldValue.origin { needsDisplay = true } } }
     var isThumbnail = false { didSet { picture.layer?.cornerRadius = isThumbnail ? 4 : 0 } }
+    /// A small play mark on a video's picture, so it is told from a photo (Windows' video_badge).
+    let badge = NSImageView()
+    var isVideo = false { didSet { if isVideo != oldValue { applyStyle(); needsLayout = true } } }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -118,8 +126,8 @@ final class TileView: HoverView, NSViewToolTipOwner {
         picture.layer?.masksToBounds = true
         label.font = Metrics.textXs
         label.alignment = .center
-        // two lines at most, the second ending in "…" (a name cut at both ends reads as broken)
-        label.maximumNumberOfLines = 2
+        // two lines at most (Settings › Name lines in the grid), the last ending in "…"
+        label.maximumNumberOfLines = TileMetrics.nameLines
         label.lineBreakMode = .byWordWrapping
         label.cell?.truncatesLastVisibleLine = true
         label.cell?.lineBreakMode = .byWordWrapping
@@ -129,6 +137,11 @@ final class TileView: HoverView, NSViewToolTipOwner {
         addSubview(picture)
         addSubview(label)
         addSubview(facts)
+        badge.image = NSImage(systemSymbolName: "play.circle.fill", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(paletteColors: [.white, NSColor.black.withAlphaComponent(0.55)]))
+        badge.imageScaling = .scaleProportionallyUpOrDown
+        badge.isHidden = true
+        addSubview(badge)
     }
 
     private func applyStyle() {
@@ -148,10 +161,11 @@ final class TileView: HoverView, NSViewToolTipOwner {
         default:
             label.font = Metrics.textXs
             label.alignment = .center
-            label.maximumNumberOfLines = 2
+            label.maximumNumberOfLines = TileMetrics.nameLines
             label.cell?.lineBreakMode = .byWordWrapping
             facts.isHidden = true
         }
+        badge.isHidden = !(isVideo && style == .tiles && AppSettings.videoBadge)
     }
 
     @available(*, unavailable)
@@ -184,6 +198,8 @@ final class TileView: HoverView, NSViewToolTipOwner {
         let box = TileMetrics.visual + 4
         let boxX = (bounds.width - box) / 2
         picture.frame = NSRect(x: boxX + 2, y: 4 + 2, width: TileMetrics.visual, height: TileMetrics.visual)
+        let b = max(16, min(28, TileMetrics.visual / 4))
+        badge.frame = NSRect(x: picture.frame.minX + 4, y: picture.frame.maxY - b - 4, width: b, height: b)
         label.frame = NSRect(x: 4, y: 4 + box + 4, width: bounds.width - 8, height: bounds.height - (4 + box + 4) - 4)
     }
 
@@ -316,6 +332,19 @@ final class TileCollectionView: NSCollectionView, NSServicesMenuRequestor {
     private func updateMarqueeSelection(_ selection: Set<IndexPath>) {
         guard selectionIndexPaths != selection else { return }
         selectionIndexPaths = selection
+    }
+
+    /// Right button on a tile: a drag with it asks Move / Copy / Alias on the drop (RightDrag).
+    override func rightMouseDown(with event: NSEvent) {
+        guard let at = indexPathForItem(at: convert(event.locationInWindow, from: nil)), let list, list.archiveIsNil else {
+            return super.rightMouseDown(with: event)
+        }
+        if !selectionIndexPaths.contains(at) {
+            selectionIndexPaths = [at]
+            delegate?.collectionView?(self, didSelectItemsAt: [at])
+        }
+        if RightDrag.track(event, in: self, urls: { list.selectedURLs }) { return }
+        super.rightMouseDown(with: event)
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {

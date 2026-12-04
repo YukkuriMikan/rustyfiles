@@ -180,8 +180,10 @@ fn start(cx: &mut App) {
     // The bottom edge waits for the dock's word: a hider that starts before the dock has said what its band is would give the whole
     // monitor to maximised windows over the dock and set the work area a second time when the band arrives.
     let band = current_band();
-    // Explorer's own auto-hide too, so that at the next sign-in its taskbar is out of sight before rustyfiles has started
-    // (`rf_win::taskbar_autohide`; a message to Explorer, so off the interface thread)
+    // Explorer's own auto-hide too (`rf_win::taskbar_autohide`; a message to Explorer, so off the interface thread). Two reasons: at
+    // the next sign-in the taskbar is out of sight before rustyfiles has started, and a taskbar that hides itself reserves no strip,
+    // so the dock's bands can be what Explorer itself keeps (`rf_shellguard::tbctl`, `explorer_keeps_bands`): the work areas are then
+    // Explorer's own arithmetic and nothing of ours can be taken back.
     let dir = state_dir.clone();
     let _ = std::thread::Builder::new().name("taskbar-autohide".into()).spawn(move || rf_win::taskbar_autohide::engage(&dir));
     let cfg = Config { state_dir, guard_exe: taskbar_hide::guard_next_to_exe(), band_px: band.flatten(), band_known: band.is_some() };

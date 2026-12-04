@@ -111,6 +111,8 @@ enum FileOps {
 /// with the pasteboard's change count: a paste moves only while that copy is still on it.
 extension Notification.Name {
     static let rfCutChanged = Notification.Name("rustyfiles.cutChanged")
+    /// A folder's size was worked out; the object is its path.
+    static let rfFolderSized = Notification.Name("rustyfiles.folderSized")
 }
 
 @MainActor
