@@ -234,7 +234,12 @@ impl FolderView {
         }
         let names: Vec<String> = pairs.iter().map(|(_, n)| n.clone()).collect();
         self.select_when_listed(names, cx);
-        let work = cx.background_spawn(async move { crate::bulk_rename::run_plan(&dir, &pairs) });
+        let sources: Vec<_> = pairs.iter().map(|(name, _)| dir.join(name)).collect();
+        let ready = crate::workspace::release_paths::prepare(&sources, cx);
+        let work = cx.background_spawn(async move {
+            let _released = ready.await;
+            crate::bulk_rename::run_plan(&dir, &pairs)
+        });
         cx.spawn_in(window, async move |_, cx| {
             let errors = work.await;
             if !errors.is_empty() {

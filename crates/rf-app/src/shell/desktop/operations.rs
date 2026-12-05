@@ -450,6 +450,7 @@ impl DesktopView {
                 return;
             }
             // the shell's rename engine on a thread of its own, as the file list does it (not on a pool thread that other work shares)
+            let _released = cx.update(|cx| crate::workspace::release_paths::prepare(std::slice::from_ref(&from), cx)).await;
             let (f2, n2) = (from.clone(), new_name.clone());
             let (tx, rx) = oneshot::channel::<anyhow::Result<bool>>();
             let spawned = std::thread::Builder::new().name("rf-op-rename".into()).spawn(move || {

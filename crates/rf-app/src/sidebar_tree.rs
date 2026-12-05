@@ -198,15 +198,18 @@ pub struct SidebarTree {
     home: Option<PathBuf>,
     /// The open folder and the follow setting the model was last told about.
     followed: Option<(Option<PathBuf>, bool)>,
-    watchers: HashMap<String, DirWatch>,
-    pending_watch: HashSet<String>,
-    wanted: HashSet<String>,
+    watchers: HashMap<String, TreeWatch>,
     tx: mpsc::UnboundedSender<Msg>,
     _rx_task: gpui_kit::Task<()>,
     _subs: Vec<gpui_kit::Subscription>,
 }
 
 impl EventEmitter<TreeEvent> for SidebarTree {}
+
+struct TreeWatch {
+    handle: Rc<RefCell<Option<DirWatch>>>,
+    stopped: futures::channel::oneshot::Receiver<()>,
+}
 
 /// The tree's owner in the window: the view (made when the setting is on), the sidebar's scroll handle, and the rail's hover
 /// peek flag. A window without the setting holds nothing but this empty value.
@@ -383,8 +386,6 @@ impl SidebarTree {
             home: dirs::home_dir(),
             followed: None,
             watchers: HashMap::new(),
-            pending_watch: HashSet::new(),
-            wanted: HashSet::new(),
             tx,
             _rx_task: task,
             _subs: vec![sub, tags_sub, theme_sub],
@@ -524,21 +525,34 @@ impl SidebarTree {
         }
     }
 
+    pub(super) fn release_for_operation(&mut self, sources: &HashSet<String>, cx: &mut Context<Self>) -> Vec<futures::channel::oneshot::Receiver<()>> {
+        if !self.model.collapse_for_operation(sources, self.now()) {
+            return Vec::new();
+        }
+        let stopped = self.watchers.extract_if(|key, _| rf_core::navtree::within_sources(Path::new(key), sources))
+            .map(|(_, watch)| watch.stopped).collect();
+        self.after_change(cx);
+        stopped
+    }
+
     /// One watcher per open folder (never more than the model allows), none for closed ones.
     fn sync_watchers(&mut self, cx: &mut Context<Self>) {
         let want: HashMap<String, PathBuf> = self.model.watch_set().into_iter().map(|p| (norm(&p), p)).collect();
         self.watchers.retain(|k, _| want.contains_key(k));
-        self.pending_watch.retain(|k| want.contains_key(k));
-        self.wanted = want.keys().cloned().collect();
         for (key, path) in want {
-            if self.watchers.contains_key(&key) || !self.pending_watch.insert(key.clone()) {
+            if self.watchers.contains_key(&key) {
                 continue;
             }
             let tx = self.tx.clone();
+            let (stopped, closed) = futures::channel::oneshot::channel::<()>();
+            let watch = TreeWatch { handle: Rc::default(), stopped: closed };
+            let slot = Rc::downgrade(&watch.handle);
+            self.watchers.insert(key.clone(), watch);
             // Opening the directory handle can block (an offline share): not on the UI thread.
             let setup = cx.background_spawn(async move {
                 let dir = path.clone();
                 rf_win::watch::watch_dir_changes(&path, Duration::from_millis(250), move |ch| {
+                    let _ = &stopped;
                     // read on the watcher's own thread: which names are folders now
                     let msg = if ch.rescan || ch.names.is_empty() {
                         Msg::Rescan(dir.clone())
@@ -556,12 +570,9 @@ impl SidebarTree {
             cx.spawn(async move |this, cx| {
                 let w = setup.await;
                 let _ = this.update(cx, |t, _| {
-                    t.pending_watch.remove(&key);
-                    if let Some(w) = w
-                        && t.wanted.contains(&key)
-                    {
-                        t.watchers.insert(key, w);
-                    }
+                    // A collapse and re-expansion can start another watch while this one is opening.
+                    let Some(slot) = slot.upgrade() else { return };
+                    if w.is_some() { *slot.borrow_mut() = w } else { t.watchers.remove(&key); }
                 });
             })
             .detach();

@@ -3,6 +3,9 @@
 
 use crate::t;
 use std::path::{Path, PathBuf};
+use std::collections::HashSet;
+use std::sync::{Arc, Weak};
+use rf_core::navtree::within_sources;
 
 use gpui_kit::assets::IconName as L;
 use gpui_kit::component::{Icon, h_flex, v_flex};
@@ -49,6 +52,7 @@ pub fn size_cache() -> &'static rf_win::foldersize::FolderSizeCache {
 
 pub struct Preview {
     target: Option<(PathBuf, Entry)>,
+    released: Vec<Weak<HashSet<String>>>,
     text: Option<(PathBuf, SharedString)>,
     folder_size: Option<(PathBuf, Option<rf_win::foldersize::FolderSize>)>,
     /// Media/document properties (duration, resolution, …) for the current target.
@@ -163,6 +167,7 @@ impl Preview {
         cx.observe(&images, |_, _, cx| cx.notify()).detach();
         Self {
             target: None,
+            released: Vec::new(),
             text: None,
             folder_size: None,
             media: None,
@@ -382,6 +387,16 @@ impl Preview {
         if self.host.take().is_some() {
             rf_win::preview_host::detach_for_hide();
             rf_win::sta::run_preview(|_| rf_win::preview_host::hide());
+        }
+    }
+
+    pub(crate) fn release_for_operation(&mut self, sources: &Arc<HashSet<String>>, cx: &mut Context<Self>) {
+        self.released.retain(|token| token.strong_count() > 0);
+        self.released.push(Arc::downgrade(sources));
+        if let Some((path, _)) = &self.target && within_sources(path, sources) {
+            self.hide_host();
+            self.set_target(None, cx);
+            cx.notify();
         }
     }
 
@@ -787,6 +802,8 @@ impl Preview {
 
     /// Called by the workspace whenever the focused item may have changed.
     pub fn set_target(&mut self, target: Option<(PathBuf, Entry)>, cx: &mut Context<Self>) {
+        self.released.retain(|hold| hold.strong_count() > 0);
+        let target = target.filter(|(p, _)| !self.released.iter().filter_map(Weak::upgrade).any(|keys| within_sources(p, &keys)));
         let same = match (&self.target, &target) {
             (Some((a, ea)), Some((b, eb))) => a == b && ea.modified_ms == eb.modified_ms && ea.size == eb.size,
             (None, None) => true,

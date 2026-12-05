@@ -845,6 +845,7 @@ impl PropsView {
         let cancel = self.cancel.clone();
         self.busy = true;
         self.error = None;
+        let ready = new_name.as_ref().map(|_| crate::workspace::release_paths::prepare(&paths[..1], cx));
         let task = cx.background_spawn(async move {
             let mut paths = paths;
             let named = |p: &Path, e: &dyn std::fmt::Display| format!("{}: {e}", file_name(p));
@@ -927,6 +928,7 @@ impl PropsView {
                 if to.exists() && !n.eq_ignore_ascii_case(&file_name(&from)) {
                     return Err(t!("Bu adla bir öğe zaten var").to_string());
                 }
+                let _released = futures::future::OptionFuture::from(ready).await;
                 std::fs::rename(&from, &to).map_err(|e| e.to_string())?;
                 renamed = Some((from, to.clone()));
                 paths[0] = to;

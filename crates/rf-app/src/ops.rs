@@ -1073,6 +1073,9 @@ impl FolderView {
                         return;
                     }
                     let ftp = rf_win::ftp::is_ftp(&f2);
+                    let _released = if ftp { None } else {
+                        Some(cx.update(|cx| crate::workspace::release_paths::prepare(std::slice::from_ref(&f2), cx)).await)
+                    };
                     let result = loop {
                         let (tx, rx) = oneshot::channel::<anyhow::Result<bool>>();
                         let (f3, n3) = (f2.clone(), n2.clone());

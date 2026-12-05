@@ -934,6 +934,7 @@ pub struct FolderView {
     /// When the current soft reload (watcher) started (for the live trace).
     soft_started: Instant,
     _watch: Option<rf_win::watch::DirWatch>,
+    pub(crate) watch_stopped: Option<futures::channel::oneshot::Receiver<()>>,
     _watch_task: Option<Task<()>>,
     pub renaming: Option<(u32, Entity<gpui_kit::component::input::InputState>)>,
     /// Several items renamed in place at once (`multi_rename.rs`); `renaming` is then the leading item's box.
@@ -1200,6 +1201,7 @@ impl FolderView {
             space_hold: None,
             soft_started: Instant::now(),
             _watch: None,
+            watch_stopped: None,
             _watch_task: None,
             renaming: None,
             multi: None,
@@ -2030,6 +2032,8 @@ impl FolderView {
     }
 
     fn start_watch(&mut self, cx: &mut Context<Self>) {
+        self.watch_gen += 1;
+        self.watch_stopped = None;
         self._watch = None;
         self._watch_task = None;
         if self.is_search() {
@@ -2044,12 +2048,15 @@ impl FolderView {
         // (read from the names alone: asking the disk here, on the UI thread, held the window for the seconds a WSL distribution
         // needs to start; a folder that is merely named like an archive is just listed again on a change)
         let patchable = !crate::nav_touch::may_hold_archive(&path);
+        let (stopped, closed) = futures::channel::oneshot::channel::<()>();
+        self.watch_stopped = Some(closed);
         // Opening the directory handle can block (offline network share): do it off the UI thread.
         let setup = cx.background_spawn(async move {
             // A folder inside an archive has no directory handle to watch: its own folder watches the archive file instead, and a
             // change to that file is a change of this listing (nothing can be patched by name there).
             if let Some((dir, archive)) = crate::archive_view::watch_plan(&path) {
                 let watched = rf_win::watch::watch_dir_changes(&dir, std::time::Duration::from_millis(150), move |ch| {
+                    let _ = &stopped;
                     let changed = ch.rescan || ch.names.iter().any(|n| crate::archive_view::is_change_of(&archive, n));
                     // (one of our own operations is writing it right now: the file can even be unreadable part way through, and
                     // that operation reads the panes again itself when it is over)
@@ -2062,6 +2069,7 @@ impl FolderView {
             }
             let dir = path.clone();
             rf_win::watch::watch_dir_changes(&path, std::time::Duration::from_millis(150), move |ch| {
+                let _ = &stopped;
                 // the changed names read from the disk here, on the watcher's own thread (in
                 // order, off the UI thread); None: list the whole folder again
                 let patch = (patchable && !ch.rescan && !ch.names.is_empty())
@@ -2072,7 +2080,6 @@ impl FolderView {
             .map_err(|e| watch_failed(&path, &e))
             .ok()
         });
-        self.watch_gen += 1;
         let generation = self.watch_gen;
         self._watch_task = Some(cx.spawn(async move |this, cx| {
             let Some(w) = setup.await else { return };

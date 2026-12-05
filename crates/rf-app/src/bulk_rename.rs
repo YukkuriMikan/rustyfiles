@@ -200,7 +200,12 @@ impl BulkRename {
             .collect();
         let dir = self.dir.clone();
         self.applying = true;
-        let work = cx.background_spawn(async move { run_plan(&dir, &pairs) });
+        let sources: Vec<_> = pairs.iter().filter(|(a, b)| a != b).map(|(a, _)| dir.join(a)).collect();
+        let ready = crate::workspace::release_paths::prepare(&sources, cx);
+        let work = cx.background_spawn(async move {
+            let _released = ready.await;
+            run_plan(&dir, &pairs)
+        });
         self._task = Some(cx.spawn(async move |this, cx| {
             let errors = work.await;
             let _ = this.update(cx, |v, cx| {

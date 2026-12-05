@@ -266,6 +266,11 @@ fn child_key(parent_key: &str, name: &str) -> String {
     format!("{}\\{}", parent_key.trim_end_matches('\\'), name.to_lowercase())
 }
 
+/// Matches an operation's normalized source keys, including a directory containing this path.
+pub fn within_sources(path: &Path, sources: &HashSet<String>) -> bool {
+    path.ancestors().any(|p| sources.contains(&norm(p)))
+}
+
 /// Is `key` the folder `root` or somewhere below it?
 fn is_under(root: &str, key: &str) -> bool {
     let r = root.trim_end_matches('\\');
@@ -686,6 +691,22 @@ impl NavTree {
         let open: Vec<NodeId> = (0..self.nodes.len() as NodeId)
             .filter(|&id| self.live(id) && self.nodes[id as usize].expanded)
             .collect();
+        if open.is_empty() {
+            return false;
+        }
+        for id in open {
+            self.collapse_node(id, now_ms, true);
+        }
+        self.trim();
+        self.rebuild();
+        true
+    }
+
+    /// Close the branches whose watches would keep a source or one of its children open.
+    pub fn collapse_for_operation(&mut self, sources: &HashSet<String>, now_ms: u64) -> bool {
+        let open: Vec<_> = self.nodes.iter().enumerate()
+            .filter(|(_, n)| n.live && n.expanded && within_sources(&n.path, sources))
+            .map(|(id, _)| id as NodeId).collect();
         if open.is_empty() {
             return false;
         }
@@ -1656,6 +1677,19 @@ mod tests {
 
     #[test]
 
+    #[cfg_attr(not(windows), ignore = "Windows paths and APIs; a Unix test comes when the Mac port uses this")]
+    fn folder_operation_releases_the_expanded_source_but_keeps_its_parent_watched() {
+        let mut t = tree();
+        follow_all(&mut t, r"C:\Users\ali\Documents\a", 0);
+        let docs = Path::new(r"C:\Users\ali\Documents");
+        assert!(t.watch_set().contains(&docs.to_owned()));
+        let sources = [norm(docs)].into_iter().collect();
+        assert!(t.collapse_for_operation(&sources, 5));
+        assert_eq!(t.watch_set(), [PathBuf::from(r"C:\Users\ali")]);
+        assert!(!t.collapse_for_operation(&sources, 6));
+    }
+
+    #[test]
     #[cfg_attr(not(windows), ignore = "Windows paths and APIs; a Unix test comes when the Mac port uses this")]
     fn only_open_nodes_are_watched_the_open_folders_branch_first_and_never_more_than_the_cap() {
         let mut t = tree();

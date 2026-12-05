@@ -1001,6 +1001,7 @@ fn transfer_inner(
     }
     // onto an FTP server: the server's own upload, folders with all they hold (Windows' FTP folder cannot be reached through its
     // engine, issue 223); a move deletes the local items once they are all up
+    let ready = (kind == Transfer::Move).then(|| crate::workspace::release_paths::prepare(&sources, cx));
     if rf_win::ftp::is_ftp(&dest) {
         let url = dest.to_string_lossy().replace('\\', "/");
         let title = format!("{}: {} → {}", t!("Kopyalanıyor"), named(&sources), short(&dest));
@@ -1020,6 +1021,7 @@ fn transfer_inner(
                     rf_win::ftp::upload_tree(s, &url)?;
                 }
                 if kind == Transfer::Move {
+                    let _released = ready.map(futures::executor::block_on);
                     fileops::delete(&sources, false)?;
                 }
                 Ok(true)
@@ -1062,6 +1064,7 @@ fn transfer_inner(
     let listed = sources.clone();
     let id = start_with_id(cx, title, move |t| {
         let _arriving = Arriving::bringing(&dest, &sources);
+        let _released = ready.map(futures::executor::block_on);
         noted.note(kind, &sources, &dest);
         t.set_verify(verify);
         t.limit.store(limit, Ordering::Relaxed);
@@ -1531,6 +1534,7 @@ fn short_name(name: &str, most: usize) -> String {
 }
 
 pub fn delete_ex(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent: bool, record: bool) {
+    let ready = crate::workspace::release_paths::prepare(&paths, cx);
     // a pinned folder that is deleted leaves the sidebar (its question was answered before this)
     for p in &paths {
         crate::places::pins_follow(cx, p, None);
@@ -1553,6 +1557,7 @@ pub fn delete_ex(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent: bool, 
         }
     });
     let id = start_with_id(cx, title, move |t| {
+        let _released = futures::executor::block_on(ready);
         noted.note_delete(&paths);
         // permanent: our parallel delete (the shell takes what it can't); recycle bin: the shell
         let r = if permanent && fast {

@@ -21,6 +21,8 @@ use crate::theme::{self, Palette};
 // the sidebar's folder tree (setting `sidebar_tree`): the view and the window's hooks for it
 #[path = "sidebar_tree.rs"]
 pub(crate) mod sidebar_tree;
+#[path = "release_paths.rs"]
+pub(crate) mod release_paths;
 // the preview pane under the file list (setting `preview_position` = bottom)
 #[path = "preview_dock.rs"]
 mod preview_dock;
@@ -3604,9 +3606,13 @@ impl Workspace {
                         return Err(t!("Bu adda bir öğe zaten var. Başka bir ad deneyin.").to_string());
                     }
                     let (from, me) = (path.clone(), me.clone());
+                    let ready = release_paths::prepare(std::slice::from_ref(&from), cx);
                     let done = cx.background_spawn({
                         let (from, name) = (from.clone(), name.clone());
-                        async move { rf_win::fileops::rename(&from, &name) }
+                        async move {
+                            let _released = ready.await;
+                            rf_win::fileops::rename(&from, &name)
+                        }
                     });
                     cx.spawn(async move |cx| match done.await {
                         Ok(true) => {
