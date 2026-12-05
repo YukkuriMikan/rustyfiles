@@ -60,7 +60,8 @@ impl PickSession {
     fn answer(&self, resp: Response) {
         if let Some(mut f) = self.pipe.borrow_mut().take() {
             if self.req.owner != 0 {
-                rf_win::window::hand_foreground(self.req.owner);
+                let (top, taken) = rf_win::window::hand_foreground(self.req.owner);
+                dialog_log(&format!("app picker: the foreground goes back to {top:#x} (owner {:#x}), taken: {taken}", self.req.owner));
             }
             if let Err(e) = write_msg(&mut f, &resp) {
                 log::warn!("picker answer: {e}");
@@ -321,14 +322,37 @@ mod size_tests {
     }
 }
 
+/// The folders the window may start in, the first one that exists wins: the one pinned for the app, then the app's own choice; when
+/// the app named no folder itself (only a default), the folder it was last finished in comes before that default. Pure.
+///
+/// WHY (HANO on Discord, 2026-12-05: "possible to have the file save the previous folder for open and save dialogs?"). Windows' own
+/// dialog keeps, per program, the folder it was last used in, and starts there when the program asks for no folder. rustyfiles'
+/// window read that memory (the DLL's `GetFolder` fallback) but a pick made in it never updated it, so an app kept opening where
+/// Windows' dialog had last been, days ago.
+fn start_folders(pinned: Option<String>, last: Option<String>, req: &Request) -> Vec<String> {
+    let mut out: Vec<String> = pinned.into_iter().collect();
+    if req.folder_from_app == Some(false) {
+        out.extend(last);
+    }
+    out.extend(req.folder.clone());
+    out
+}
+
+/// The folder a finished pick is remembered by: the folder itself when one was picked, else the folder of the first file.
+fn finished_folder(mode: Mode, paths: &[PathBuf]) -> Option<PathBuf> {
+    let first = paths.first()?;
+    if mode == Mode::Folder || first.is_dir() { Some(first.clone()) } else { first.parent().map(Path::to_path_buf) }
+}
+
 fn open_window(pipe: File, req: Request, cx: &mut App) {
     crate::preview_trace::process_facts("picker: window requested");
     // (bounded: a folder on a place that has to wake up first, a WSL distribution, must not hold the dialog's window back)
-    // the folder the user pinned for this app comes first, then the one the app asks for
-    let kept = cx.try_global::<crate::settings::Settings>().and_then(|s| s.dialog_folders.get(&app_key(&req)).cloned());
-    let start = kept
+    let (pinned, last) = cx.try_global::<crate::settings::Settings>().map_or((None, None), |s| {
+        let key = app_key(&req);
+        (s.dialog_folders.get(&key).cloned(), s.dialog_last_folders.get(&key).cloned())
+    });
+    let start = start_folders(pinned, last, &req)
         .into_iter()
-        .chain(req.folder.clone())
         .map(PathBuf::from)
         .find(|p| crate::is_dir_bounded(p.clone(), std::time::Duration::from_secs(2)) != Some(false))
         .map(Location::Path)
@@ -440,9 +464,35 @@ fn open_window(pipe: File, req: Request, cx: &mut App) {
             ws
         })
     });
-    if let Err(e) = opened {
-        log::error!("picker window: {e:#}");
-        return;
+    let picker = match opened {
+        Ok(picker) => picker,
+        Err(e) => {
+            log::error!("picker window: {e:#}");
+            return;
+        }
+    };
+    // The app that asked can go away while its dialog is up (it crashed, or was ended): its window goes with it, and the dialog
+    // stayed on the screen with nobody left to answer (seen on 2026-12-04, with a test program closed under its Open dialog: two
+    // such windows were still there minutes later). Windows closes a dialog with its owner; ours belongs to another process, so
+    // it looks for the owner itself and leaves with it.
+    if owner != 0 {
+        let shown = shown_hwnd.clone();
+        cx.spawn(async move |cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+                let hwnd = shown.get();
+                if hwnd != 0 && !rf_win::window::exists(hwnd) {
+                    break;
+                }
+                if !rf_win::window::exists(owner) {
+                    dialog_log("app picker: the window that asked is gone, the picker closes");
+                    let (handle, workspace) = &picker;
+                    let _ = handle.update(cx, |_, window, cx| workspace.update(cx, |ws, _| cancel(ws, window)));
+                    break;
+                }
+            }
+        })
+        .detach();
     }
     // Asked from a background process (Chrome's file dialog helper), Windows may refuse the
     // switch while the window is still being shown: try again once it is on screen.
@@ -604,8 +654,14 @@ fn sync_name(ws: &Workspace, s: &PickSession, window: &mut Window, cx: &mut App)
     s.name.update(cx, |st, cx| st.set_value(text, window, cx));
 }
 
-fn finish(ws: &mut Workspace, paths: Vec<PathBuf>, window: &mut Window) {
+fn finish(ws: &mut Workspace, paths: Vec<PathBuf>, window: &mut Window, cx: &mut App) {
     if let Some(s) = ws.picker() {
+        let key = app_key(&s.req);
+        if let Some(dir) = finished_folder(s.req.mode, &paths).filter(|_| !key.is_empty()) {
+            crate::settings::update(cx, move |st| {
+                st.dialog_last_folders.insert(key, dir.display().to_string());
+            });
+        }
         s.answer(Response { ok: true, paths: paths.iter().map(|p| p.to_string_lossy().into_owned()).collect(), filter_index: s.filter_ix.get(), windows: false });
     }
     Workspace::release_preview_host(window);
@@ -632,7 +688,7 @@ pub(crate) fn picked(ws: &mut Workspace, paths: Vec<PathBuf>, window: &mut Windo
         Mode::Folder => {}
         Mode::Open => {
             let paths = if s.req.multi { paths } else { paths.into_iter().take(1).collect() };
-            finish(ws, paths, window);
+            finish(ws, paths, window, cx);
         }
         // saving over an existing file: the same question as the button
         Mode::Save => {
@@ -663,18 +719,18 @@ pub(crate) fn accept(ws: &mut Workspace, window: &mut Window, cx: &mut Context<W
                 _ => resolve(dir.as_deref(), &text).filter(|p| !text.is_empty() && p.is_dir()).or(dir),
             };
             match chosen {
-                Some(p) => finish(ws, vec![p], window),
+                Some(p) => finish(ws, vec![p], window, cx),
                 None => tell(t!("Bir klasöre girin ya da bir klasör seçin."), window, cx),
             }
         }
         Mode::Open => {
             // (an app that takes a folder as well, such as IntelliJ IDEA opening a project)
             if let Some(folder) = folder_choice(takes_folders(&s.req), &sel, &text, dir.as_deref()) {
-                return finish(ws, vec![folder], window);
+                return finish(ws, vec![folder], window, cx);
             }
             let files: Vec<PathBuf> = sel.iter().filter(|(_, d)| !d).map(|(p, _)| p.clone()).collect();
             if !files.is_empty() && text == names_text(&files) {
-                return finish(ws, if s.req.multi { files } else { files.into_iter().take(1).collect() }, window);
+                return finish(ws, if s.req.multi { files } else { files.into_iter().take(1).collect() }, window, cx);
             }
             let names = parse_names(&text);
             if names.is_empty() {
@@ -692,7 +748,7 @@ pub(crate) fn accept(ws: &mut Workspace, window: &mut Window, cx: &mut Context<W
             if targets.is_empty() || targets.iter().any(|t| !t.is_file()) {
                 return tell(t!("Dosya bulunamadı. Adı ve klasörü denetleyin."), window, cx);
             }
-            finish(ws, if s.req.multi { targets } else { targets.into_iter().take(1).collect() }, window);
+            finish(ws, if s.req.multi { targets } else { targets.into_iter().take(1).collect() }, window, cx);
         }
         Mode::Save => {
             if text.is_empty() {
@@ -714,7 +770,7 @@ pub(crate) fn accept(ws: &mut Workspace, window: &mut Window, cx: &mut Context<W
                 confirm_overwrite(target, window, cx);
                 return;
             }
-            finish(ws, vec![target], window);
+            finish(ws, vec![target], window, cx);
         }
     }
 }
@@ -742,7 +798,7 @@ pub(crate) fn address_file_action(mode: Mode, overwrite_prompt: bool, path: Path
 pub(crate) fn pick_address_file(ws: &mut Workspace, tab: Entity<FolderView>, path: PathBuf, window: &mut Window, cx: &mut Context<Workspace>) {
     let Some(s) = ws.picker() else { return };
     match address_file_action(s.req.mode, s.req.overwrite_prompt, path) {
-        AddressFileAction::Finish(target) => finish(ws, vec![target], window),
+        AddressFileAction::Finish(target) => finish(ws, vec![target], window, cx),
         AddressFileAction::ConfirmOverwrite { target, parent, name } => {
             if let Some(parent) = parent {
                 let same_dir = tab.read(cx).current_dir().is_some_and(|d| d.as_os_str().eq_ignore_ascii_case(parent.as_os_str()));
@@ -783,7 +839,7 @@ fn confirm_overwrite(target: PathBuf, window: &mut Window, cx: &mut Context<Work
             crate::prompt::Button::new(t!("Değiştir"), crate::prompt::Kind::Primary, move |_, window, cx| {
                 if let Some(ws) = ws_handle.upgrade() {
                     let p = t2.clone();
-                    ws.update(cx, |ws, _| finish(ws, vec![p], window));
+                    ws.update(cx, |ws, cx| finish(ws, vec![p], window, cx));
                 }
                 Ok(())
             }),
@@ -984,5 +1040,35 @@ fn dialog_log(line: &str) {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(&path) {
         let _ = writeln!(f, "{secs} rustyfiles[{}] app {} {line}", std::process::id(), env!("CARGO_PKG_VERSION"));
+    }
+}
+
+#[cfg(test)]
+mod start_folder_tests {
+    use super::{finished_folder, start_folders};
+    use rustyfiles_dialog::proto::{Mode, Request};
+    use std::path::PathBuf;
+
+    fn req(folder: Option<&str>, from_app: Option<bool>) -> Request {
+        Request { folder: folder.map(Into::into), folder_from_app: from_app, ..Default::default() }
+    }
+
+    /// HANO on Discord: an app that names no folder of its own starts where the last pick for it ended.
+    #[test]
+    fn the_last_folder_comes_before_a_default_but_not_before_the_apps_choice_or_a_pin() {
+        let last = || Some(r"D:\Projects".to_string());
+        assert_eq!(start_folders(None, last(), &req(Some(r"C:\Users\me\Documents"), Some(false))), [r"D:\Projects", r"C:\Users\me\Documents"]);
+        assert_eq!(start_folders(None, last(), &req(Some(r"C:\Work"), Some(true))), [r"C:\Work"], "the app's own folder wins");
+        assert_eq!(start_folders(Some(r"E:\Pinned".into()), last(), &req(None, Some(false))), [r"E:\Pinned", r"D:\Projects"]);
+        assert_eq!(start_folders(None, last(), &req(Some(r"C:\Old"), None)), [r"C:\Old"], "an older DLL: as before");
+    }
+
+    #[test]
+    fn a_pick_is_remembered_by_its_folder() {
+        let dir = std::env::temp_dir();
+        assert_eq!(finished_folder(Mode::Open, &[dir.join("rapor.pdf")]), Some(dir.clone()));
+        assert_eq!(finished_folder(Mode::Save, &[dir.join("new.txt")]), Some(dir.clone()));
+        assert_eq!(finished_folder(Mode::Folder, &[dir.join("x")]), Some(dir.join("x")));
+        assert_eq!(finished_folder(Mode::Open, &[]), None::<PathBuf>);
     }
 }

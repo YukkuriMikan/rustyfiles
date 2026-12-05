@@ -17,6 +17,11 @@
           "sha256": "961583a4441c1f1f6f584acafd72c1680164332a323ada46fd7cc80fffd7159e",
           "size": 6757498
         }
+      },
+      "extension": {
+        "url": "https://github.com/gelenmedya/hyperdownload/releases/download/v0.1.0/hyperdownload-0.1.0-extension.zip",
+        "sha256": "1ad540db9dfc0ba9f7adef29e2253fa6bb843b9041ba88475072200d27152436",
+        "size": 22710
       }
     }
   ]

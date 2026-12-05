@@ -320,7 +320,9 @@ fn zone_now(mon: MonId, cx: &App) -> Option<Zone> {
     Some(rf_win::dock::thin::zone(axes(full), axes(left), axes(right), axes(monitor), unit))
 }
 
-/// The pointer is on this dock's island (its mouse events say so): near, at once, without waiting for the next look at the cursor.
+/// The pointer is on this dock's island (its mouse events say so): the cursor is looked at now, without waiting for the poller's
+/// next turn. It does not make the dock near by itself any more: a pointer that only crosses the thin dock is on the island for a
+/// moment too, and the dock grew for it (`rf_win::dock::thin::Intent`: it has to come to rest, or press).
 pub fn pointer_on_island(mon: MonId, cx: &mut App) {
     if !ENABLED.load(Ordering::Relaxed) {
         return;
@@ -328,8 +330,7 @@ pub fn pointer_on_island(mon: MonId, cx: &mut App) {
     let Some(h) = me(cx) else { return };
     let Some(m) = h.mon_mut(mon) else { return };
     if m.model.inputs.enabled && m.model.inputs.maximized && !m.model.inputs.near {
-        m.model.inputs.near = true;
-        reevaluate(mon, cx);
+        let _ = poll(cx);
     }
 }
 
@@ -449,6 +450,8 @@ fn poll(cx: &mut App) -> Option<u64> {
         return None;
     }
     let button = pointer.is_some_and(|(_, _, down)| down);
+    let now = h.now_ms();
+    let mut waiting = false;
     let mut changed = Vec::new();
     for m in &mut h.mons {
         if !m.model.needs_polling() {
@@ -459,17 +462,22 @@ fn poll(cx: &mut App) -> Option<u64> {
         let near = m.model.inputs.near;
         let inside = m.zone.map(|z| pointer.is_some_and(|(x, y, _)| z.holds(x, y, near)));
         // (a panel, a menu or a preview keeps the dock it belongs to grown, and no other)
-        if m.model.observe(inside, button, open && active == m.mon) {
+        // (a pointer over the thin glass is near only once it has come to rest there, or pressed: `thin::Intent`)
+        let at = pointer.map(|(x, y, _)| (x, y));
+        let (moved, waits) = m.model.observe_pointer(now, at, inside, button, open && active == m.mon, m.zone.map_or(0, |z| z.slack));
+        waiting |= waits;
+        if moved {
             changed.push(m.mon);
         }
     }
     for id in changed {
         reevaluate(id, cx);
     }
-    Some(next_poll(cx.try_global::<ThinHost>().is_some_and(|h| h.mons.iter().any(|m| m.model.inputs.near))))
+    Some(next_poll(waiting || cx.try_global::<ThinHost>().is_some_and(|h| h.mons.iter().any(|m| m.model.inputs.near))))
 }
 
-/// The time to the next look at the cursor: every frame while the pointer is at a dock, else [`POLL_MS`].
+/// The time to the next look at the cursor: every frame while the pointer is at a dock (grown under it, or over the thin glass
+/// and not yet at rest), else [`POLL_MS`].
 fn next_poll(near: bool) -> u64 {
     if near { POLL_NEAR_MS } else { POLL_MS }
 }

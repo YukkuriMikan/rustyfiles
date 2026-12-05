@@ -143,8 +143,34 @@ pub const TREE_CTX: &str = "FolderTree";
 /// tree's Tab: the root's Tab binding would take the key first).
 pub const DIALOG_CTX: &str = "Dialog";
 
+/// Where our own bindings (the built-in ones and the user's) lie in the app's list of bindings: [`rebind`] takes exactly these
+/// out before it binds anew, and leaves the component library's alone.
+struct Bound(std::ops::Range<usize>);
+impl Global for Bound {}
+
+/// Binds the built-in shortcuts and the user's own, from the settings and the keyboard layout as they are now: at startup, and
+/// again whenever either changes. The bindings of an earlier call are taken out first.
+///
+/// WHY. Bindings could only be added, so a change was half done until the next start (a Discord report, 2026-12-04: "The hotkey
+/// removed is still active": a shortcut set and then reset in Settings went on working; and a command given new keys kept its
+/// built-in ones too). And the layout forms of Ctrl+Shift+digit ([`bind_layout_shifted`]) were made once, for the layout the
+/// program started in (the same reporter: "Hotkeys like Ctrl+Shift+digit don't work in Russian layout reliably": Shift+2 is `@`
+/// in English and `"` in Russian, so after a switch of layouts the keys were bound to nothing).
+pub fn rebind(cx: &mut App) {
+    let all: Vec<KeyBinding> = cx.key_bindings().borrow().bindings().cloned().collect();
+    let ours = cx.try_global::<Bound>().map(|b| b.0.clone()).filter(|r| r.end <= all.len()).unwrap_or(all.len()..all.len());
+    let others: Vec<KeyBinding> = all.into_iter().enumerate().filter(|(i, _)| !ours.contains(i)).map(|(_, b)| b).collect();
+    cx.clear_key_bindings();
+    let start = others.len();
+    cx.bind_keys(others);
+    bind(cx);
+    bind_user(cx);
+    let end = cx.key_bindings().borrow().bindings().len();
+    cx.set_global(Bound(start..end));
+}
+
 /// User overrides from settings.toml `[keybindings]`. Invalid entries are logged and skipped.
-pub fn bind_user(cx: &mut App) {
+fn bind_user(cx: &mut App) {
     let map = cx.global::<crate::settings::Settings>().keybindings.clone();
     let mut bindings = Vec::new();
     for (keys, action) in map {
@@ -191,7 +217,7 @@ pub(crate) fn types_text(keys: &str) -> bool {
 /// Binds built-in shortcuts, leaving out those of a command the user gave keys of their own in Settings: a custom shortcut
 /// replaces the built-in one, as the shortcut editor shows it, so the old keys are free for another command. (With both bound,
 /// the built-in one kept working, and in a nearer context such as the file list's it won over a custom one on the same keys.)
-/// Read at startup: a shortcut set in Settings adds its keys at once, the built-in ones go at the next start.
+/// A shortcut set or reset in Settings binds everything anew ([`rebind`]), so this holds at once.
 fn bind_defaults(cx: &mut App, bindings: impl IntoIterator<Item = KeyBinding>) {
     let custom: std::collections::HashSet<String> =
         cx.global::<crate::settings::Settings>().keybindings.values().map(|a| short_name(a).to_string()).collect();
@@ -207,7 +233,7 @@ fn without_customized(bindings: impl IntoIterator<Item = KeyBinding>, custom: &s
     bindings.into_iter().filter(|b| !custom.contains(short_name(b.action().name()))).collect()
 }
 
-pub fn bind(cx: &mut App) {
+fn bind(cx: &mut App) {
     let f = Some(FOLDER_CTX);
     bind_defaults(cx, [KeyBinding::new("tab", LeaveTree, Some(TREE_CTX))]);
     // Tab and Shift+Tab walk the window's panes: the address bar, the folder tree, the file list (issue 38: "TAB does not work
@@ -307,6 +333,9 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("ctrl-alt-enter", OpenInNewWindow, f),
         KeyBinding::new("ctrl-tab", NextTab, None),
         KeyBinding::new("ctrl-shift-tab", PrevTab, None),
+        // as in browsers (discussion 916: "CTRL+PAGE_UP ... CTRL+PAGE_DOWN ... exactly like the behavior we can see on browser tabs")
+        KeyBinding::new("ctrl-pagedown", NextTab, None),
+        KeyBinding::new("ctrl-pageup", PrevTab, None),
         KeyBinding::new("ctrl-shift-t", ReopenClosedTab, None),
         KeyBinding::new("ctrl-1", SelectTab1, None),
         KeyBinding::new("ctrl-2", SelectTab2, None),
@@ -329,9 +358,14 @@ pub fn bind(cx: &mut App) {
     bind_layout_shifted(cx);
 }
 
+thread_local! {
+    /// The layout forms last written to the log (written again only when they change).
+    static LAYOUT_FORMS: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
 /// GPUI reports Shift+digit as the layout's shifted character without Shift (Turkish Q:
 /// Ctrl+Shift+2 arrives as `ctrl-'`), so `ctrl-shift-2` alone never fires. Bind the
-/// layout-specific form too.
+/// layout-specific form too. It is the form of the layout in use now: [`rebind`] runs this again when the layout changes.
 fn bind_layout_shifted(cx: &mut App) {
     // (virtual key, action)
     let wanted: [(u16, Box<dyn Fn() -> Box<dyn Action>>); 6] = [
@@ -343,6 +377,7 @@ fn bind_layout_shifted(cx: &mut App) {
         (0xC0, Box::new(|| Box::new(OpenTerminal))), // VK_OEM_3 (` on US layouts)
     ];
     let mut bindings = Vec::new();
+    let mut forms = Vec::new();
     for (vk, action) in wanted {
         let Some(ch) = rf_win::keys::shifted_char(vk) else { continue };
         // AZERTY: Shift+& gives "1"; binding ctrl-1 would steal a plain ctrl+digit shortcut
@@ -355,9 +390,18 @@ fn bind_layout_shifted(cx: &mut App) {
         }
         let keys = format!("ctrl-{ch}");
         match KeyBinding::load(&keys, action(), None, false, None, cx) {
-            Ok(b) => bindings.push(b),
+            Ok(b) => {
+                bindings.push(b);
+                forms.push(keys);
+            }
             Err(e) => log::debug!("layout binding {keys:?}: {e}"),
         }
+    }
+    // (one line a layout: a report of "Ctrl+Shift+2 does nothing" can be read against it)
+    let forms = forms.join(" ");
+    let said = LAYOUT_FORMS.with(|f| f.replace(forms.clone()));
+    if said != forms {
+        log::info!(target: "rustyfiles::start", "shortcuts: Ctrl+Shift+1..5 and the terminal's keys arrive as [{forms}] on this keyboard layout");
     }
     bind_defaults(cx, bindings);
 }

@@ -445,7 +445,13 @@ impl FolderView {
         }
         v.push(Item::Separator);
         if mp.copy_path {
-            v.push(Item::action(t!("Öğe yolunu kopyala"), icon(L::ClipboardCopy), act(me, |v, _, cx| v.copy_path(cx))).hint(crate::keymap_editor::menu_keys("Ctrl+Shift+C", cx)));
+            // the same in quotation marks, as File Explorer's "Copy as path" gives it, beside the row (discussion 1033: pasting into a
+            // terminal a path with a space in it; Ctrl+Alt+C did it already, but nothing in the menu said so)
+            v.push(
+                Item::action(t!("Öğe yolunu kopyala"), icon(L::ClipboardCopy), act(me, |v, _, cx| v.copy_path(cx)))
+                    .hint(crate::keymap_editor::menu_keys("Ctrl+Shift+C", cx))
+                    .side(L::Quote, t!("Tırnak içinde kopyala (Ctrl+Alt+C)"), false, act(me, |v, _, cx| v.copy_path_with(true, cx))),
+            );
         }
         // The commands seldom needed come with Shift held (Shift+right click, Shift+F10), as Explorer's extended commands do, or always
         // with Settings › General › "Always show every command" (the full menus are long).
@@ -597,6 +603,19 @@ impl FolderView {
                 let _ = w;
             }));
         }
+        // Print, for files Windows has a print command for (issue 1125; a switch in Settings, off by default). Looked up for a short
+        // selection only: each file's type is asked.
+        if mp.print && !in_archive && !items.is_empty() && items.len() <= 32 && items.iter().all(|p| p.is_file() && rf_win::fileactions::has_verb(p, "print")) {
+            let files = items.to_vec();
+            v.push(Item::action(t!("Yazdır"), icon(L::Printer), move |_, _| {
+                let files = files.clone();
+                rf_win::sta::run(move |owner| {
+                    if let Err(e) = rf_win::ctxmenu::invoke_verb(owner, &ShellTarget::Items(files), "print", cursor()) {
+                        log::warn!("print: {e:#}");
+                    }
+                });
+            }));
+        }
         raise(&mut v, type_from, &mut type_at);
         v.push(Item::Separator);
 
@@ -611,6 +630,13 @@ impl FolderView {
                 Some(f) => Item::sub_click(t!("Sıkıştır"), compress_icon, sub_items, move |_, cx| quick_compress(cx, quick_items.clone(), f)),
                 None => Item::sub(t!("Sıkıştır"), compress_icon, sub_items),
             });
+        }
+        // pictures: into another format, next to the originals (the converter; nothing for a selection that is not all pictures)
+        if mp.convert && !in_archive {
+            let targets = convert_targets(items);
+            if !targets.is_empty() {
+                v.push(Item::sub(t!("Dönüştür"), icon(L::Replace), convert_menu(items, &targets)));
+            }
         }
         // a .torrent file, with HyperDownload installed: downloaded next to it
         if items.len() == 1
@@ -1184,6 +1210,90 @@ fn archive_stem(items: &[PathBuf]) -> Option<(PathBuf, String)> {
     Some((dir, stem))
 }
 
+/// The picture formats the selection `items` can be converted to; empty when one of them is no picture the converter takes.
+/// Told by the names alone (no disk is asked while the menu is built): a folder named like a picture fails in the work, by name.
+fn convert_targets(items: &[PathBuf]) -> Vec<rf_convert::PictureFormat> {
+    let exts: Vec<String> = items.iter().map(|p| rf_convert::ext_of(p)).collect();
+    rf_convert::picture_targets(exts.iter().map(String::as_str))
+}
+
+/// The "Dönüştür" submenu: one row a target format. A click converts every selected picture, next to its original, as the
+/// options last chosen say; a click with Shift held asks for the options first (quality, size). The last row says so.
+fn convert_menu(items: &[PathBuf], targets: &[rf_convert::PictureFormat]) -> Vec<Item> {
+    let mut rows: Vec<Item> = targets
+        .iter()
+        .map(|&format| {
+            let items = items.to_vec();
+            Item::action(format.label(), icon(L::FileImage), move |window, cx| {
+                if shift_down() {
+                    convert_options_dialog(items.clone(), format, window, cx);
+                } else {
+                    crate::status_center::convert_pictures(cx, items.clone(), format, rf_convert::PictureOptions::default());
+                }
+            })
+        })
+        .collect();
+    rows.push(Item::Separator);
+    rows.push(Item::action(t!("Shift+tık: seçenekler"), MenuIcon::None, |_, _| {}).enabled(false));
+    rows
+}
+
+/// The qualities and the longest sides the options dialog offers.
+const CONVERT_QUALITIES: [u8; 6] = [60, 75, 85, 90, 95, 100];
+const CONVERT_SIDES: [u32; 5] = [4000, 2560, 1920, 1280, 800];
+
+/// What the options dialog's two rows stand for: the quality at `quality` (the usual 90 when out of range) and the longest side at
+/// `side` (0: the picture's own size).
+fn convert_options(quality: usize, side: usize) -> rf_convert::PictureOptions {
+    rf_convert::PictureOptions {
+        quality: CONVERT_QUALITIES.get(quality).copied().unwrap_or(90),
+        max_side: side.checked_sub(1).and_then(|i| CONVERT_SIDES.get(i)).copied(),
+        ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod convert_tests {
+    use super::convert_options;
+
+    #[test]
+    fn the_options_rows_stand_for_a_quality_and_a_longest_side() {
+        let plain = convert_options(3, 0);
+        assert_eq!((plain.quality, plain.max_side), (90, None), "the rows as the dialog opens: what a plain click does");
+        assert_eq!(plain, rf_convert::PictureOptions::default());
+        let small = convert_options(0, 3);
+        assert_eq!((small.quality, small.max_side), (60, Some(1920)));
+        assert_eq!(convert_options(5, 5).max_side, Some(800));
+        // (a row out of range: the usual quality, the picture's own size)
+        let odd = convert_options(99, 99);
+        assert_eq!((odd.quality, odd.max_side), (90, None));
+    }
+}
+
+/// Shift+click on a target of "Dönüştür": the quality (for a format that has one) and the longest side, then the conversion.
+fn convert_options_dialog(items: Vec<PathBuf>, format: rf_convert::PictureFormat, window: &mut Window, cx: &mut App) {
+    use crate::prompt::{Button, Choice, Kind};
+    let quality = std::rc::Rc::new(std::cell::Cell::new(3usize));
+    let side = std::rc::Rc::new(std::cell::Cell::new(0usize));
+    let mut choices = Vec::new();
+    if format.lossy() {
+        choices.push(Choice { label: t!("Kalite").into(), options: CONVERT_QUALITIES.iter().map(|q| SharedString::from(q.to_string())).collect(), selected: quality.clone() });
+    }
+    choices.push(Choice {
+        label: t!("En uzun kenar").into(),
+        options: std::iter::once(SharedString::from(t!("Asıl boyut"))).chain(CONVERT_SIDES.iter().map(|s| SharedString::from(format!("{s} px")))).collect(),
+        selected: side.clone(),
+    });
+    let title = t!("{format} biçimine dönüştür").replace("{format}", format.label());
+    let message = format!("{}: {}", t!("Seçili"), crate::i18n::items(items.len()));
+    let go = Button::new(t!("Dönüştür"), Kind::Primary, move |_, _, cx| {
+        crate::status_center::convert_pictures(cx, items.clone(), format, convert_options(quality.get(), side.get()));
+        Ok(())
+    });
+    let cancel = Button::new(t!("İptal"), Kind::Normal, |_, _, _| Ok(()));
+    crate::prompt::show_with(title, Some(message), None, choices, vec![go, cancel], window, cx);
+}
+
 /// The "Sıkıştır" submenu for `items`: the archive dialog, then ZIP, 7z and (with WinRAR) RAR at once. Also the toolbar's Compress
 /// button's menu (discussion 677).
 fn compress_menu(items: &[PathBuf]) -> Vec<Item> {
@@ -1633,12 +1743,26 @@ fn item_title(it: &Item) -> Option<String> {
 /// keys, case, and a trailing ellipsis): one of each pair goes, the classic one unless `prefer_classic`. Rows without a twin and
 /// separators always stay.
 fn twins(new: &[Option<String>], classic: &[Option<String>], prefer_classic: bool) -> (Vec<bool>, Vec<bool>) {
-    let plain = |s: &String| s.replace('&', "").trim().trim_end_matches("...").trim_end_matches('…').trim().to_lowercase();
+    // (also without an access key written after the title in brackets, as East Asian menus have it: "Bandizip(&B)", issue 902:
+    // the classic Bandizip row was never taken for the packaged one's twin, and both were listed)
+    let plain = |s: &String| strip_bracket_key(&s.replace('&', "")).trim().trim_end_matches("...").trim_end_matches('…').trim().to_lowercase();
     let n: Vec<Option<String>> = new.iter().map(|t| t.as_ref().map(plain).filter(|t| !t.is_empty())).collect();
     let c: Vec<Option<String>> = classic.iter().map(|t| t.as_ref().map(plain).filter(|t| !t.is_empty())).collect();
     let in_c = |t: &Option<String>| t.is_some() && c.contains(t);
     let in_n = |t: &Option<String>| t.is_some() && n.contains(t);
     (n.iter().map(|t| !(prefer_classic && in_c(t))).collect(), c.iter().map(|t| prefer_classic || !in_n(t)).collect())
+}
+
+/// A title without a one-letter access key in brackets at its end ("Bandizip (B)" -> "Bandizip"), with the `&` already gone. Pure.
+fn strip_bracket_key(title: &str) -> &str {
+    let t = title.trim_end();
+    let cut = |open: char, close: char| {
+        let inner = t.strip_suffix(close)?;
+        let at = inner.rfind(open)?;
+        let key = &inner[at + open.len_utf8()..];
+        (key.chars().count() == 1 && key.chars().all(|c| c.is_alphanumeric())).then(|| t[..at].trim_end())
+    };
+    cut('(', ')').or_else(|| cut('（', '）')).unwrap_or(t)
 }
 
 /// No separator first, last, or after another one (rows were taken out between them).
@@ -1700,6 +1824,11 @@ mod twin_tests {
         assert_eq!(twins(&t(&["Open"]), &t(&["Open with Code"]), false), (vec![true], vec![true]));
         // an ellipsis and the case are not a difference; separators never count as twins
         assert_eq!(twins(&t(&["Share…", ""]), &t(&["share...", ""]), false), (vec![true, true], vec![false, true]));
+        // issue 902: an East Asian menu writes the access key after the title
+        assert_eq!(twins(&t(&["Bandizip"]), &t(&["Bandizip(&B)"]), false), (vec![true], vec![false]));
+        assert_eq!(twins(&t(&["Bandizip"]), &t(&["Bandizip (&B)"]), false), (vec![true], vec![false]));
+        // (a real word in brackets is no access key)
+        assert_eq!(twins(&t(&["Open"]), &t(&["Open (new)"]), false), (vec![true], vec![true]));
     }
 }
 

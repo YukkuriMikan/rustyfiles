@@ -1313,7 +1313,7 @@ impl PropsView {
                     .border_color(p.border)
                     .child(div().h_full().rounded(px(7.)).bg(used_color).w(relative(frac)))
                     .into_any_element(),
-                div().text_xs().text_color(p.text_secondary).child(format!("{} %{:.0}", t!("Dolu:"), frac * 100.0)).into_any_element(),
+                div().text_xs().text_color(p.text_secondary).child(format!("{} {}", t!("Dolu:"), crate::i18n::pct(frac * 100.0))).into_any_element(),
             ],
         ));
         if d.kind != DriveKind::Network && d.kind != DriveKind::Optical {

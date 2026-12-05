@@ -116,21 +116,49 @@ fn install(info: AddonInfo, cx: &mut App) {
     .detach();
 }
 
+/// Removes an add-on: its running program is ended first, off the interface thread.
+///
+/// WHY (discussions 825 and 827: "clicking the Remove button did nothing ... I had to manually open Task Manager, locate the process,
+/// and end the task before I could remove it"). HyperDownload keeps running in the background after a download, and a browser keeps
+/// its host started from the same folder while the extension is on; Windows does not delete a program that is running, so the folder
+/// stayed and the button only showed an error under the card. The add-on is asked to end (HyperDownload's own shutdown call, which
+/// saves its list), and whatever still runs from its folder a moment later is ended.
 fn remove(id: String, cx: &mut App) {
-    if id == crate::hyperdownload::ID {
-        crate::hyperdownload::unregister_host();
-    }
-    let got = addons::remove(&id);
-    let st = state(cx);
-    match got {
-        Ok(()) => {
-            st.errors.remove(&id);
+    let task = cx.background_spawn({
+        let id = id.clone();
+        async move {
+            if id == crate::hyperdownload::ID {
+                crate::hyperdownload::unregister_host();
+                if let Some(rpc) = crate::hyperdownload::running() {
+                    let _ = rpc.call("aria2.shutdown", vec![]);
+                }
+            }
+            if let Some(dir) = addons::dir_of(&id) {
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+                while std::time::Instant::now() < until && !rf_win::folder_procs::running_in(&dir).is_empty() {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                rf_win::folder_procs::end_in(&dir, std::time::Duration::from_secs(3));
+            }
+            addons::remove(&id)
         }
-        Err(e) => {
-            st.errors.insert(id, format!("{}: {e}", t!("Kaldırılamadı (program açık olabilir)")));
-        }
-    }
-    cx.refresh_windows();
+    });
+    cx.spawn(async move |cx| {
+        let got = task.await;
+        let _ = cx.update(|cx| {
+            let st = state(cx);
+            match got {
+                Ok(()) => {
+                    st.errors.remove(&id);
+                }
+                Err(e) => {
+                    st.errors.insert(id, format!("{}: {e}", t!("Kaldırılamadı (program açık olabilir)")));
+                }
+            }
+            cx.refresh_windows();
+        });
+    })
+    .detach();
 }
 
 fn open_url(url: String) {
@@ -155,7 +183,9 @@ fn download_folder_card(p: &Palette, cx: &mut App) -> AnyElement {
             .children(custom.then(|| {
                 button("hd-downloads-reset", p, t!("Varsayılan"), |_, cx| {
                     crate::settings::update(cx, |s| s.hd_downloads.clear());
-                    crate::hyperdownload::register_host();
+                    // (off this thread: the registration waits a moment for the add-on's own)
+                    let now = cx.global::<crate::settings::Settings>().clone();
+                    cx.background_spawn(async move { crate::hyperdownload::register_host_with(&now) }).detach();
                 })
             }))
             .child(button("hd-downloads", p, t!("Değiştir…"), |_, cx| {
@@ -168,7 +198,8 @@ fn download_folder_card(p: &Palette, cx: &mut App) -> AnyElement {
                     if let Ok(Some(path)) = rx.await {
                         let _ = cx.update(|cx| {
                             crate::settings::update(cx, |s| s.hd_downloads = path.to_string_lossy().into_owned());
-                            crate::hyperdownload::register_host();
+                            let now = cx.global::<crate::settings::Settings>().clone();
+                            cx.background_spawn(async move { crate::hyperdownload::register_host_with(&now) }).detach();
                         });
                     }
                 })
@@ -176,6 +207,87 @@ fn download_folder_card(p: &Palette, cx: &mut App) -> AnyElement {
             }))
             .into_any_element(),
     )
+}
+
+/// The key of an add-on's browser extension in the page's state (what is busy, what went wrong).
+fn extension_key(id: &str) -> String {
+    format!("{id}-extension")
+}
+
+/// HyperDownload's browser extension, which is not in the browsers' stores yet and so is loaded by hand. What can be done for
+/// the user is done here: the extension's folder is put ready (downloaded, checked against the list's SHA-256, in a place that
+/// stays), its path is copied, and the browser is opened. The rest is theirs there (the extensions page, Developer mode, "Load
+/// unpacked", paste): a browser lets no program add an extension for it, and Chrome does not even open `chrome://extensions`
+/// when it is named on its command line (tried 2026-12-05: a new tab came up instead), so the card says the address to type.
+///
+/// WHY (Discord, 2026-12-04: "i can't load the unpacked extension", after choosing the repository's folder instead of the one
+/// inside it; the user: "there is no way to install the extension in HyperDownload's settings").
+fn extension_card(info: &AddonInfo, p: &Palette, cx: &mut App) -> Option<AnyElement> {
+    info.extension.as_ref()?;
+    let key = extension_key(&info.id);
+    let busy = state(cx).busy.contains_key(&key);
+    let error = state(cx).errors.get(&key).cloned();
+    let mut desc = t!("Tarayıcının indirmelerini HyperDownload'a verir. Henüz mağazalarda değil, elle yüklenir: tarayıcınızın düğmesine basın (klasör hazırlanır, yolu panoya kopyalanır, tarayıcı açılır). Tarayıcıda adres çubuğuna chrome://extensions yazın (Edge: edge://extensions, Brave: brave://extensions), Geliştirici modunu açın, \"Paketlenmemiş öğe yükle\"ye basın ve klasör kutusuna yolu yapıştırın.").to_string();
+    if let (Some(v), Some(dir)) = (addons::extension_version(&info.id), addons::extension_dir(&info.id)) {
+        desc.push('\n');
+        desc.push_str(&format!("{} {v} · {}", t!("Hazır olan sürüm:"), dir.display()));
+    }
+    if let Some(e) = &error {
+        desc.push('\n');
+        desc.push_str(e);
+    }
+    let browsers = crate::hyperdownload::browsers();
+    if browsers.is_empty() {
+        desc.push('\n');
+        desc.push_str(t!("Chrome, Edge ya da Brave bulunamadı."));
+    }
+    let control: AnyElement = if busy {
+        div().text_sm().text_color(p.text_secondary).child(t!("Hazırlanıyor…")).into_any_element()
+    } else {
+        let mut row = h_flex().gap_2();
+        for b in browsers {
+            let (info, exe) = (info.clone(), b.exe);
+            row = row.child(button(SharedString::from(format!("hd-extension-{}", b.name)), p, b.name, move |_, cx| load_extension(info.clone(), exe.clone(), cx)));
+        }
+        row.into_any_element()
+    };
+    Some(card(p, L::Puzzle, t!("Tarayıcı uzantısı"), Some(&desc), control))
+}
+
+/// A browser's button of [`extension_card`]: the folder ready (as it is when it already is this version's), its path on the
+/// clipboard, the browser open.
+fn load_extension(info: AddonInfo, exe: std::path::PathBuf, cx: &mut App) {
+    let key = extension_key(&info.id);
+    let st = state(cx);
+    st.errors.remove(&key);
+    st.busy.insert(key.clone(), Busy { done: Arc::new(AtomicU64::new(0)), total: 0, cancel: Arc::new(AtomicBool::new(false)) });
+    cx.refresh_windows();
+    cx.spawn(async move |cx| {
+        let got = cx
+            .background_spawn(async move {
+                match (addons::extension_version(&info.id), addons::extension_dir(&info.id)) {
+                    (Some(v), Some(dir)) if v == info.version => Ok(dir),
+                    _ => addons::install_extension(&info, &|| false),
+                }
+            })
+            .await;
+        cx.update(|cx| {
+            let failed = match got {
+                Ok(dir) => {
+                    cx.write_to_clipboard(ClipboardItem::new_string(dir.to_string_lossy().into_owned()));
+                    std::process::Command::new(&exe).spawn().err().map(|e| format!("{}: {e}", exe.display()))
+                }
+                Err(e) => Some(e),
+            };
+            let st = cx.global_mut::<State>();
+            st.busy.remove(&key);
+            if let Some(e) = failed {
+                st.errors.insert(key, e);
+            }
+            cx.refresh_windows();
+        });
+    })
+    .detach();
 }
 
 pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
@@ -270,6 +382,7 @@ pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
         out.push(card(p, L::Download, &info.name, Some(&desc), control));
         if id == crate::hyperdownload::ID && have.is_some() {
             out.push(download_folder_card(p, cx));
+            out.extend(extension_card(&info, p, cx));
         }
         let source = info.source.clone();
         if !source.is_empty() {

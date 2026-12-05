@@ -1,0 +1,16 @@
+[package]
+name = "rf-convert"
+description = "rustyfiles' converter: which files turn into what, and the writing of the result. Pure Rust, no Windows code."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+image = { workspace = true, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff", "qoi"] }
+rf-jxl = { path = "../rf-jxl" }
+
+[dev-dependencies]
+# (the reference decoder for our own JPEG XL files, as in rf-jxl's tests)
+jxl-oxide = "0.12"

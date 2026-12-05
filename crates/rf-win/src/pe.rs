@@ -141,7 +141,9 @@ mod tests {
             return;
         }
         let i = super::info(p).expect("cmd is a PE image");
-        assert!(i.copyright.as_deref().unwrap_or("").contains("Microsoft"), "{i:?}");
+        // (the copyright is in Windows' own language, "© Корпорация Майкрософт" on a Russian one; the company is the same in all)
+        assert!(!i.copyright.as_deref().unwrap_or("").is_empty(), "{i:?}");
+        assert!(i.company.as_deref().unwrap_or("").contains("Microsoft"), "{i:?}");
         assert!(i.language.is_some(), "{i:?}");
         assert!(i.product_version.is_some(), "{i:?}");
         assert!(i.original_filename.is_some(), "{i:?}");

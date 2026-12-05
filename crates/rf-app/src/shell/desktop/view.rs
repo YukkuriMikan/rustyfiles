@@ -744,7 +744,7 @@ impl DesktopView {
         let g = ops.read(cx).glance();
         let busy = g.running.is_some();
         self.ops_line = g.running.map(|(title, pct)| match pct {
-            Some(p) => format!("{title} %{p}"),
+            Some(p) => format!("{title} {}", crate::i18n::pct(p as f32)),
             None => title,
         });
         self.ops_busy_changed(busy);

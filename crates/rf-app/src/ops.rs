@@ -39,6 +39,9 @@ const MENU_EXTRACT_SMART: u32 = 21;
 const MENU_EXTRACT_PICK: u32 = 22;
 const MENU_TERMINAL_ADMIN: u32 = 23;
 const MENU_HYPERDOWNLOAD: u32 = 24;
+const MENU_FERRY: u32 = 25;
+/// The rows of the classic menu's second menu for Ferry: a device nearby each, then the settings.
+const MENU_FERRY_BASE: u32 = 10_000;
 
 /// Whether one of our own rows in the classic menu ([`FolderView::show_native_menu`]) is shown under Settings › Context menu, by
 /// the same switches as in our right-click menu (`ctx_menu`): issue 620, with "Always the classic Windows menu" on the rows switched
@@ -1177,6 +1180,11 @@ impl FolderView {
             v.push(item(MENU_7Z, t!("7z olarak sıkıştır")));
             v.push(item(MENU_TAGS, t!("Etiketle…")));
             v.push(item(MENU_SHELF, t!("Rafa ekle\tCtrl+Shift+S")));
+            // as in our own menu, where it is a submenu (issue 1074: "Send with Ferry" was missing with "Always the classic
+            // Windows menu" on); here it opens a second menu with the devices, as "Tag…" does
+            if crate::ferry::running(cx) && !items.iter().any(|p| crate::archive_view::split(p).is_some() && !p.exists()) {
+                v.push(item(MENU_FERRY, t!("Ferry ile gönder")));
+            }
             if self.dual {
                 if single_dir {
                     v.push(item(MENU_OTHER_OPEN, t!("Diğer panelde aç")));
@@ -1282,6 +1290,7 @@ impl FolderView {
                     }
                 }
                 MenuOutcome::Custom(MENU_TAGS) => v.tag_menu(tag_items.clone(), cx),
+                MenuOutcome::Custom(MENU_FERRY) => v.ferry_menu(tag_items.clone(), cx),
                 MenuOutcome::Custom(MENU_SHELF) => cx.emit(crate::folder_view::FolderEvent::AddToShelf(tag_items.clone())),
                 MenuOutcome::Custom(MENU_OTHER_OPEN) => {
                     cx.emit(crate::folder_view::FolderEvent::OpenInOtherPane(rf_core::Location::Path(target_dir.clone())))
@@ -1439,6 +1448,7 @@ pub(crate) fn drag_paths_out(items: Vec<PathBuf>) {
         unsafe {
             let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
         }
+        rf_win::dnd::drag_asked();
         rf_win::sta::run_drag(move |owner| {
             if let Err(e) = rf_win::dnd::drag_out(owner, ui_thread, &items) {
                 log::warn!("drag: {e:#}");
@@ -1472,6 +1482,37 @@ impl FolderView {
                 let _ = this.update(cx, |_, cx| {
                     crate::tags::update(cx, |t| t.toggle(&paths, id - MENU_TAG_BASE));
                     cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Second popup of the classic menu's "Send with Ferry": the devices nearby, and Ferry's settings (issue 1074).
+    pub fn ferry_menu(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let peers = crate::ferry::peers(cx);
+        let mut items: Vec<ExtraItem> = peers.iter().enumerate().map(|(i, p)| ExtraItem { id: MENU_FERRY_BASE + i as u32, label: p.name.clone(), enabled: true }).collect();
+        if items.is_empty() {
+            items.push(ExtraItem { id: MENU_FERRY_BASE - 1, label: t!("Yakında cihaz yok").to_string(), enabled: false });
+        }
+        let settings_id = MENU_FERRY_BASE + peers.len() as u32;
+        items.push(ExtraItem { id: settings_id, label: t!("Ferry ayarları…").to_string(), enabled: true });
+        let (tx, rx) = oneshot::channel::<Option<u32>>();
+        rf_win::sta::run(move |owner| {
+            let mut pt = POINT::default();
+            unsafe {
+                let _ = GetCursorPos(&mut pt);
+            }
+            let _ = tx.send(rf_win::ctxmenu::show_simple(owner, (pt.x, pt.y), &items));
+        });
+        cx.spawn(async move |_, cx| {
+            if let Ok(Some(id)) = rx.await {
+                cx.update(|cx| {
+                    if id == settings_id {
+                        crate::ferry::open_settings(cx);
+                    } else if let Some(peer) = id.checked_sub(MENU_FERRY_BASE).and_then(|i| peers.get(i as usize)) {
+                        crate::ferry::send(peer, paths.clone(), cx);
+                    }
                 });
             }
         })

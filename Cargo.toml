@@ -1,11 +1,11 @@
 [workspace]
 resolver = "3"
-members = ["crates/rf-core", "crates/rf-win", "crates/rf-app", "crates/rf-nearby", "crates/rf-archive", "crates/rf-dialog", "crates/rf-shellguard", "crates/rf-player", "crates/rustdecoder", "crates/rf-jxl", "tools/gpustress"]
+members = ["crates/rf-core", "crates/rf-win", "crates/rf-app", "crates/rf-nearby", "crates/rf-archive", "crates/rf-dialog", "crates/rf-shellguard", "crates/rf-player", "crates/rustdecoder", "crates/rf-jxl", "crates/rf-convert", "tools/gpustress"]
 # The macOS app (Swift in macos/, its Rust bridge in crates/rf-mac) is built on the Mac only, as a workspace of its own.
 exclude = ["crates/rf-mac", "macos", "vendor/velopack", "vendor/gpui-pre-windows"]
 
 [workspace.package]
-version = "1.1.0"
+version = "1.1.2"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -22,7 +22,8 @@ filmcraft-codecs = { git = "https://github.com/storytold/filmcraft", rev = "c2f6
 filmcraft-frame = { git = "https://github.com/storytold/filmcraft", rev = "c2f65871e998cca4700a74dbcf9348cab51fb06b" }
 filmcraft-color = { git = "https://github.com/storytold/filmcraft", rev = "c2f65871e998cca4700a74dbcf9348cab51fb06b" }
 filmcraft-time = { git = "https://github.com/storytold/filmcraft", rev = "c2f65871e998cca4700a74dbcf9348cab51fb06b" }
-gpui-kit = "0.9.0"
+# (exactly this version: a newer one asks for a newer gpui-pre-windows, which our fork below would then no longer replace)
+gpui-kit = "=0.9.0"
 anyhow = "1"
 thiserror = "2"
 log = "0.4"
@@ -46,6 +47,7 @@ sha2 = "0.10"
 crc32fast = "1"
 regex = "1"
 rf-archive = { path = "crates/rf-archive" }
+rf-convert = { path = "crates/rf-convert" }
 tar = { version = "0.4", default-features = false }
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 zstd = { version = "0.14", default-features = false, features = ["zstdmt"] }

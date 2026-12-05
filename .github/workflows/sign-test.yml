@@ -19,6 +19,8 @@ permissions:
 jobs:
   sign:
     runs-on: windows-latest
+    # (the signing token may live in this environment: see release.yml)
+    environment: release
     env:
       SIGNPATH_ORGANIZATION_ID: 20e56ca1-e084-442d-95a5-748dbdfdc22c
       SIGNPATH_PROJECT: rustyfiles

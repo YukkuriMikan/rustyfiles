@@ -206,6 +206,7 @@ impl EjectView {
             let failed = !matches!(done, Some(Ok(())));
             if failed {
                 log::warn!("dock: a drive could not be removed safely: {done:?}");
+                crate::log_drive_holders(letter);
             }
             // Windows takes the drive away a moment after it says yes: looked at at once, a removal that worked looked failed (issue 622)
             let now = cx

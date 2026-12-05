@@ -573,8 +573,10 @@ fn done_row(i: usize, e: &Entry, there: bool, p: &Palette) -> AnyElement {
                 .flex_shrink_0()
                 .gap_1()
                 .when(there, |d| {
-                    d.child(icon_button(("dl-show", i), L::FolderOpen, t!("Klasörde göster"), p).on_click(move |_, _, cx| {
-                        crate::workspace::route_ipc(format!("{}{}", crate::workspace::SELECT_TAB_PREFIX, show.display()), cx);
+                    d.child(icon_button(("dl-show", i), L::FolderOpen, t!("Klasörde göster"), p).on_click(move |_, window, cx| {
+                        // (after this window's own update is over: see `show_in_folder_from`)
+                        let (from, file) = (window.window_handle(), show.clone());
+                        cx.defer(move |cx| crate::workspace::show_in_folder_from(from, &file, cx));
                     }))
                 })
                 .child(icon_button(("dl-forget", i), L::X, t!("Listeden kaldır"), p).on_click(move |_, _, _| hd_history::forget(&forget))),

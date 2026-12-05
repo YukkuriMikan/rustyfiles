@@ -49,6 +49,93 @@ struct Slot {
     cloud: bool,
     /// A re-walk of a network root is running on a thread of its own.
     rescanning: AtomicBool,
+    /// The folder of the saved indexes: changes in it are not the root's.
+    ignore: PathBuf,
+    /// The recursive watcher on the root (none on a journaled root), and since when the root is let go of ([`release_drive`]).
+    hold: Mutex<Hold>,
+}
+
+#[derive(Default)]
+struct Hold {
+    watcher: Option<notify::RecommendedWatcher>,
+    released: Option<Instant>,
+}
+
+/// How long a root that was let go of for an eject is left alone before it is watched again, if it is still there.
+const RELEASE_GRACE: Duration = Duration::from_secs(20);
+
+/// A recursive watcher on the slot's root that collects the folders something changed in. The watcher holds the root's folder
+/// open for as long as it lives.
+fn watch(slot: &Arc<Slot>) -> Option<notify::RecommendedWatcher> {
+    // (weak: the watcher is kept in the slot itself)
+    let weak = Arc::downgrade(slot);
+    let made = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+        let Ok(ev) = res else { return };
+        if matches!(ev.kind, notify::EventKind::Access(_)) {
+            return;
+        }
+        let Some(slot) = weak.upgrade() else { return };
+        let mut d = slot.dirty.lock();
+        for p in ev.paths {
+            if p.starts_with(&slot.ignore) {
+                continue;
+            }
+            if let Some(parent) = p.parent() {
+                d.insert(parent.to_path_buf());
+            }
+        }
+    });
+    match made {
+        Ok(mut w) => match w.watch(&slot.root, RecursiveMode::Recursive) {
+            Ok(()) => Some(w),
+            Err(e) => {
+                log::info!("indexer: no watch on {}: {e}", slot.root.display());
+                None
+            }
+        },
+        Err(e) => {
+            log::info!("indexer: watcher: {e}");
+            None
+        }
+    }
+}
+
+/// Whether `root` is on drive `letter` (`D:\...`).
+fn on_drive(root: &Path, letter: char) -> bool {
+    let s = root.to_string_lossy();
+    let mut c = s.chars();
+    c.next().is_some_and(|l| l.eq_ignore_ascii_case(&letter)) && c.next() == Some(':')
+}
+
+/// Lets go of every indexed root on drive `letter`, for an eject: the watcher on it is closed and the root is left alone until it
+/// has stayed for [`RELEASE_GRACE`] (then it is watched again and walked once the PC is idle, as what changed meanwhile was not
+/// seen). Gives the number of roots let go of.
+///
+/// WHY (issue 622, measured on 2026-12-05 on an external SSD formatted exFAT: `holders_probe` and the log of a failed eject both
+/// showed this process holding `\\?\D:\` as "a folder being watched"). A volume with no change journal (exFAT, FAT32) is followed
+/// with a recursive watcher on its root, which keeps the root open for good. A tab on the drive goes Home when the drive is to be
+/// removed; this watcher did not hear of it, so an indexed external disk without a journal could never be ejected while
+/// rustyfiles ran, from its own sidebar or from Windows. Not covered: a walk of the drive that is running at that moment (it
+/// holds folders open until it ends).
+pub fn release_drive(letter: char) -> usize {
+    let slots: Vec<Arc<Slot>> = service().lock().as_ref().map(|s| s.slots.clone()).unwrap_or_default();
+    let mut n = 0;
+    for slot in slots.iter().filter(|s| !s.journaled && !s.network && on_drive(&s.root, letter)) {
+        release(slot);
+        n += 1;
+        log::info!("indexer: {} is let go of for an eject", slot.root.display());
+    }
+    n
+}
+
+fn release(slot: &Slot) {
+    let watcher = {
+        let mut h = slot.hold.lock();
+        h.released = Some(Instant::now());
+        h.watcher.take()
+    };
+    // (dropped outside the lock: closing it waits for its thread)
+    drop(watcher);
 }
 
 /// How long nobody has touched the keyboard or mouse before a walk that can wait starts: a walk reads the whole drive (minutes and
@@ -94,7 +181,6 @@ fn wait_until_idle(root: &Path, cancel: &AtomicBool) -> bool {
 struct Service {
     slots: Vec<Arc<Slot>>,
     cancel: Arc<AtomicBool>,
-    _watchers: Vec<notify::RecommendedWatcher>,
 }
 
 static SERVICE: OnceLock<Mutex<Option<Service>>> = OnceLock::new();
@@ -114,7 +200,6 @@ pub fn start(roots: Vec<PathBuf>, dir: PathBuf) {
     let _ = std::fs::create_dir_all(&dir);
     let cancel = Arc::new(AtomicBool::new(false));
     let mut slots = Vec::new();
-    let mut watchers = Vec::new();
     for root in roots {
         let journaled = crate::usn::query(&root).is_some();
         let spinning = crate::drives::seek_penalty(&root) == Some(true);
@@ -132,6 +217,8 @@ pub fn start(roots: Vec<PathBuf>, dir: PathBuf) {
             network,
             cloud,
             rescanning: AtomicBool::new(false),
+            ignore: dir.clone(),
+            hold: Mutex::new(Hold::default()),
         });
         // NTFS: the change journal says which folders changed, once a second (cheaper than a
         // watcher on a whole drive, which a build floods with events, and it can't overflow)
@@ -141,39 +228,14 @@ pub fn start(roots: Vec<PathBuf>, dir: PathBuf) {
         }
         // changed folders, collected from the start (a walk running meanwhile misses nothing:
         // the fresh index is refreshed with them once it's swapped in)
-        let s2 = slot.clone();
-        let ignore = dir.clone();
-        match notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-            let Ok(ev) = res else { return };
-            if matches!(ev.kind, notify::EventKind::Access(_)) {
-                return;
-            }
-            let mut d = s2.dirty.lock();
-            for p in ev.paths {
-                if p.starts_with(&ignore) {
-                    continue;
-                }
-                if let Some(parent) = p.parent() {
-                    d.insert(parent.to_path_buf());
-                }
-            }
-        }) {
-            Ok(mut w) => {
-                if let Err(e) = w.watch(&slot.root, RecursiveMode::Recursive) {
-                    log::info!("indexer: no watch on {}: {e}", slot.root.display());
-                } else {
-                    watchers.push(w);
-                }
-            }
-            Err(e) => log::info!("indexer: watcher: {e}"),
-        }
+        slot.hold.lock().watcher = watch(&slot);
         slots.push(slot);
     }
     for slot in &slots {
         let (slot, cancel) = (slot.clone(), cancel.clone());
         let _ = std::thread::Builder::new().name("rf-indexer".into()).spawn(move || run(slot, cancel));
     }
-    *service().lock() = Some(Service { slots, cancel, _watchers: watchers });
+    *service().lock() = Some(Service { slots, cancel });
 }
 
 /// Stops indexing (the indexes are dropped; saved files stay).
@@ -181,6 +243,9 @@ pub fn stop() {
     if let Some(s) = service().lock().take() {
         s.cancel.store(true, Ordering::Relaxed);
         for slot in &s.slots {
+            // (the watcher's callback only holds the slot weakly, but the slot holds the watcher: let it go here)
+            let watcher = slot.hold.lock().watcher.take();
+            drop(watcher);
             save(slot);
         }
     }
@@ -283,6 +348,43 @@ fn follow(slot: Arc<Slot>, cancel: &Arc<AtomicBool>) {
     let mut seen = crate::usn::query(&slot.root).map(|j| j.next);
     while !cancel.load(Ordering::Relaxed) {
         std::thread::sleep(Duration::from_secs(1));
+        // let go of for an eject ([`release_drive`]): nothing on the drive is touched until it has stayed past the grace time; then
+        // it is watched again, and walked again once the PC is idle (what changed meanwhile was not seen)
+        let released = slot.hold.lock().released;
+        if let Some(since) = released {
+            if since.elapsed() < RELEASE_GRACE || !slot.root.exists() {
+                continue;
+            }
+            let again = watch(&slot);
+            let stayed = {
+                let mut h = slot.hold.lock();
+                // (let go of again while the watcher was being made: it stays let go of, and this watcher is dropped)
+                let same = h.released == Some(since);
+                if same {
+                    h.released = None;
+                    h.watcher = again;
+                }
+                same
+            };
+            if !stayed {
+                continue;
+            }
+            log::info!("indexer: {} stayed: watched again", slot.root.display());
+            if !slot.rescanning.swap(true, Ordering::Relaxed) {
+                let (s2, c2) = (slot.clone(), cancel.clone());
+                let _ = std::thread::Builder::new().name("rf-indexer".into()).spawn(move || {
+                    if wait_until_idle(&s2.root, &c2) && s2.hold.lock().released.is_none() {
+                        let fresh = Index::build(&s2.root, &c2);
+                        if !c2.load(Ordering::Relaxed) && !fresh.is_empty() && s2.hold.lock().released.is_none() {
+                            *s2.index.write() = Some(fresh);
+                            s2.changed_since_save.store(true, Ordering::Relaxed);
+                            save(&s2);
+                        }
+                    }
+                    s2.rescanning.store(false, Ordering::Relaxed);
+                });
+            }
+        }
         let now = crate::usn::query(&slot.root).map(|j| j.next);
         let dirs: Vec<PathBuf> = slot.dirty.lock().drain().collect();
         if !dirs.is_empty() {
@@ -487,6 +589,63 @@ fn follow_journal(slot: &Slot, cancel: &AtomicBool) {
 mod tests {
     use super::*;
 
+    fn plain_slot(root: &Path, dir: &Path) -> Arc<Slot> {
+        Arc::new(Slot {
+            root: root.to_path_buf(),
+            file: file_for(dir, root),
+            index: RwLock::new(None),
+            state: AtomicU8::new(State::Ready as u8),
+            dirty: Mutex::new(HashSet::new()),
+            changed_since_save: AtomicBool::new(false),
+            journaled: false,
+            spinning: false,
+            network: false,
+            cloud: false,
+            rescanning: AtomicBool::new(false),
+            ignore: dir.to_path_buf(),
+            hold: Mutex::new(Hold::default()),
+        })
+    }
+
+    /// Issue 622: the watcher on a root without a change journal holds the root open; let go of for an eject, the handle is gone.
+    #[test]
+    fn a_root_let_go_of_for_an_eject_is_no_longer_held_open() {
+        let base = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("rf-indexer-release-{}", std::process::id()));
+        let (root, dir) = (base.join("root"), base.join("saved"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        let slot = plain_slot(&root, &dir);
+        slot.hold.lock().watcher = watch(&slot);
+        assert!(slot.hold.lock().watcher.is_some(), "a folder of the temp folder can be watched");
+        let me = [(std::process::id(), "this test".to_string())];
+        let prefix = format!(r"\\?\{}", root.to_string_lossy().trim_start_matches(r"\\?\"));
+        let held = || crate::holders::handles_of(&me, &prefix, None).0.iter().any(|l| l.contains("watched or listed"));
+        assert!(held(), "the watcher holds the root: {:?}", crate::holders::handles_of(&me, &prefix, None).0);
+        // a change is still collected (the watcher's callback reaches the slot)
+        std::fs::write(root.join("new.txt"), b"x").unwrap();
+        let until = Instant::now() + Duration::from_secs(3);
+        while slot.dirty.lock().is_empty() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!slot.dirty.lock().is_empty(), "a new file marks its folder");
+        release(&slot);
+        assert!(slot.hold.lock().released.is_some() && slot.hold.lock().watcher.is_none());
+        let until = Instant::now() + Duration::from_secs(3);
+        while held() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!held(), "the root is let go of: {:?}", crate::holders::handles_of(&me, &prefix, None).0);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_root_is_told_from_its_drive_letter() {
+        assert!(on_drive(Path::new(r"D:\"), 'd'));
+        assert!(on_drive(Path::new(r"d:\photos"), 'D'));
+        assert!(!on_drive(Path::new(r"E:\"), 'D'));
+        assert!(!on_drive(Path::new(r"\\nas\share"), 'n'));
+    }
+
     fn drive(kind: crate::drives::DriveKind, fs: &str, external: bool) -> crate::drives::Drive {
         crate::drives::Drive { root: PathBuf::from("G:\\"), letter: 'G', label: String::new(), kind, total: 0, free: 0, fs: fs.into(), external }
     }
@@ -547,6 +706,8 @@ mod tests {
             network: false,
             cloud: false,
             rescanning: AtomicBool::new(false),
+            ignore: dir.clone(),
+            hold: Mutex::new(Hold::default()),
         });
         let cancel = Arc::new(AtomicBool::new(false));
         {

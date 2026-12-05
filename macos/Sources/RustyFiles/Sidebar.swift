@@ -93,6 +93,24 @@ final class SidebarView: FlippedView {
 
     var onSelect: ((Item) -> Void)?
     var onEject: ((URL) -> Void)?
+
+    private static let ejectStateChanged = Notification.Name("rfSidebarEjectStateChanged")
+    private static var ejecting: Set<String> = []
+
+    static func isEjecting(_ volume: URL) -> Bool { ejecting.contains(volume.standardizedFileURL.path) }
+
+    static func beginEject(_ volume: URL) -> Bool {
+        guard ejecting.insert(volume.standardizedFileURL.path).inserted else { return false }
+        NotificationCenter.default.post(name: ejectStateChanged, object: nil)
+        return true
+    }
+
+    static func endEject(_ volume: URL) {
+        ejecting.remove(volume.standardizedFileURL.path)
+        NotificationCenter.default.post(name: ejectStateChanged, object: nil)
+    }
+
+    @objc private func refreshEjectIndicators() { list.refreshEjectIndicators() }
     var onOpenInNewTab: ((URL) -> Void)?
     var onOpenInNewWindow: ((URL) -> Void)?
     var onDiskUsage: ((URL) -> Void)?
@@ -156,6 +174,7 @@ final class SidebarView: FlippedView {
         for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification, NSWorkspace.didRenameVolumeNotification] {
             center.addObserver(self, selector: #selector(volumesChanged), name: name, object: nil)
         }
+        NotificationCenter.default.addObserver(self, selector: #selector(refreshEjectIndicators), name: Self.ejectStateChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(volumesChanged), name: .rfPinsChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(settingsChanged(_:)), name: .rfSettingsChanged, object: nil)
     }
@@ -208,7 +227,10 @@ final class SidebarView: FlippedView {
             }
         }
         let keys: [URLResourceKey] = [.volumeLocalizedNameKey, .volumeIsLocalKey, .volumeTotalCapacityKey, .volumeAvailableCapacityKey]
-        let volumes = fm.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: [.skipHiddenVolumes]) ?? []
+        // no .skipHiddenVolumes: macOS hides browsable volumes from that list, e.g. virtiofs
+        // shared folders (issue 1023) - filter on volumeIsBrowsable ourselves instead
+        let volumes = (fm.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: []) ?? [])
+            .filter { (try? $0.resourceValues(forKeys: [.volumeIsBrowsableKey]))?.volumeIsBrowsable ?? false }
         if !volumes.isEmpty, AppSettings.showsSection(.drives) {
             items.append(Item(kind: .header, title: String(localized: "Drives"), icon: "", url: nil))
             for v in volumes where !AppSettings.hidesPlace(v) {
@@ -293,7 +315,42 @@ final class SidebarListView: HoverView {
     weak var owner: SidebarView?
     /// The item a drag is over (drawn as a drop target).
     private var dropIndex: Int? { didSet { if dropIndex != oldValue { needsDisplay = true } } }
-    var items: [SidebarView.Item] = [] { didSet { needsDisplay = true } }
+    var items: [SidebarView.Item] = [] { didSet { refreshEjectIndicators() } }
+    private final class EjectIndicator: NSProgressIndicator {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+
+    private var ejectIndicators: [String: EjectIndicator] = [:]
+
+    func refreshEjectIndicators() {
+        needsDisplay = true
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        let rows = rects()
+        var active: Set<String> = []
+        for (i, item) in items.enumerated() {
+            guard item.ejectable, let url = item.url, SidebarView.isEjecting(url) else { continue }
+            let path = url.standardizedFileURL.path
+            active.insert(path)
+            let spinner = ejectIndicators[path] ?? EjectIndicator(frame: .zero)
+            spinner.frame = ejectRect(i, row: rows[i])
+            if ejectIndicators[path] == nil {
+                spinner.style = .spinning
+                spinner.controlSize = .small
+                spinner.isIndeterminate = true
+                spinner.setAccessibilityLabel(String(localized: "Ejecting…"))
+                addSubview(spinner)
+                spinner.startAnimation(nil)
+                ejectIndicators[path] = spinner
+            }
+        }
+        for path in Set(ejectIndicators.keys).subtracting(active) {
+            ejectIndicators.removeValue(forKey: path)?.removeFromSuperview()
+        }
+    }
     /// The list in the scroll view has a lens under its selected item; the bottom one draws
     /// the Fluent selection (fill and pill) itself.
     var hasLens = true
@@ -492,7 +549,7 @@ final class SidebarListView: HoverView {
             }
             // (an ejectable drive's name and bar make room for its eject button)
             let ejectW: CGFloat = item.ejectable ? 22 : 0
-            if item.ejectable {
+            if item.ejectable, let url = item.url, !SidebarView.isEjecting(url) {
                 let hotEject = hoverPoint.map { ejectRect(i).contains($0) } ?? false
                 Draw.icon("eject", in: ejectRect(i), size: 14, color: hotEject ? p.text : p.textTertiary)
             }
@@ -513,8 +570,8 @@ final class SidebarListView: HoverView {
     }
 
     /// Where an ejectable drive's eject button is: at the end of its row, centred on the name.
-    private func ejectRect(_ i: Int) -> NSRect {
-        let r = rects()[i]
+    private func ejectRect(_ i: Int, row: NSRect? = nil) -> NSRect {
+        let r = row ?? rects()[i]
         let midY = items[i].used != nil ? r.minY + 6 + 10 : r.midY
         return NSRect(x: r.maxX - 8 - 16, y: midY - 8, width: 16, height: 16)
     }
@@ -592,7 +649,8 @@ final class SidebarListView: HoverView {
         if item.kind == .drive {
             if item.ejectable {
                 b.separator()
-                b.add(String(localized: "Eject"), "eject") { owner.onEject?(url) }
+                let busy = SidebarView.isEjecting(url)
+                b.add(busy ? String(localized: "Ejecting…") : String(localized: "Eject"), "eject", enabled: !busy) { owner.onEject?(url) }
             }
         }
         return b.done()

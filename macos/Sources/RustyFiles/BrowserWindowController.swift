@@ -1117,11 +1117,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
 
     /// Failed ejects don't change the current location; successful unmounts notify all windows.
     func eject(_ volume: URL) {
+        guard SidebarView.beginEject(volume) else { return }
         // The directory watcher holds an open descriptor that can prevent ejecting.
         watcher = nil
         Task.detached(priority: .userInitiated) {
             let result = Result { try NSWorkspace.shared.unmountAndEjectDevice(at: volume) }
             await MainActor.run { [weak self] in
+                SidebarView.endEject(volume)
                 switch result {
                 case .success:
                     for controller in AppDelegate.shared.controllers { controller.volumeDidUnmount(volume) }

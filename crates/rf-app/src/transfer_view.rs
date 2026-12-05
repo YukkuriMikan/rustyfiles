@@ -557,7 +557,11 @@ fn card(ops: &Entity<Ops>, p: &Palette, v: &OpView) -> Stateful<Div> {
         }
         Stage::Result(Outcome::Done) => {
             let open = v.open_dest.clone().map(|dir| {
-                text_button(("card-open", id), p, t!("Hedefi aç"), false, move |_, cx| crate::workspace::route_ipc(dir.to_string_lossy().into_owned(), cx))
+                text_button(("card-open", id), p, t!("Hedefi aç"), false, move |_, cx| {
+                    // (after this window's own update: see `workspace::show_in_folder_from`)
+                    let dir = dir.clone();
+                    cx.defer(move |cx| crate::workspace::route_ipc(dir.to_string_lossy().into_owned(), cx));
+                })
             });
             let undo = v.can_undo.then(|| {
                 let ops = ops.clone();

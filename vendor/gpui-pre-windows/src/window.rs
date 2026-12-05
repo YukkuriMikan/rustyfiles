@@ -665,6 +665,7 @@ impl Drop for WindowsWindow {
                 // closed by the user, the window is already destroyed (and its drop target
                 // revoked in WM_DESTROY); closed by the app, it goes now
                 if unsafe { IsWindow(Some(handle)).as_bool() } {
+                    this.leave_drag_before_closing();
                     unsafe {
                         RevokeDragDrop(handle).log_err();
                         DestroyWindow(handle).log_err();
@@ -1200,6 +1201,36 @@ impl accesskit::ActionHandler for A11yActionHandler {
     }
 }
 
+thread_local! {
+    /// rustyfiles fork: the window the drop target helper was last told a drag entered and has not been told it left (0: none).
+    /// The helper is one for all the windows of the thread, and it is what shows the drag's picture over our windows. A window
+    /// that is destroyed with a drag over it never gets `DragLeave` (its drop target is revoked first), so nobody told the helper,
+    /// and the picture stayed on the screen for as long as the process lived: rustyfiles issue 80, "the file icon remains stuck
+    /// on the screen" after Alt+Tab in the middle of a drag, when the Dock's switcher closed under the pointer. Measured with
+    /// rf-win's `dragimage_probe`: `DragEnter`, then the window destroyed, leaves a visible `SysDragImage` window even after the
+    /// drag's objects are gone; with `DragLeave` first, none.
+    static DRAG_OVER: Cell<isize> = const { Cell::new(0) };
+}
+
+impl WindowsWindowInner {
+    /// rustyfiles fork: called before this window's drop target is revoked. If a drag is over the window, the helper is told the
+    /// drag left it, so the drag's picture is put away (see `DRAG_OVER`).
+    pub(crate) fn leave_drag_before_closing(&self) {
+        if DRAG_OVER.get() == self.hwnd.0 as isize {
+            DRAG_OVER.set(0);
+            unsafe { self.drop_target_helper.DragLeave().log_err() };
+            crate::dnd_hint::clear_allowed();
+        }
+    }
+}
+
+/// rustyfiles fork: whether the left or the right mouse button is down right now (the buttons themselves, whatever a message says).
+fn mouse_button_held() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+    let down = |vk: i32| (unsafe { GetAsyncKeyState(vk) } as u16 & 0x8000) != 0;
+    down(VK_LBUTTON.0 as i32) || down(VK_RBUTTON.0 as i32)
+}
+
 #[implement(IDropTarget)]
 struct WindowsDragDropHandler {
     window: Rc<WindowsWindowInner>,
@@ -1296,6 +1327,7 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
                 .drop_target_helper
                 .DragEnter(self.window.hwnd, idata_obj, &cursor_position, *pdweffect)
                 .log_err();
+            DRAG_OVER.set(self.window.hwnd.0 as isize);
         }
         Ok(())
     }
@@ -1337,6 +1369,7 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
         unsafe {
             self.window.drop_target_helper.DragLeave().log_err();
         }
+        DRAG_OVER.set(0);
         crate::dnd_hint::clear_allowed();
         let input = PlatformInput::FileDrop(FileDropEvent::Exited);
         self.handle_drag_drop(input);
@@ -1354,6 +1387,21 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
         let idata_obj = pdataobj.ok()?;
         let right = self.right_drag.replace(false) || grfkeystate.contains(MK_RBUTTON);
         let allowed = unsafe { *pdweffect };
+        // rustyfiles fork: a drop while a mouse button is still held is not the user's. A drop comes when the drag's source takes
+        // the button for released; when it is wrong about that (rustyfiles issue 1072: "passing over a folder tab can move the
+        // file into that tab's folder before I release the mouse button") the files would be moved to wherever the pointer
+        // happened to be. Such a drop is refused, as if the drag had left the window, and the log says so.
+        if mouse_button_held() {
+            log::warn!("a drop arrived while a mouse button is still down: it is not taken");
+            unsafe {
+                *pdweffect = DROPEFFECT_NONE;
+                self.window.drop_target_helper.DragLeave().log_err();
+            }
+            DRAG_OVER.set(0);
+            crate::dnd_hint::clear_allowed();
+            self.handle_drag_drop(PlatformInput::FileDrop(FileDropEvent::Exited));
+            return Ok(());
+        }
         let mut cursor_position = POINT { x: pt.x, y: pt.y };
         unsafe {
             // (COPY on purpose: the application does the copy or move itself, see dnd_hint.rs; MOVE only where the source allows
@@ -1363,6 +1411,7 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
                 .drop_target_helper
                 .Drop(idata_obj, &cursor_position, *pdweffect)
                 .log_err();
+            DRAG_OVER.set(0);
             ScreenToClient(self.window.hwnd, &mut cursor_position)
                 .ok()
                 .log_err();

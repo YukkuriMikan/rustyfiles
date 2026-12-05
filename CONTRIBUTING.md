@@ -33,6 +33,8 @@ workspace.
 
 ## Pull requests
 
+Working with an AI coding tool? Point it at [AGENTS.md](AGENTS.md) first: the same rules, written for it.
+
 - **One change per pull request.** Small and focused PRs are reviewed and merged fastest; a PR that
   does three things usually waits for the slowest of them.
 - **Say what was wrong and how you tried the fix**, with a picture for anything visible.

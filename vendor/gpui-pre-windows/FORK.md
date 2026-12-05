@@ -1,6 +1,6 @@
 # gpui-pre-windows fork (rustyfiles hybrid renderer)
 
-The vendored copy is based on `gelenmedya/gpui-pre-windows` commit `7d9a02d6a8035a5d164023b086a08d4863b885f9`. It also preserves the initiating mouse button and original OLE data object for Shell right drops.
+The vendored copy is based on `gelenmedya/gpui-pre-windows` commit `3386e2b5a2c5a85763387885d1ac9756989dc672`. It also preserves the initiating mouse button and original OLE data object for Shell right drops.
 
 Copy of crates.io `gpui-pre-windows` 0.3.11 (zed@f816e1f, crate `gpui_windows`); rustyfiles pulls it in
 with `[patch.crates-io]` pointing at this repository. Registry `Cargo.lock` / `.cargo-ok` were dropped.

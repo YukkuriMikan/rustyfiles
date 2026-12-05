@@ -30,7 +30,10 @@ impl Render for DocView {
             None => div().size_full().p_6().text_sm().text_color(p.text_secondary).child(t!("Açılıyor…")).into_any_element(),
             Some(Err(e)) => div().size_full().p_4().text_color(p.danger).child(crate::i18n::td(e)).into_any_element(),
             Some(Ok(Doc::Markdown(md))) => page.child(TextView::markdown("dl-doc", SharedString::from(md.clone()))).into_any_element(),
-            Some(Ok(Doc::Html(html))) => page.child(TextView::html("dl-doc", SharedString::from(html.clone()))).into_any_element(),
+            // (as Markdown: the toolkit's HTML parser closes the app on many pages, see `html_page_as_text`, issue 802)
+            Some(Ok(Doc::Html(html))) => {
+                page.child(TextView::markdown("dl-doc", SharedString::from(super::markdown::html_page_as_text(html)))).into_any_element()
+            }
         }
     }
 }

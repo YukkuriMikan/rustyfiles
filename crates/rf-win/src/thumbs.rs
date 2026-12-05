@@ -145,6 +145,19 @@ pub fn get_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<Bgra> {
         if let Some(b) = design_thumbnail(path, size) {
             return Ok(b);
         }
+        // a camera JPEG or RAW from the preview the camera put inside the file (see `embedded_thumb`): tens of times faster than
+        // the shell's decode of the whole picture; a file without such a preview goes on to the shell
+        if crate::embedded_thumb::handles(path)
+            && let Some(b) = crate::embedded_thumb::thumbnail(path, size)
+        {
+            return Ok(b);
+        }
+        // SVG drawings from the file itself (issue 1001): Windows has no thumbnail provider for them either
+        if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg"))
+            && let Some(b) = crate::look::decode::svg_thumbnail(path, size)
+        {
+            return Ok(b);
+        }
         // Photoshop files from the file itself: Windows has no thumbnail provider for them
         if crate::psd_thumb::handles(path)
             && let Some(b) = crate::psd_thumb::thumbnail(path, size)

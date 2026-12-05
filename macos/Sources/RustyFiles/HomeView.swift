@@ -121,7 +121,10 @@ final class HomeView: FlippedView {
             .volumeLocalizedNameKey, .volumeIsLocalKey, .volumeIsRemovableKey, .volumeIsEjectableKey, .volumeIsInternalKey,
             .volumeTotalCapacityKey, .volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey,
         ]
-        let urls = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: [.skipHiddenVolumes]) ?? []
+        // no .skipHiddenVolumes: macOS hides browsable volumes from that list, e.g. virtiofs
+        // shared folders (issue 1023) - filter on volumeIsBrowsable ourselves instead
+        let urls = (FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: []) ?? [])
+            .filter { (try? $0.resourceValues(forKeys: [.volumeIsBrowsableKey]))?.volumeIsBrowsable ?? false }
         return urls.map { url in
             let v = try? url.resourceValues(forKeys: Set(keys))
             let icon: String

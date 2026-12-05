@@ -133,6 +133,8 @@ pub struct Zone {
     pub enter: Rect,
     pub left: Rect,
     pub right: Rect,
+    /// [`INTENT_SLACK`] in device px for this dock.
+    pub slack: i32,
 }
 
 impl Zone {
@@ -165,7 +167,46 @@ pub fn zone(full: Rect, left: Rect, right: Rect, monitor: Rect, unit: f32) -> Zo
         bottom: monitor.bottom,
     };
     let enter = Rect { bottom: monitor.bottom, ..thin };
-    Zone { near, enter, left, right }
+    Zone { near, enter, left, right, slack: px(INTENT_SLACK, unit) }
+}
+
+// ---------------------------------------------------------------- the pointer that means it
+
+/// How far the pointer may drift (units at 100 %), and for how long it has to keep within that, before it counts as having come
+/// to the thin dock.
+///
+/// WHY. A thin dock grew the moment the pointer was over its glass, so it also grew for a pointer that was only on its way across
+/// the bottom of the screen (to a window's status bar, to the other monitor, to a corner): a flash of the full dock over the
+/// window each time. A pointer that MEANS the dock slows down on it. So the dock grows once the pointer has stayed within 5 units
+/// of one place for 50 ms, or at once for a press. Crossing at speed never does that: at a look every 16 ms a pointer faster
+/// than about 100 units a second leaves the 5 units before the 50 ms are over. Staying grown is not judged this way (the large
+/// area and no wait, as before): only the coming.
+pub const INTENT_SLACK: f32 = 5.0;
+pub const INTENT_MS: u64 = 50;
+
+/// Where the pointer has been resting, and since when.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Intent {
+    rest: Option<(i32, i32, u64)>,
+}
+
+impl Intent {
+    /// One look at the pointer at `now` (ms) while it is in the area that makes a thin dock grow. True once it has kept within
+    /// `slack` px of one place for [`INTENT_MS`].
+    pub fn inside(&mut self, now: u64, x: i32, y: i32, slack: i32) -> bool {
+        match self.rest {
+            Some((rx, ry, since)) if (x - rx).abs() <= slack && (y - ry).abs() <= slack => now.saturating_sub(since) >= INTENT_MS,
+            _ => {
+                self.rest = Some((x, y, now));
+                false
+            }
+        }
+    }
+
+    /// The pointer is not in that area (or the dock is grown already): the next coming is measured anew.
+    pub fn outside(&mut self) {
+        self.rest = None;
+    }
 }
 
 // ---------------------------------------------------------------- thin or full
@@ -306,6 +347,7 @@ pub struct Model {
     pub inputs: Inputs,
     follower: Follower,
     band: BandRule,
+    intent: Intent,
 }
 
 /// What [`Model::look`] answers.
@@ -358,6 +400,29 @@ impl Model {
         self.inputs.near = near;
         self.inputs.open = open;
         changed
+    }
+
+    /// [`Model::observe`] for a look that knows where the pointer is: a pointer in the area that makes a thin dock grow counts as
+    /// near only once it has come to rest there ([`Intent`]) or a button is pressed. `at`: the pointer, `inside` as for `observe`,
+    /// `slack`: the zone's. Returns whether `near` or `open` changed, and whether a pointer is being waited on (the caller looks
+    /// again soon then: a pointer that has stopped sends no more events).
+    pub fn observe_pointer(&mut self, now: u64, at: Option<(i32, i32)>, inside: Option<bool>, button: bool, open: bool, slack: i32) -> (bool, bool) {
+        let mut waiting = false;
+        let inside = match (inside, at) {
+            (Some(true), Some((x, y))) if self.inputs.maximized && !self.inputs.near => {
+                if button || self.intent.inside(now, x, y, slack) {
+                    Some(true)
+                } else {
+                    waiting = true;
+                    Some(false)
+                }
+            }
+            (other, _) => {
+                self.intent.outside();
+                other
+            }
+        };
+        (self.observe(inside, button, open), waiting)
     }
 
     /// The setting was switched off: the dock of today, at once, and the full band back. True: the band was the thin one, so it
@@ -455,6 +520,49 @@ mod tests {
         assert_eq!(f.step(1_000, on(true, false, false)), Verdict { thin: true, wake_at: None });
         // and it stays thin as long as nothing changes
         assert_eq!(f.step(60_000, on(true, false, false)), Verdict { thin: true, wake_at: None });
+    }
+
+    /// (the user, 2026-12-04: a wrong hover on the dock; "5 points and 50 ms")
+    #[test]
+    fn a_pointer_that_only_crosses_the_thin_dock_does_not_grow_it_and_one_that_rests_or_presses_does() {
+        let thin = || {
+            let mut m = Model::new();
+            m.inputs.enabled = true;
+            m.inputs.maximized = true;
+            m
+        };
+        // crossing: 12 px at every look, a look every 16 ms
+        let mut m = thin();
+        for k in 0..8u64 {
+            assert_eq!(m.observe_pointer(k * 16, Some((100 + 12 * k as i32, 500)), Some(true), false, false, 5), (false, true), "look {k}");
+        }
+        assert!(!m.inputs.near);
+        // a slow drift across (2 px a look, 125 px a second) leaves the 5 px before the 50 ms are over each time
+        for k in 0..20u64 {
+            m.observe_pointer(200 + k * 16, Some((100 + 2 * k as i32, 500)), Some(true), false, false, 5);
+        }
+        assert!(!m.inputs.near);
+        // it leaves, comes again and rests: within 5 px for 50 ms
+        assert_eq!(m.observe_pointer(900, Some((300, 100)), Some(false), false, false, 5), (false, false));
+        assert_eq!(m.observe_pointer(1_000, Some((100, 500)), Some(true), false, false, 5), (false, true));
+        assert_eq!(m.observe_pointer(1_016, Some((102, 501)), Some(true), false, false, 5), (false, true));
+        assert_eq!(m.observe_pointer(1_032, Some((103, 500)), Some(true), false, false, 5), (false, true));
+        assert_eq!(m.observe_pointer(1_050, Some((103, 500)), Some(true), false, false, 5), (true, false), "at rest for 50 ms: near");
+        assert!(m.inputs.near);
+        // once grown it stays near as before: anywhere in the large area, with no wait
+        assert_eq!(m.observe_pointer(1_066, Some((400, 440)), Some(true), false, false, 5), (false, false));
+        assert!(m.inputs.near);
+        // gone thin again, the next coming is measured anew
+        assert_eq!(m.observe_pointer(1_100, Some((400, 100)), Some(false), false, false, 5), (true, false));
+        assert_eq!(m.observe_pointer(1_116, Some((103, 500)), Some(true), false, false, 5), (false, true));
+        // a press on the thin dock is meant at once
+        let mut p = thin();
+        assert_eq!(p.observe_pointer(0, Some((100, 500)), Some(true), true, false, 5), (true, false));
+        assert!(p.inputs.near);
+        // with no window on the band nothing is near, as before
+        let mut off = Model::new();
+        off.inputs.enabled = true;
+        assert_eq!(off.observe_pointer(0, Some((100, 500)), Some(true), false, false, 5), (false, false));
     }
 
     #[test]

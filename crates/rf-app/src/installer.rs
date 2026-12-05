@@ -62,6 +62,11 @@ fn before_uninstall() {
         let _ = rf_win::default_fm::disable(classes);
     }
     let _ = rf_win::dialog_reg::disable(rf_win::dialog_reg::CLASSES);
+    // "rustyfiles as the Windows shell": the next sign-in starts Explorer again, and so does this session when we were its shell
+    // (issue 1086: the value stayed and named a file the uninstall had deleted)
+    if rf_win::shell_switch::undo_for_uninstall() {
+        log::info!("uninstall: the Windows shell was given back to Explorer");
+    }
     let none = Path::new("");
     let _ = rf_win::dialogs::set_start_with_windows_as("DirectLook", none, &[], false);
     let _ = rf_win::dialogs::set_start_with_windows(none, false);
@@ -209,6 +214,21 @@ pub fn version() -> String {
     V.get_or_init(|| manager().map(|m| m.get_current_version_as_string()).unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())).clone()
 }
 
+/// How long a check may wait on GitHub before it is called a failure. The update source has no timeout of its own: a connection that
+/// is made and then stalls (a proxy holding the socket, a half-open link) left the card saying "Checking…" until the app was closed
+/// (a user in China, 2026-12-04: `api.github.com` answered its headers and then took over 20 s for the body, and the check never
+/// came back).
+const CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Runs `f` on a thread of its own and gives up after `timeout`: `None` means it did not return in time, and its result is dropped.
+fn within<T: Send + 'static>(timeout: std::time::Duration, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx.recv_timeout(timeout).ok()
+}
+
 /// Reads the official release feed. Both manual and background checks end at notification.
 pub fn check() {
     {
@@ -230,14 +250,15 @@ pub fn check() {
         set(State::NotInstalled);
         return;
     };
-    match um.check_for_updates() {
-        Ok(UpdateCheck::UpdateAvailable(info)) => {
+    match within(CHECK_TIMEOUT, move || um.check_for_updates()) {
+        Some(Ok(UpdateCheck::UpdateAvailable(info))) => {
             let version = info.TargetFullRelease.Version;
             learn_importance(&version);
             announce(version);
         }
-        Ok(_) => set(State::UpToDate),
-        Err(e) => set(State::Failed(e.to_string())),
+        Some(Ok(_)) => set(State::UpToDate),
+        Some(Err(e)) => set(State::Failed(e.to_string())),
+        None => set(State::Failed("GitHub did not answer within 20 seconds; check the connection".into())),
     }
 }
 
@@ -333,7 +354,8 @@ pub fn count_start(cx: &mut gpui_kit::App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{DAY_MS, donate_answered, donate_due, is_beta, star_due, takes_betas};
+    use super::{DAY_MS, donate_answered, donate_due, is_beta, star_due, takes_betas, within};
+    use std::time::Duration;
 
     /// Manual, needs the network: the update source's TLS setup (vendor/velopack: Windows' certificate store, issue 121) reaches
     /// GitHub. `cargo test -p rf-app --lib installer::tests::github_answers_through_the_windows_store -- --ignored --nocapture`
@@ -357,6 +379,18 @@ mod tests {
         assert!(!is_beta("0.7.0"));
         assert!(!is_beta("0.7.0+with-a-hyphen-in-the-build-part"));
         assert!(!is_beta(""));
+    }
+
+    #[test]
+    fn a_check_that_does_not_come_back_is_given_up_on() {
+        assert_eq!(
+            within(Duration::from_millis(30), || {
+                std::thread::sleep(Duration::from_millis(400));
+                7
+            }),
+            None
+        );
+        assert_eq!(within(Duration::from_secs(5), || 7), Some(7));
     }
 
     #[test]

@@ -30,6 +30,12 @@ fn decode(raw: &[u8], cp: u32) -> Option<String> {
     (n > 0).then(|| String::from_utf16_lossy(&out[..n as usize]))
 }
 
+/// Complete INI values must not discard a trailing byte as a truncated preview.
+pub(crate) fn decode_ini_ansi(raw: &[u8], cp: u32) -> String {
+    std::str::from_utf8(raw).map(str::to_owned)
+        .unwrap_or_else(|_| decode(raw, cp).unwrap_or_else(|| String::from_utf8_lossy(raw).into_owned()))
+}
+
 /// Text from bytes of unknown encoding: UTF-8 if valid (a truncated trailing sequence is
 /// tolerated, since previews read only the head of a file), otherwise the legacy ANSI page.
 pub fn decode_text(raw: &[u8]) -> String {

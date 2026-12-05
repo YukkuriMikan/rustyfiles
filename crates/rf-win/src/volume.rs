@@ -151,6 +151,17 @@ pub fn removable_drives() -> Vec<(char, String)> {
         .collect()
 }
 
+/// Whether a drive of this type (`GetDriveTypeW`) may be asked to eject: one with removable media (2), a disc drive (5), and a
+/// fixed disk (3) on an outside bus.
+///
+/// WHY the last one (issue 622, the log of 2026-12-04: "E: sürücüsü çıkarılabilir değil"). An external hard disk or SSD reports
+/// itself as a FIXED disk. The sidebar and the Dock have offered to eject such a disk since discussion 762, as File Explorer
+/// does, but this check still took only removable media, so the eject of an external disk was refused before Windows was even
+/// asked, every time. Pure.
+pub fn may_eject(drive_type: u32, external: bool) -> bool {
+    matches!(drive_type, 2 | 5) || (drive_type == 3 && external)
+}
+
 /// Fails when files are still open on the drive.
 pub fn eject(drive_letter: char) -> anyhow::Result<()> {
     let letter = drive_letter.to_ascii_uppercase();
@@ -158,7 +169,12 @@ pub fn eject(drive_letter: char) -> anyhow::Result<()> {
     let root = format!("{letter}:\\");
     let rw = wide(&root);
     let t = unsafe { GetDriveTypeW(PCWSTR(rw.as_ptr())) };
-    anyhow::ensure!(t == 2 || t == 5, "{letter}: sürücüsü çıkarılabilir değil");
+    anyhow::ensure!(may_eject(t, t == 3 && crate::drives::external_bus(letter)), "{letter}: sürücüsü çıkarılabilir değil");
+    // an external hard disk or SSD: asked of the device manager, which says who refuses; the shell's verb below answered for such
+    // a disk with a box of its own and nothing a program can read (see `device_eject`)
+    if t == 3 {
+        return crate::device_eject::eject(letter);
+    }
 
     ensure_com();
     unsafe {
@@ -173,6 +189,9 @@ pub fn eject(drive_letter: char) -> anyhow::Result<()> {
             cm.QueryContextMenu(menu, 0, 1, 0x7FFF, CMF_NORMAL).ok()?;
             let info = CMINVOKECOMMANDINFO {
                 cbSize: std::mem::size_of::<CMINVOKECOMMANDINFO>() as u32,
+                // (no window of the shell's own: a refused eject put up Windows' "An error occurred while ejecting" box, with a
+                // name of garbage letters on an external disk, behind or beside our own "in use" message: issue 622, 2026-12-05)
+                fMask: 0x0000_0400, // CMIC_MASK_FLAG_NO_UI
                 lpVerb: PCSTR(s!("eject").as_ptr()),
                 nShow: SW_SHOWNORMAL.0,
                 ..Default::default()
@@ -196,6 +215,16 @@ mod tests {
         assert!(v.total > 0 && v.free <= v.total);
         assert!(!v.filesystem.is_empty());
         assert_eq!(v.serial_string().len(), 9);
+    }
+
+    #[test]
+    fn an_external_disk_may_be_ejected_and_an_internal_one_may_not() {
+        assert!(may_eject(2, false), "a USB stick, a card");
+        assert!(may_eject(5, false), "a disc drive");
+        assert!(may_eject(3, true), "an external hard disk: fixed, on an outside bus (issue 622)");
+        assert!(!may_eject(3, false), "an internal disk");
+        assert!(!may_eject(4, false) && !may_eject(4, true), "a network drive");
+        assert!(!may_eject(0, true) && !may_eject(1, true));
     }
 
     #[test]

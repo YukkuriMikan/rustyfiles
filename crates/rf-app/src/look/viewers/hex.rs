@@ -95,6 +95,27 @@ impl HexView {
     }
 }
 
+/// Whether `bytes` begin as a raw H.264 or H.265 stream (Annex B: a start code, then a parameter set), as a camera or an encoder
+/// writes one with no container around it. Such a file has no box that says it is a video, so it is shown here as bytes. Pure.
+fn raw_video_stream(bytes: &[u8]) -> Option<&'static str> {
+    let nal = match bytes {
+        [0, 0, 0, 1, n, ..] | [0, 0, 1, n, ..] => *n,
+        _ => return None,
+    };
+    if nal & 0x80 != 0 {
+        return None;
+    }
+    // H.265: a video, sequence or picture parameter set (types 32, 33, 34) or an access unit delimiter (35)
+    if matches!((nal >> 1) & 0x3F, 32..=35) && bytes.len() > 5 {
+        return Some("H.265");
+    }
+    // H.264: a sequence or picture parameter set (7, 8) or an access unit delimiter (9)
+    if matches!(nal & 0x1F, 7..=9) {
+        return Some("H.264");
+    }
+    None
+}
+
 impl Render for HexView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = crate::theme::Palette::for_window(window);
@@ -107,6 +128,11 @@ impl Render for HexView {
             format!("{} · {}", rf_core::format::size(self.total), t!("İlk 256 KB gösteriliyor"))
         } else {
             rf_core::format::size(self.total)
+        };
+        // (a raw video stream says what it is: issue 1044, a camera's .h265 opened as bytes with no word why)
+        let note = match raw_video_stream(&self.bytes) {
+            Some(codec) => format!("{note} · {}", t!("ham {codec} video akışı: kabı yok, bu yüzden oynatılamıyor").replace("{codec}", codec)),
+            None => note,
         };
         let mono = || div().font_family("Cascadia Mono").text_size(px(13.));
         let (text_c, dim_c, faint_c) = (p.text, p.text_secondary, p.text_tertiary);
@@ -164,5 +190,21 @@ mod tests {
         assert_eq!(off, "00000010");
         assert_eq!(hex, "10 11 12 13 48 69 21");
         assert_eq!(ascii, "····Hi!");
+    }
+}
+
+#[cfg(test)]
+mod raw_stream_tests {
+    use super::raw_video_stream;
+
+    /// Issue 1044: the reporter's file began 00 00 00 01 40 01 (an H.265 VPS).
+    #[test]
+    fn a_raw_video_stream_is_told_by_its_first_bytes() {
+        assert_eq!(raw_video_stream(&[0, 0, 0, 1, 0x40, 0x01, 0x0C]), Some("H.265"));
+        assert_eq!(raw_video_stream(&[0, 0, 0, 1, 0x67, 0x64, 0x00]), Some("H.264"));
+        assert_eq!(raw_video_stream(&[0, 0, 1, 0x09, 0xF0]), Some("H.264"));
+        assert_eq!(raw_video_stream(b"PK a zip"), None);
+        assert_eq!(raw_video_stream(&[0, 0, 0, 1, 0x80]), None, "a forbidden bit set is no stream");
+        assert_eq!(raw_video_stream(&[]), None);
     }
 }

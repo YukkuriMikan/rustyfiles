@@ -118,9 +118,12 @@ pub fn start(callback: impl Fn(DotCount) + Send + 'static) -> Dot {
                 Some(Msg::Hint) => timer.hint(Instant::now()),
                 Some(Msg::Pause(p)) => timer.set_paused(p, Instant::now()),
                 None => {
-                    timer.read_done();
+                    let before = last;
                     if let Some(c) = read(&mut last_read) {
                         tell(c, &mut last);
+                    }
+                    if timer.read_done(last != before) {
+                        log::info!("notifications: the folder keeps changing but the count does not; the dot's reads slow down to one a minute (issue 824)");
                     }
                 }
             }

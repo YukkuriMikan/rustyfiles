@@ -46,6 +46,11 @@ pub struct Request {
     /// send it.)
     #[serde(default)]
     pub folder_label: String,
+    /// Whether `folder` is the app's own choice (it called SetFolder, or named a file with its path), or only a default (its
+    /// SetDefaultFolder, Windows' memory of the last folder, nothing). `None` from a DLL older than this field. A default gives way
+    /// to the folder last picked in for this app, as Windows' own dialog does with its memory (HANO on Discord, 2026-12-05).
+    #[serde(default)]
+    pub folder_from_app: Option<bool>,
 }
 
 /// Whether an app that showed an Open dialog also takes a folder from it, from what its OK button says for each kind of selection.

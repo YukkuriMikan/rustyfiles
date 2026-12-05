@@ -15273,5 +15273,167 @@
   "key": "Yeni resmi sürüm",
   "tr": "Yeni resmi sürüm",
   "en": "New official release"
+ },
+ {
+  "id": "afdf3b24",
+  "key": "Tırnak içinde kopyala (Ctrl+Alt+C)",
+  "tr": "Tırnak içinde kopyala (Ctrl+Alt+C)",
+  "en": "Copy in quotation marks (Ctrl+Alt+C)",
+  "note": "tooltip of a small button beside the menu row 'Copy item path': copies the path wrapped in quotation marks"
+ },
+ {
+  "id": "d23c03b4",
+  "key": "Gelecekte",
+  "tr": "Gelecekte",
+  "en": "In the future",
+  "note": "a group heading when files are grouped by date: files dated after today"
+ },
+ {
+  "id": "f8603794",
+  "key": "Geçen hafta",
+  "tr": "Geçen hafta",
+  "en": "Last week",
+  "note": "a group heading when files are grouped by date: the calendar week before this one"
+ },
+ {
+  "id": "3b715872",
+  "key": "Geçen ay",
+  "tr": "Geçen ay",
+  "en": "Last month",
+  "note": "a group heading when files are grouped by date: the calendar month before this one"
+ },
+ {
+  "id": "168e9f9c",
+  "key": "Geçen yıl",
+  "tr": "Geçen yıl",
+  "en": "Last year",
+  "note": "a group heading when files are grouped by date: the calendar year before this one"
+ },
+ {
+  "id": "029eb454",
+  "key": "Dönüştür",
+  "tr": "Dönüştür",
+  "en": "Convert",
+  "note": "a right-click menu entry: convert pictures to another file format"
+ },
+ {
+  "id": "a172942e",
+  "key": "Dönüştürülüyor:",
+  "tr": "Dönüştürülüyor:",
+  "en": "Converting:",
+  "note": "the start of a progress card's title while pictures are converted to another format, followed by a file name"
+ },
+ {
+  "id": "5b115208",
+  "key": "Tarayıcı uzantısı",
+  "tr": "Tarayıcı uzantısı",
+  "en": "Browser extension",
+  "note": "a heading: the download manager's extension for web browsers"
+ },
+ {
+  "id": "d91e135c",
+  "key": "Tarayıcının indirmelerini HyperDownload'a verir. Henüz mağazalarda değil, elle yüklenir: tarayıcınızın düğmesine basın (klasör hazırlanır, yolu panoya kopyalanır, tarayıcı açılır). Tarayıcıda adres çubuğuna chrome://extensions yazın (Edge: edge://extensions, Brave: brave://extensions), Geliştirici modunu açın, \"Paketlenmemiş öğe yükle\"ye basın ve klasör kutusuna yolu yapıştırın.",
+  "tr": "Tarayıcının indirmelerini HyperDownload'a verir. Henüz mağazalarda değil, elle yüklenir: tarayıcınızın düğmesine basın (klasör hazırlanır, yolu panoya kopyalanır, tarayıcı açılır). Tarayıcıda adres çubuğuna chrome://extensions yazın (Edge: edge://extensions, Brave: brave://extensions), Geliştirici modunu açın, \"Paketlenmemiş öğe yükle\"ye basın ve klasör kutusuna yolu yapıştırın.",
+  "en": "Hands the browser's downloads to HyperDownload. It is not in the stores yet and is loaded by hand: press your browser's button (the folder is put ready, its path is copied to the clipboard, the browser opens). In the browser type chrome://extensions into the address bar (Edge: edge://extensions, Brave: brave://extensions), switch on Developer mode, press \"Load unpacked\" and paste the path into the folder box."
+ },
+ {
+  "id": "524a71f7",
+  "key": "Hazır olan sürüm:",
+  "tr": "Hazır olan sürüm:",
+  "en": "Version put ready:",
+  "note": "followed by a version number: the version of the browser extension that was unpacked and is ready to load"
+ },
+ {
+  "id": "eebdebd9",
+  "key": "Chrome, Edge ya da Brave bulunamadı.",
+  "tr": "Chrome, Edge ya da Brave bulunamadı.",
+  "en": "Chrome, Edge or Brave was not found."
+ },
+ {
+  "id": "9c4bfa5e",
+  "key": "Shift+tık: seçenekler",
+  "tr": "Shift+tık: seçenekler",
+  "en": "Shift+click: options",
+  "note": "a hint in the Convert menu: Shift+click on a format shows its options"
+ },
+ {
+  "id": "4a8ba002",
+  "key": "{format} biçimine dönüştür",
+  "tr": "{format} biçimine dönüştür",
+  "en": "Convert to {format}"
+ },
+ {
+  "id": "895bd04f",
+  "key": "En uzun kenar",
+  "tr": "En uzun kenar",
+  "en": "Longest side",
+  "note": "an option of picture conversion: the longest side of the new picture, in pixels"
+ },
+ {
+  "id": "1d01504d",
+  "key": "Asıl boyut",
+  "tr": "Asıl boyut",
+  "en": "Original size",
+  "note": "an option of picture conversion: keep the picture's size"
+ },
+ {
+  "id": "f1e4f2ed",
+  "key": "Kalite",
+  "tr": "Kalite",
+  "en": "Quality",
+  "note": "an option of picture conversion: the compression quality of the new picture"
+ },
+ {
+  "id": "bb155f09",
+  "key": "Seçili",
+  "tr": "Seçili",
+  "en": "Selected",
+  "note": "a heading in a dialog: the option that is chosen now"
+ },
+ {
+  "id": "95015250",
+  "key": "{n} dosya dönüştürülemedi. İlki: {name}: {why}",
+  "tr": "{n} dosya dönüştürülemedi. İlki: {name}: {why}",
+  "en": "{n} file(s) could not be converted. The first: {name}: {why}"
+ },
+ {
+  "id": "88c306d9",
+  "key": "ÜST ADA",
+  "tr": "ÜST ADA",
+  "en": "TOP ISLAND",
+  "note": "a heading in Settings for the Dock's upper island when the Dock stands on the right edge (island = one of the Dock's three floating bars)"
+ },
+ {
+  "id": "db3e8830",
+  "key": "ALT ADA",
+  "tr": "ALT ADA",
+  "en": "BOTTOM ISLAND",
+  "note": "a heading in Settings for the Dock's lower island when the Dock stands on the right edge"
+ },
+ {
+  "id": "82ae79d8",
+  "key": "Yazdır",
+  "tr": "Yazdır",
+  "en": "Print",
+  "note": "a right-click menu command: send the file to the printer"
+ },
+ {
+  "id": "905d8cd9",
+  "key": "ham {codec} video akışı: kabı yok, bu yüzden oynatılamıyor",
+  "tr": "ham {codec} video akışı: kabı yok, bu yüzden oynatılamıyor",
+  "en": "a raw {codec} video stream: it has no container, so it cannot be played"
+ },
+ {
+  "id": "0f220cd4",
+  "key": "Kenar çubuğu simge şeridi",
+  "tr": "Kenar çubuğu simge şeridi",
+  "en": "Sidebar icon rail",
+  "note": "a setting: the sidebar becomes a narrow strip of icons"
+ },
+ {
+  "id": "4502c7f3",
+  "key": "Açıkken kenar çubuğu dar bir simge şeridine dönüşür ve üstüne gelince açılır. Kenarını sürükleyerek de değiştirebilirsiniz.",
+  "tr": "Açıkken kenar çubuğu dar bir simge şeridine dönüşür ve üstüne gelince açılır. Kenarını sürükleyerek de değiştirebilirsiniz.",
+  "en": "When on, collapses the sidebar into a narrow icon rail that slides out on hover. You can also drag its edge to switch."
  }
 ]

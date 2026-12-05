@@ -95,13 +95,17 @@ pub fn is_network(p: &Path) -> bool {
     unsafe { windows::Win32::Storage::FileSystem::GetDriveTypeW(PCWSTR(root.as_ptr())) == 4 }
 }
 
-/// desktop.ini is UTF-16LE with a BOM, or the ANSI code page (ASCII in practice).
+/// Keep Unicode files intact; older shell tools write localized names in ANSI.
 fn decode(raw: &[u8]) -> String {
+    decode_with_codepage(raw, crate::encoding::legacy_ansi_codepage())
+}
+
+fn decode_with_codepage(raw: &[u8], codepage: u32) -> String {
     if raw.starts_with(&[0xFF, 0xFE]) {
         let units: Vec<u16> = raw[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
         String::from_utf16_lossy(&units)
     } else {
-        String::from_utf8_lossy(raw.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(raw)).into_owned()
+        crate::encoding::decode_ini_ansi(raw.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(raw), codepage)
     }
 }
 
@@ -180,6 +184,18 @@ pub fn expand_env(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chinese_ansi_alias_and_unicode_aliases_are_preserved() {
+        let mut gbk = b"[.ShellClassInfo]\r\nLocalizedResourceName=".to_vec();
+        // GBK bytes for a Chinese folder alias, independent of the test machine's locale.
+        gbk.extend_from_slice(&[0xD6, 0xD0, 0xCE, 0xC4]);
+        assert_eq!(resource_name(&decode_with_codepage(&gbk, 936)).as_deref(), Some("中文"));
+        let utf8 = "[.ShellClassInfo]\r\nLocalizedResourceName=中文";
+        assert_eq!(resource_name(&decode_with_codepage(utf8.as_bytes(), 936)).as_deref(), Some("中文"));
+        let utf16: Vec<u8> = [0xff, 0xfe].into_iter().chain(utf8.encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        assert_eq!(resource_name(&decode_with_codepage(&utf16, 936)).as_deref(), Some("中文"));
+    }
 
     #[test]
     fn parses_ini() {

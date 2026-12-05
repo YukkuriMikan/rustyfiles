@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{CloseHandle, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, HANDLE, HMODULE, HWND, WAIT_OBJECT_0};
 use windows::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile};
-use windows::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
+use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::LibraryLoader::{GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW, GetModuleHandleExW};
 use windows::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT};
 use windows::Win32::System::Threading::{CreateEventW, GetCurrentProcessId};
@@ -83,6 +83,23 @@ fn pump_until(event: HANDLE, timeout: Option<Duration>) -> bool {
     }
 }
 
+/// Takes back an overlapped operation on `pipe` that is still running, and waits until the system is done with `ov` (and with the
+/// buffer it was given). Call it before `ov` or its buffer goes out of scope with the operation unfinished.
+///
+/// WHY (issue 1126, a private review: "on ConnectNamedPipe timeout or WM_QUIT, pick()/io() return without calling CancelIoEx +
+/// GetOverlappedResult(..., true)"). A pending read, write or connect keeps the addresses it was given; returning from the
+/// function that owns them on a timeout or on the app's WM_QUIT left the kernel free to write into a stack that was already reused,
+/// inside the app that asked for the dialog. Cancelled and waited for, nothing is written after the return.
+fn abandon(pipe: HANDLE, ov: &OVERLAPPED) {
+    let mut n = 0u32;
+    // SAFETY: `ov` is the OVERLAPPED of the operation started on `pipe`; both outlive these two calls, and the wait returns only once
+    // the system no longer uses them
+    unsafe {
+        let _ = CancelIoEx(pipe, Some(ov));
+        let _ = GetOverlappedResult(pipe, ov, &mut n, true);
+    }
+}
+
 /// Overlapped read/write of exactly `buf.len()` bytes, pumping messages meanwhile.
 fn io(pipe: HANDLE, event: HANDLE, buf: &mut [u8], write: bool) -> bool {
     let mut done = 0usize;
@@ -100,6 +117,8 @@ fn io(pipe: HANDLE, event: HANDLE, buf: &mut [u8], write: bool) -> bool {
             Ok(()) => {}
             Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => {
                 if !pump_until(event, None) {
+                    // (the app is quitting, or the wait failed: the read or write still holds `ov` and `buf`, see `abandon`)
+                    abandon(pipe, &ov);
                     return false;
                 }
                 if unsafe { GetOverlappedResult(pipe, &ov, &mut n, false) }.is_err() {
@@ -192,6 +211,8 @@ pub fn pick(req: &Request, owner: HWND) -> Option<Response> {
             Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => {
                 if !pump_until(event.0, Some(CONNECT_TIMEOUT)) {
                     crate::log("pick: rustyfiles didn't connect");
+                    // (the connect still holds `ov` on this stack, see `abandon`)
+                    abandon(pipe.0, &ov);
                     return None;
                 }
             }

@@ -483,6 +483,8 @@ impl WindowsWindowInner {
         // `WindowsWindow::drop`, which runs after the window is gone (closing windows leaked
         // ~30 MB each in background mode).
         // (popups never registered one: DRAGDROP_E_NOTREGISTERED is expected there)
+        // (a drag that is over the window is told to the helper as gone first: its picture would stay on the screen otherwise)
+        self.leave_drag_before_closing();
         if let Err(e) = unsafe { windows::Win32::System::Ole::RevokeDragDrop(handle) } {
             if e.code() != windows::Win32::Foundation::DRAGDROP_E_NOTREGISTERED {
                 log::warn!("revoking the drop target: {e}");

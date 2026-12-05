@@ -515,6 +515,21 @@ fn save_and_quit(cx: &mut App) {
     cx.quit();
 }
 
+/// After an eject that failed: what rustyfiles' own processes hold open on the drive, into the log (`rf_win::holders`, issue 622:
+/// "the drive is in use" through three versions, with nothing saying by what). On a thread of its own, so that neither the
+/// interface nor the eject waits for it.
+pub(crate) fn log_drive_holders(letter: char) {
+    let _ = std::thread::Builder::new().name("drive-holders".into()).spawn(move || {
+        let held = rf_win::holders::own_handles_on(letter);
+        if held.is_empty() {
+            log::warn!("{letter}: none of rustyfiles' own processes holds a file open on it: another program does");
+        }
+        for line in held {
+            log::warn!("{letter}: held open by {line}");
+        }
+    });
+}
+
 /// The variable a restarted rustyfiles is started with: the process id of the one that is ending (see [`restart`]).
 const AFTER_EXIT_ENV: &str = "RUSTYFILES_AFTER_EXIT";
 
@@ -577,6 +592,33 @@ fn select_arg(args: &[String]) -> Option<String> {
     let all = args.join(" ");
     let lower = all.to_ascii_lowercase();
     (lower.starts_with("/select,") || lower.starts_with("-select,")).then(|| clean(&all[8..])).flatten()
+}
+
+/// The window layer the program is built with is our fork of gpui-pre-windows, and only it.
+///
+/// WHY. The fork takes the place of the registry's crate through `[patch.crates-io]`, and a patch only applies while its version is
+/// the one the dependency graph asks for. A `cargo update` that moves gpui-kit to a release wanting a newer gpui-pre-windows leaves
+/// the patch unused: cargo only warns, builds the registry's layer, and everything the fork adds (drawing on demand, the drag and
+/// drop fixes, the hybrid renderer) is gone without an error. That happened in a sibling project (rustyeq, 2026-12-04: a minimized
+/// window repainted for every screen refresh). gpui-kit is pinned in the root Cargo.toml for this; the test is the second lock.
+#[cfg(test)]
+mod fork_tests {
+    #[test]
+    fn the_lock_file_has_one_window_layer_and_it_is_our_fork() {
+        let lock = include_str!("../../../Cargo.lock");
+        let mut sources = Vec::new();
+        let mut lines = lock.lines();
+        while let Some(line) = lines.next() {
+            if line.trim() == r#"name = "gpui-pre-windows""# {
+                // (name, version, then the source; a path patch, used while the fork is being changed, has no source line)
+                let source = lines.by_ref().take(2).find(|l| l.starts_with("source = ")).unwrap_or("source = (a local path)");
+                sources.push(source.to_string());
+            }
+        }
+        assert_eq!(sources.len(), 1, "exactly one gpui-pre-windows in Cargo.lock: {sources:?}");
+        assert!(!sources[0].contains("registry+"), "gpui-pre-windows comes from the registry, the fork's patch is not applied: {}", sources[0]);
+        assert!(sources[0].contains("gelenmedya/gpui-pre-windows") || sources[0].contains("a local path"), "{}", sources[0]);
+    }
 }
 
 #[cfg(test)]
@@ -1015,6 +1057,9 @@ pub fn main() {
             app_icon::reapply(cx.global::<settings::Settings>().app_icon.clone());
         }
         rf_core::sort::set_turkish_collation(rf_win::encoding::user_locale_is_turkish());
+        // (names the way Explorer orders them: pinyin on a Chinese Windows, accents beside their
+        // base letter, issue 1071)
+        rf_core::sort::set_char_collator(rf_win::collate::compare_chars);
         // eski kod sayfalı metinlerin tahmini: Türkçe olmayan sistemde Türkçe ipucu verilmez
         if !rf_win::encoding::user_locale_is_turkish() {
             rf_core::textload::set_locale_hint(None);
@@ -1030,8 +1075,9 @@ pub fn main() {
         })
         .detach();
         cx.set_global(status_center::OpsGlobal(ops));
-        actions::bind(cx);
-        actions::bind_user(cx);
+        actions::rebind(cx);
+        // (the layout forms of Ctrl+Shift+digit follow the keyboard layout in use)
+        cx.on_keyboard_layout_change(actions::rebind).detach();
         keymap_editor::init(cx);
         if let Some(page) = &settings_arg {
             settings_view::open_page(
@@ -1124,6 +1170,10 @@ pub fn main() {
         // updates from GitHub Releases (installed copies only)
         installer::set_beta_updates(cx.global::<settings::Settings>().beta_updates);
         installer::spawn_checks(cx, |cx| cx.refresh_windows());
+        // HyperDownload's browser registration, when an older rustyfiles wrote it without an extension id this one knows
+        if std::env::var_os("RUSTYFILES_MULTI_INSTANCE").is_none() && !bar_preview {
+            let _ = std::thread::Builder::new().name("hd-host".into()).spawn(hyperdownload::refresh_host_if_stale);
+        }
         // DirectLook ayrı süreç: önceden başlatılır ki ilk Boşluk beklemesin (testlerde değil)
         if cx.global::<settings::Settings>().directlook_enabled && std::env::var_os("RUSTYFILES_MULTI_INSTANCE").is_none() && !bar_preview {
             look::ipc::send(look::ipc::Msg::Wake, true);

@@ -490,6 +490,8 @@ pub struct MenuPrefs {
     pub create_shortcut: bool,
     pub pin: bool,
     pub compress: bool,
+    /// "Dönüştür": pictures into another format, next to the originals (the converter).
+    pub convert: bool,
     pub tags: bool,
     /// "Seç": select all, none, invert (Discord, 2026-11-29: "a new context sub menu that gives you options to quickly select/de-select
     /// items without having to rely on keyboard shortcuts").
@@ -498,6 +500,9 @@ pub struct MenuPrefs {
     pub terminal: bool,
     /// Explorer's "Send to" (the SendTo folder's entries and the drives) in the first menu. Issue 117.
     pub send_to: bool,
+    /// "Yazdır" in the first menu for files Windows can print (issue 1125: "a print shop"). Off by default: it is otherwise under
+    /// "Show more options", and most people print from the program.
+    pub print: bool,
     /// Shell extensions under "Show more options" (off = listed at the bottom of the menu).
     pub shell_submenu: bool,
     /// A program that puts the same command into Windows 11's new menu and into the classic one (NanaZip does) is listed once: with
@@ -532,11 +537,13 @@ impl Default for MenuPrefs {
             create_shortcut: true,
             pin: true,
             compress: true,
+            convert: true,
             tags: true,
             select: true,
             shelf: true,
             terminal: true,
             send_to: true,
+            print: false,
             shell_submenu: true,
             prefer_classic_commands: false,
             always_classic: false,
@@ -658,6 +665,10 @@ pub enum RendererPref {
     Cpu,
 }
 
+fn is_true(b: &bool) -> bool {
+    *b
+}
+
 fn is_default_preview_height(h: &f32) -> bool {
     *h == rf_core::previewpane::BOTTOM_DEFAULT_H
 }
@@ -697,7 +708,7 @@ pub struct Settings {
     pub explorer_sidebar_width: Option<f32>,
     /// Sidebar sections the user turned off ("drives", "cloud", "libraries", "network", "tags").
     pub sidebar_hidden: Vec<String>,
-    /// The sidebar's text size, percent of the usual like `text_percent` (87, 93, 100 or 112); 0 = the same as the window's
+    /// The sidebar's text size, percent of the usual like `text_percent` (87, 93, 100, 112 or 125); 0 = the same as the window's
     /// (issue 266: the sidebar denser without the rest of the window changing).
     #[serde(skip_serializing_if = "is_zero_u16")]
     pub sidebar_text_percent: u16,
@@ -825,6 +836,9 @@ pub struct Settings {
     /// case ("firefox.exe") to the folder. Set and cleared with the pin button of the dialog itself; listed in Settings › Advanced.
     /// A user on Discord, 2026-11-21: "per program default ... Say I use firefox ... open default storage location where i set it".
     pub dialog_folders: std::collections::BTreeMap<String, String>,
+    /// The folder each app's Open / Save window was last finished in (its program name in lower case to the folder): the next one
+    /// starts there unless the app names a folder itself or one is pinned (`dialog_folders`). See `picker::start_folders`.
+    pub dialog_last_folders: std::collections::BTreeMap<String, String>,
     /// Programs (lower-case names, "myapp.exe") whose Open / Save windows stay Windows' own (issue 371). Added with the dialog's
     /// own button, removed in Settings › Advanced; mirrored to the file the dialog DLL reads (`rf_dialog::proto::windows_apps_path`).
     pub dialog_windows_apps: Vec<String>,
@@ -1107,6 +1121,11 @@ pub struct Settings {
     pub quick_extract: QuickExtract,
     /// What a drag without Ctrl or Shift does (issue 466).
     pub plain_drag: PlainDrag,
+    /// Thumbnails of camera JPEGs and RAW files from the preview inside the file (`rf_win::embedded_thumb`) instead of the shell's
+    /// decode of the whole picture. On unless the settings file says `own_thumbnails = false` (no switch in Settings: it is the
+    /// way back to the shell's thumbnails should a camera's files come out wrong).
+    #[serde(skip_serializing_if = "is_true")]
+    pub own_thumbnails: bool,
     /// After extracting an archive into a new folder, that folder opens in a tab.
     pub open_after_extract: bool,
     /// Search through the Windows Search index (contents, AQS) where the folder is indexed.
@@ -1441,6 +1460,7 @@ impl Default for Settings {
             show_extensions: true,
             keybindings: Default::default(),
             dialog_folders: Default::default(),
+            dialog_last_folders: Default::default(),
             dialog_windows_apps: Vec::new(),
             window: None,
             window_display: None,
@@ -1569,6 +1589,7 @@ impl Default for Settings {
             quick_compress: QuickCompress::Zip,
             quick_extract: QuickExtract::Named,
             plain_drag: PlainDrag::Auto,
+            own_thumbnails: true,
             archives_open_in: ArchiveOpen::Here,
             open_after_extract: false,
             search_index: true,
@@ -2122,6 +2143,7 @@ impl Settings {
             PlainDrag::Move => 1,
             PlainDrag::Copy => 2,
         });
+        rf_win::embedded_thumb::set_enabled(self.own_thumbnails);
         let wanted_dark = match self.theme {
             ThemePref::System => None,
             ThemePref::Light => Some(false),

@@ -231,6 +231,16 @@ pub fn came_from(from: &Location, to: &Location) -> Option<String> {
     Some(child.file_name()?.to_string_lossy().into_owned())
 }
 
+/// The name of the folder of `from`'s path that is right inside `to`, when `to` is a folder above `from` (any number of levels): the
+/// one to select after going up to `to` in one step, as a click on a folder of the address bar does (issue 1003). `None` when `to`
+/// is not above `from`.
+pub fn child_toward(from: &Location, to: &Location) -> Option<String> {
+    let (from, to) = (from.path()?, to.path()?);
+    let spelled = |p: &std::path::Path| p.to_string_lossy().trim_end_matches(['\\', '/']).to_ascii_lowercase();
+    let target = spelled(to);
+    from.ancestors().find(|a| a.parent().is_some_and(|p| spelled(p) == target)).and_then(|a| Some(a.file_name()?.to_string_lossy().into_owned()))
+}
+
 /// Browser-style back/forward history.
 #[derive(Debug, Clone)]
 pub struct History {
@@ -541,7 +551,7 @@ mod search_ms_tests {
 
 #[cfg(test)]
 mod came_from_tests {
-    use super::came_from;
+    use super::{came_from, child_toward};
     use crate::Location;
     use std::path::PathBuf;
 
@@ -563,6 +573,21 @@ mod came_from_tests {
         assert_eq!(came_from(&at(r"C:\A\B"), &Location::Home), None);
         assert_eq!(came_from(&Location::Home, &at(r"C:\A")), None);
         assert_eq!(came_from(&at(r"C:\"), &at(r"C:\")), None, "a drive's root has no name");
+    }
+
+    #[test]
+    #[cfg_attr(not(windows), ignore = "Windows paths and APIs; a Unix test comes when the Mac port uses this")]
+    fn a_folder_above_names_the_one_inside_it_on_the_way() {
+        assert_eq!(child_toward(&at(r"C:\A\B"), &at(r"C:\A")), Some("B".to_string()), "one level up");
+        assert_eq!(child_toward(&at(r"C:\A\B\C\D"), &at(r"C:\A")), Some("B".to_string()), "several levels up");
+        assert_eq!(child_toward(&at(r"C:\A\B\C"), &at(r"C:\")), Some("A".to_string()), "up to the drive's root");
+        assert_eq!(child_toward(&at(r"C:\A\B\"), &at(r"c:\a")), Some("B".to_string()), "however the two are spelled");
+        // not above: an ordinary visit
+        assert_eq!(child_toward(&at(r"C:\A\B"), &at(r"C:\A\B")), None, "the folder itself");
+        assert_eq!(child_toward(&at(r"C:\A"), &at(r"C:\A\B")), None, "down");
+        assert_eq!(child_toward(&at(r"C:\AB\C"), &at(r"C:\A")), None, "a name that only starts the same");
+        assert_eq!(child_toward(&at(r"D:\A\B"), &at(r"C:\A")), None, "another drive");
+        assert_eq!(child_toward(&at(r"C:\A\B"), &Location::Home), None);
     }
 }
 
