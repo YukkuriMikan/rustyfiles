@@ -27,6 +27,20 @@ enum SelfTest {
         try? "hello".write(to: a.appendingPathComponent("folder/inner/note.txt"), atomically: true, encoding: .utf8)
         let um = FileUndo.shared.manager
 
+        check(AppSettings.normalizedPackageExtension(" .APP ") == "app" && AppSettings.normalizedPackageExtension("xcodeproj") == "xcodeproj",
+              "package extension entries normalize case and accept an optional leading dot")
+        check([" ", ".", "..app", "bad/path", "app, bundle"].allSatisfy { AppSettings.normalizedPackageExtension($0) == nil },
+              "package extension entries reject empty input, paths and multiple extensions")
+        check(Set(["app", "framework", "xcodeproj"]).isSubset(of: Set(AppSettings.defaultPackageExtensions)),
+              "default package extensions cover apps, frameworks and Xcode projects")
+        check(ItemDisplay.isPackageDirectory(named: "Demo.app", extraExtensions: []),
+              "system package types are recognized with an empty extra list")
+        let custom = "Demo.RFSELFTESTBUNDLE"
+        check(!ItemDisplay.isPackageDirectory(named: custom, extraExtensions: [])
+                  && ItemDisplay.isPackageDirectory(named: custom, extraExtensions: ["rfselftestbundle"])
+                  && !ItemDisplay.isPackageDirectory(named: custom, extraExtensions: []),
+              "custom extensions supplement rather than alter the cached system result")
+
         let tileItem = TileItem()
         tileItem.tile.hoverPoint = NSPoint(x: 10, y: 10)
         tileItem.tile.hovered = true

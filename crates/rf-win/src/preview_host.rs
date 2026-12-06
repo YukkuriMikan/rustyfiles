@@ -845,6 +845,34 @@ pub fn hide() {
     unload(handler);
 }
 
+/// Before `paths` are deleted or moved: when the preview shows one of them (or something inside one), the handler is unloaded and
+/// the file let go. Waits at most `limit` for the preview thread. Call from a worker, never from the interface thread.
+///
+/// WHY (issue 1134: a PDF on a network share "disappears and comes back at once" when deleted, while doc, txt and ppt files delete;
+/// with the preview pane closed it deletes). A preview handler keeps the document open while it shows it (Edge's PDF previewer
+/// does), and a share refuses to delete a file that is open, so the delete failed and the list showed the file again.
+pub fn release_paths(paths: &[PathBuf], limit: std::time::Duration) -> bool {
+    if SHOWN.load(Ordering::SeqCst) == 0 && PENDING_OWNER.load(Ordering::SeqCst) == 0 {
+        return false;
+    }
+    let paths = paths.to_vec();
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    crate::sta::run_preview(move |_| {
+        let showing = HOST.with(|h| h.borrow().as_ref().and_then(|x| x.path.clone()));
+        let hit = showing.is_some_and(|s| paths.iter().any(|p| s.starts_with(p)));
+        if hit {
+            GEN.fetch_add(1, Ordering::SeqCst);
+            hide();
+        }
+        let _ = tx.send(hit);
+    });
+    let released = rx.recv_timeout(limit).unwrap_or(false);
+    if released {
+        log::info!("preview: let go of the file it showed before it is deleted");
+    }
+    released
+}
+
 /// The host window, its currently attached owner, and the latest owner with a pending show —
 /// readable from any thread (the host itself lives on the preview STA thread). 0: none.
 static SHOWN: AtomicIsize = AtomicIsize::new(0);

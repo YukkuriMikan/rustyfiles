@@ -1453,7 +1453,7 @@ impl MenuView {
                         .min_w_0()
                         .h(px(if m.hl_h > 0.0 { m.hl_h } else { m.row_h - 4.0 }))
                         .px_2()
-                        .gap_2()
+                        .map(|d| if crate::settings::compact_menus() { d.gap_2() } else { d.gap_3() })
                         .items_center()
                         .rounded(px(if self.liquid { m.hl_h / 2.0 } else { 4.0 }))
                         .hover(|d| d.bg(p.hover))
@@ -1477,9 +1477,14 @@ impl MenuView {
                             m.hover_row(level, ix, false, cx)
                         }
                     }))
-                    // (lined up with the other rows: their leading columns, empty here)
+                    // (lined up with the other rows: their leading columns, empty here. A row's icon stands at its padding, the leading
+                    // column less 6 px and the gap after it: 12 - 6 + 22 + 12 = 40 px in, compact 8 - 6 + 22 + 8 = 32. Here the row's 4 px,
+                    // this spacer, the 4 px gap and the half's 8 px come before it. The spacer was 16 px also for the ordinary menus, so
+                    // both halves of "Rotate left / right" stood 8 px left of the other icons: issue 1161, after #796.)
                     // (compact menus keep no side column: their side buttons stand at the row's end)
-                    .when((side_col && !crate::settings::compact_menus()) || column, |d| d.child(div().w(px(liquid::TICK_COL - 6.)).flex_shrink_0()))
+                    .when((side_col && !crate::settings::compact_menus()) || column, |d| {
+                        d.child(div().w(px(if crate::settings::compact_menus() { liquid::TICK_COL - 6. } else { liquid::TICK_COL + 2. })).flex_shrink_0())
+                    })
                     .child(l)
                     .child(div().w(px(1.)).h(px(16.)).flex_shrink_0().bg(p.divider))
                     .child(r)

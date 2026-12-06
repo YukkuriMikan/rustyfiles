@@ -2543,5 +2543,11 @@
  "82ae79d8": "Tipărire",
  "905d8cd9": "un flux video {codec} brut: nu are container, deci nu poate fi redat",
  "0f220cd4": "Bandă de pictograme în bara laterală",
- "4502c7f3": "Când este activată, restrânge bara laterală la o bandă îngustă de pictograme care se deschide la trecerea cursorului. Poți trage și de margine pentru a comuta."
+ "4502c7f3": "Când este activată, restrânge bara laterală la o bandă îngustă de pictograme care se deschide la trecerea cursorului. Poți trage și de margine pentru a comuta.",
+ "028972e9": "Fila următoare",
+ "ea7c5db9": "Fila anterioară",
+ "95ee9563": "Nu selecta nimic",
+ "656d98f0": "Afișează nivelul bateriei",
+ "11cdbeac": "Butonul bateriei afișează procentul sub simbolul său; devine verde în timpul încărcării, portocaliu când bateria se descarcă și roșu când este aproape goală. Doar pe calculatoarele cu baterie.",
+ "3f6e1382": "Cum funcționează"
 }

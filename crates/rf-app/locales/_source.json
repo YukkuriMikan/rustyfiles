@@ -15435,5 +15435,101 @@
   "key": "Açıkken kenar çubuğu dar bir simge şeridine dönüşür ve üstüne gelince açılır. Kenarını sürükleyerek de değiştirebilirsiniz.",
   "tr": "Açıkken kenar çubuğu dar bir simge şeridine dönüşür ve üstüne gelince açılır. Kenarını sürükleyerek de değiştirebilirsiniz.",
   "en": "When on, collapses the sidebar into a narrow icon rail that slides out on hover. You can also drag its edge to switch."
+ },
+ {
+  "id": "028972e9",
+  "key": "Sonraki sekme",
+  "tr": "Sonraki sekme",
+  "en": "Next tab"
+ },
+ {
+  "id": "ea7c5db9",
+  "key": "Önceki sekme",
+  "tr": "Önceki sekme",
+  "en": "Previous tab"
+ },
+ {
+  "id": "95ee9563",
+  "key": "Seçimi kaldır",
+  "tr": "Seçimi kaldır",
+  "en": "Select none"
+ },
+ {
+  "id": "6b77b711",
+  "key": "Yönetici izni gereken özellikler",
+  "tr": "Yönetici izni gereken özellikler",
+  "en": "Features that need administrator rights"
+ },
+ {
+  "id": "d013761e",
+  "key": "Açınca Windows bir kez yönetici izni sorar; ondan sonra yönetici izni gereken özellikler sormadan çalışır. Kapalıyken rustyfiles hiçbir zaman yönetici izni istemez. Kapatınca yapılan her şey geri alınır.",
+  "tr": "Açınca Windows bir kez yönetici izni sorar; ondan sonra yönetici izni gereken özellikler sormadan çalışır. Kapalıyken rustyfiles hiçbir zaman yönetici izni istemez. Kapatınca yapılan her şey geri alınır.",
+  "en": "Turning it on asks Windows for administrator rights once; from then on the features that need them work without asking. Off, rustyfiles never asks for administrator rights. Turning it off undoes everything it did."
+ },
+ {
+  "id": "feb20fe4",
+  "key": "Windows'un izin penceresi bekleniyor…",
+  "tr": "Windows'un izin penceresi bekleniyor…",
+  "en": "Waiting for Windows' permission window…"
+ },
+ {
+  "id": "ffcc7aea",
+  "key": "Hazır: yardımcı yönetici izniyle çalışıyor.",
+  "tr": "Hazır: yardımcı yönetici izniyle çalışıyor.",
+  "en": "Ready: the helper runs with administrator rights."
+ },
+ {
+  "id": "171eff62",
+  "key": "Bu hesap yönetici değil: yardımcı kuruldu ama yönetici izni olmadan çalışıyor.",
+  "tr": "Bu hesap yönetici değil: yardımcı kuruldu ama yönetici izni olmadan çalışıyor.",
+  "en": "This account is not an administrator: the helper is set up but runs without administrator rights."
+ },
+ {
+  "id": "c09f4ecd",
+  "key": "Windows izin vermedi; hiçbir şey değişmedi.",
+  "tr": "Windows izin vermedi; hiçbir şey değişmedi.",
+  "en": "Windows did not give the permission; nothing changed."
+ },
+ {
+  "id": "61a604df",
+  "key": "Yardımcı program uygulamanın yanında bulunamadı.",
+  "tr": "Yardımcı program uygulamanın yanında bulunamadı.",
+  "en": "The helper program was not found beside the app."
+ },
+ {
+  "id": "e200821d",
+  "key": "Yardımcı kurulamadı ya da kaldırılamadı.",
+  "tr": "Yardımcı kurulamadı ya da kaldırılamadı.",
+  "en": "The helper could not be set up or removed."
+ },
+ {
+  "id": "9e0e889d",
+  "key": "Yardımcı kuruldu ama ona ulaşılamadı.",
+  "tr": "Yardımcı kuruldu ama ona ulaşılamadı.",
+  "en": "The helper was set up but could not be reached."
+ },
+ {
+  "id": "ddc9d205",
+  "key": "Kapatıldı; yardımcı ve görevi kaldırıldı.",
+  "tr": "Kapatıldı; yardımcı ve görevi kaldırıldı.",
+  "en": "Turned off; the helper and its task were removed."
+ },
+ {
+  "id": "656d98f0",
+  "key": "Pil seviyesini göster",
+  "tr": "Pil seviyesini göster",
+  "en": "Show the battery level"
+ },
+ {
+  "id": "11cdbeac",
+  "key": "Pil düğmesi simgesinin altında yüzdeyi yazar; şarj olurken yeşil, pil azalınca turuncu, çok azalınca kırmızı olur. Yalnızca pili olan bilgisayarlarda görünür.",
+  "tr": "Pil düğmesi simgesinin altında yüzdeyi yazar; şarj olurken yeşil, pil azalınca turuncu, çok azalınca kırmızı olur. Yalnızca pili olan bilgisayarlarda görünür.",
+  "en": "The battery button shows the percentage under its symbol; it turns green while charging, orange when the battery runs low and red when it is nearly empty. Only on computers with a battery."
+ },
+ {
+  "id": "3f6e1382",
+  "key": "Nasıl çalışır?",
+  "tr": "Nasıl çalışır?",
+  "en": "How it works"
  }
 ]

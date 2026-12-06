@@ -2543,5 +2543,11 @@
  "82ae79d8": "Drukāt",
  "905d8cd9": "neapstrādāta {codec} video straume: tai nav konteinera, tāpēc to nevar atskaņot",
  "0f220cd4": "Sānjoslas ikonu josla",
- "4502c7f3": "Ieslēgts, sānjoslu sakļauj šaurā ikonu joslā, kas izslīd, kad uzvedat virs tās peles rādītāju. Varat arī vilkt tās malu, lai pārslēgtu."
+ "4502c7f3": "Ieslēgts, sānjoslu sakļauj šaurā ikonu joslā, kas izslīd, kad uzvedat virs tās peles rādītāju. Varat arī vilkt tās malu, lai pārslēgtu.",
+ "028972e9": "Nākamā cilne",
+ "ea7c5db9": "Iepriekšējā cilne",
+ "95ee9563": "Neatlasīt neko",
+ "656d98f0": "Rādīt akumulatora līmeni",
+ "11cdbeac": "Akumulatora poga zem sava simbola rāda procentus; uzlādes laikā tā kļūst zaļa, kad akumulators izlādējas – oranža, un, kad tas ir gandrīz tukšs, – sarkana. Tikai datoros ar akumulatoru.",
+ "3f6e1382": "Kā tas darbojas"
 }

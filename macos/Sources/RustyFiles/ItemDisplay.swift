@@ -29,11 +29,25 @@ final class ItemDisplay {
         return stem.isEmpty ? original : stem
     }
 
+    private static var systemPackageByExtension: [String: Bool] = [:]
+
+    static func isPackageDirectory(named name: String) -> Bool {
+        isPackageDirectory(named: name, extraExtensions: AppSettings.packageExtensionSet)
+    }
+
+    static func isPackageDirectory(named name: String, extraExtensions: Set<String>) -> Bool {
+        let ext = (name as NSString).pathExtension.lowercased()
+        guard !ext.isEmpty else { return false }
+        if extraExtensions.contains(ext) { return true }
+        if let cached = systemPackageByExtension[ext] { return cached }
+        let type = UTType(filenameExtension: ext)
+        let isPackage = type.map { $0.conforms(to: .package) || $0.conforms(to: .application) || $0.conforms(to: .bundle) } ?? false
+        systemPackageByExtension[ext] = isPackage
+        return isPackage
+    }
+
     func isPackage(_ item: FileItem) -> Bool {
-        guard item.isDir else { return false }
-        let e = ext(item)
-        guard !e.isEmpty, let type = UTType(filenameExtension: e) else { return false }
-        return type.conforms(to: .package) || type.conforms(to: .application) || type.conforms(to: .bundle)
+        item.isDir && Self.isPackageDirectory(named: item.name)
     }
 
     func icon(_ item: FileItem, path: String) -> NSImage {

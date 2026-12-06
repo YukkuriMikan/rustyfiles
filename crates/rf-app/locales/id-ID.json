@@ -2543,5 +2543,11 @@
  "82ae79d8": "Cetak",
  "905d8cd9": "aliran video {codec} mentah: tidak memiliki wadah, sehingga tidak dapat diputar",
  "0f220cd4": "Jalur ikon bilah sisi",
- "4502c7f3": "Jika aktif, bilah sisi diciutkan menjadi jalur ikon sempit yang muncul saat kursor diarahkan. Anda juga dapat menyeret tepinya untuk beralih."
+ "4502c7f3": "Jika aktif, bilah sisi diciutkan menjadi jalur ikon sempit yang muncul saat kursor diarahkan. Anda juga dapat menyeret tepinya untuk beralih.",
+ "028972e9": "Tab berikutnya",
+ "ea7c5db9": "Tab sebelumnya",
+ "95ee9563": "Jangan pilih apa pun",
+ "656d98f0": "Tampilkan tingkat baterai",
+ "11cdbeac": "Tombol baterai menampilkan persentase di bawah simbolnya; berwarna hijau saat mengisi daya, oranye saat baterai hampir habis, dan merah saat hampir kosong. Hanya di komputer yang memiliki baterai.",
+ "3f6e1382": "Cara kerjanya"
 }

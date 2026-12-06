@@ -2543,5 +2543,11 @@
  "82ae79d8": "Skriv ut",
  "905d8cd9": "en rå {codec}-videostrøm: den har ingen beholder, så den kan ikke spilles av",
  "0f220cd4": "Sidefeltets ikonlist",
- "4502c7f3": "Når den er på, skjules sidefeltet til en smal ikonliste som vises når du peker på den. Du kan også dra kanten for å bytte."
+ "4502c7f3": "Når den er på, skjules sidefeltet til en smal ikonliste som vises når du peker på den. Du kan også dra kanten for å bytte.",
+ "028972e9": "Neste fane",
+ "ea7c5db9": "Forrige fane",
+ "95ee9563": "Merk ingen",
+ "656d98f0": "Vis batterinivået",
+ "11cdbeac": "Batteriknappen viser prosenten under symbolet sitt; den blir grønn under lading, oransje når batteriet begynner å bli lavt, og rød når det nesten er tomt. Bare på datamaskiner med batteri.",
+ "3f6e1382": "Slik fungerer det"
 }

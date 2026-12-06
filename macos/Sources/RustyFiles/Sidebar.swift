@@ -180,7 +180,7 @@ final class SidebarView: FlippedView {
     }
 
     @objc private func settingsChanged(_ note: Notification) {
-        if ["sidebarHidden", "sidebarTree", "tagList", "hiddenPlaces", "sidebarDriveSpace"].contains(AppSettings.changedKey(note)) { reload() }
+        if ["sidebarHidden", "sidebarTree", "tagList", "hiddenPlaces", "sidebarDriveSpace", "compactSidebar", "sidebarTextPercent"].contains(AppSettings.changedKey(note)) { reload() }
     }
 
     @available(*, unavailable)
@@ -355,10 +355,17 @@ final class SidebarListView: HoverView {
     /// the Fluent selection (fill and pill) itself.
     var hasLens = true
 
+    /// The places' names, at Settings › Appearance › Sidebar text size.
+    static var itemFont: NSFont {
+        let pct = AppSettings.sidebarTextPercent
+        return pct == 100 ? Metrics.textSm : NSFontManager.shared.convert(Metrics.textSm, toSize: (Metrics.textSm.pointSize * CGFloat(pct) / 100).rounded())
+    }
+
     private func rects() -> [NSRect] {
         var y: CGFloat = 4
         return items.map { item in
-            var h: CGFloat = item.kind == .header ? 12 + 16 + 4 : 32
+            let compact = AppSettings.compactSidebar
+            var h: CGFloat = item.kind == .header ? (compact ? 6 : 12) + 16 + 4 : (compact ? 24 : 32)
             // a drive's bar, and its numbers under it (Settings › Show drive space in numbers)
             if item.used != nil { h = AppSettings.sidebarDriveSpace ? 54 : 38 }
             let r = NSRect(x: 8, y: y, width: bounds.width - 16, height: h)
@@ -498,7 +505,7 @@ final class SidebarListView: HoverView {
                     continue
                 }
                 // px_2, pt_3, pb_1, text_xs semibold, tertiary
-                Draw.text(item.title, in: NSRect(x: r.minX + 8, y: r.minY + 12, width: r.width - 16, height: 16), font: Metrics.textXsSemibold, color: p.textTertiary)
+                Draw.text(item.title, in: NSRect(x: r.minX + 8, y: r.minY + (AppSettings.compactSidebar ? 6 : 12), width: r.width - 16, height: 16), font: Metrics.textXsSemibold, color: p.textTertiary)
                 continue
             }
             // a pin being moved: a line where it will go (after the target moving down, before it moving up)
@@ -542,7 +549,7 @@ final class SidebarListView: HoverView {
                     Draw.icon(item.expanded ? "chevron-down" : "chevron-right", in: NSRect(x: x, y: r.minY, width: 12, height: r.height), size: 12, color: p.textTertiary)
                 }
                 Draw.icon(item.icon, in: NSRect(x: x + 14, y: r.minY, width: 16, height: r.height), size: 16, color: p.accent)
-                Draw.text(item.title, in: NSRect(x: x + 14 + 16 + 8, y: r.minY, width: max(r.maxX - (x + 38) - 4, 0), height: r.height), font: Metrics.textSm, color: p.text)
+                Draw.text(item.title, in: NSRect(x: x + 14 + 16 + 8, y: r.minY, width: max(r.maxX - (x + 38) - 4, 0), height: r.height), font: Self.itemFont, color: p.text)
                 continue
             } else {
                 Draw.icon(item.icon, in: NSRect(x: r.minX + 8, y: r.minY, width: 16, height: r.height), size: 16, color: iconColor)
@@ -556,7 +563,7 @@ final class SidebarListView: HoverView {
             if let used = item.used {
                 // the name, a 2 px bar 5 under it, the numbers 2 under that (workspace.rs sidebar drives)
                 let x = r.minX + 8 + 16 + 8, w = r.width - 40 - ejectW
-                Draw.text(item.title, in: NSRect(x: x, y: r.minY + 6, width: w, height: 20), font: Metrics.textSm, color: p.text)
+                Draw.text(item.title, in: NSRect(x: x, y: r.minY + 6, width: w, height: 20), font: Self.itemFont, color: p.text)
                 let bar = NSRect(x: x, y: r.minY + 6 + 20 + 3, width: w, height: 2)
                 Draw.roundedRect(bar, radius: 1, fill: p.pressed)
                 Draw.roundedRect(NSRect(x: bar.minX, y: bar.minY, width: bar.width * CGFloat(min(max(used, 0), 1)), height: 2), radius: 1, fill: used > 0.9 ? p.danger : p.accent)
@@ -565,7 +572,7 @@ final class SidebarListView: HoverView {
                 }
                 continue
             }
-            Draw.text(item.title, in: NSRect(x: r.minX + 8 + 16 + 8, y: r.minY, width: r.width - 40 - ejectW, height: r.height), font: Metrics.textSm, color: p.text)
+            Draw.text(item.title, in: NSRect(x: r.minX + 8 + 16 + 8, y: r.minY, width: r.width - 40 - ejectW, height: r.height), font: Self.itemFont, color: p.text)
         }
     }
 
@@ -692,11 +699,15 @@ enum Pins {
 /// The gap between the two panes of a dual pane: dragged, it moves the split (workspace.rs,
 /// Windows issue 284); a double click puts it back in the middle.
 final class PaneDivider: FlippedView {
-    /// The pointer's x in the superview's coordinates while dragging; nil: back to the middle.
+    /// The pointer's x (y when `stacked`) in the superview's coordinates while dragging; nil: back to the middle.
     var onDrag: ((CGFloat?) -> Void)?
+    /// The panes are one above the other: the divider runs across and moves up and down.
+    var stacked = false {
+        didSet { if stacked != oldValue { window?.invalidateCursorRects(for: self) } }
+    }
 
     override var mouseDownCanMoveWindow: Bool { false }
-    override func resetCursorRects() { addCursorRect(bounds, cursor: .resizeLeftRight) }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: stacked ? .resizeUpDown : .resizeLeftRight) }
 
     override func mouseDown(with event: NSEvent) {
         if event.clickCount == 2 { onDrag?(nil) }
@@ -704,7 +715,8 @@ final class PaneDivider: FlippedView {
 
     override func mouseDragged(with event: NSEvent) {
         guard let sv = superview else { return }
-        onDrag?(sv.convert(event.locationInWindow, from: nil).x)
+        let p = sv.convert(event.locationInWindow, from: nil)
+        onDrag?(stacked ? p.y : p.x)
     }
 }
 

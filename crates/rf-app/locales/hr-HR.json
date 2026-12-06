@@ -2543,5 +2543,11 @@
  "82ae79d8": "Ispiši",
  "905d8cd9": "sirovi {codec} video tok: nema spremnik pa se ne može reproducirati",
  "0f220cd4": "Traka ikona bočne trake",
- "4502c7f3": "Kad je uključeno, bočna traka se sažima u usku traku ikona koja izlazi kad pokazivač prijeđe preko nje. Prebacivanje možete obaviti i povlačenjem njezina ruba."
+ "4502c7f3": "Kad je uključeno, bočna traka se sažima u usku traku ikona koja izlazi kad pokazivač prijeđe preko nje. Prebacivanje možete obaviti i povlačenjem njezina ruba.",
+ "028972e9": "Sljedeća kartica",
+ "ea7c5db9": "Prethodna kartica",
+ "95ee9563": "Ne odaberi ništa",
+ "656d98f0": "Prikaži razinu baterije",
+ "11cdbeac": "Gumb baterije prikazuje postotak ispod svog simbola; postaje zelen tijekom punjenja, narančast kad je baterija slaba i crven kad je gotovo prazna. Samo na računalima s baterijom.",
+ "3f6e1382": "Kako radi"
 }

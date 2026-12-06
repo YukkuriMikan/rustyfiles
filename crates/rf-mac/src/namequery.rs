@@ -81,7 +81,7 @@ impl NameQuery {
 
     /// Nothing asked for: every name.
     pub(crate) fn is_empty(&self) -> bool {
-        self.pattern.is_none() && self.words.is_empty() && self.exts.exts.is_empty()
+        self.pattern.is_none() && self.words.is_empty() && self.exts.exts.is_empty() && self.exts.not_exts.is_empty()
     }
 
     pub(crate) fn matches(&self, name: &str) -> bool {
@@ -101,6 +101,8 @@ mod tests {
 
     #[test]
     fn kinds_extensions_patterns_and_words() {
+        let q = NameQuery::parse("-ext:lnk");
+        assert!(!q.is_empty() && q.matches("notes.txt") && !q.matches("Kısayol.LNK"));
         let q = NameQuery::parse("kind:video tatil");
         assert!(q.matches("Tatil 2024.MP4") && !q.matches("tatil.jpg") && !q.matches("iş.mov"));
         for t in ["art:=video", "tür:video", "Kind:=Videos", "TYPE:film"] {

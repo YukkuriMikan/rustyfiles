@@ -2543,5 +2543,11 @@
  "82ae79d8": "Tulosta",
  "905d8cd9": "raaka {codec}-videovirta: sillä ei ole säiliötä, joten sitä ei voi toistaa",
  "0f220cd4": "Sivupalkin kuvakepalkki",
- "4502c7f3": "Kun päällä, supistaa sivupalkin kapeaksi kuvakepalkiksi, joka liukuu esiin osoitettaessa. Voit myös vetää sen reunasta vaihtaaksesi."
+ "4502c7f3": "Kun päällä, supistaa sivupalkin kapeaksi kuvakepalkiksi, joka liukuu esiin osoitettaessa. Voit myös vetää sen reunasta vaihtaaksesi.",
+ "028972e9": "Seuraava välilehti",
+ "ea7c5db9": "Edellinen välilehti",
+ "95ee9563": "Älä valitse mitään",
+ "656d98f0": "Näytä akun varaus",
+ "11cdbeac": "Akkupainike näyttää prosentit symbolinsa alla; se muuttuu vihreäksi latauksen aikana, oranssiksi akun käydessä vähiin ja punaiseksi, kun akku on lähes tyhjä. Vain tietokoneissa, joissa on akku.",
+ "3f6e1382": "Miten se toimii"
 }

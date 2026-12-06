@@ -2543,5 +2543,11 @@
  "82ae79d8": "Imprimir",
  "905d8cd9": "um fluxo de vídeo {codec} em bruto: não tem contentor, por isso não pode ser reproduzido",
  "0f220cd4": "Barra de ícones da barra lateral",
- "4502c7f3": "Quando ativado, reduz a barra lateral a uma barra estreita de ícones que surge ao passar o rato. Também pode arrastar a respetiva borda para alternar."
+ "4502c7f3": "Quando ativado, reduz a barra lateral a uma barra estreita de ícones que surge ao passar o rato. Também pode arrastar a respetiva borda para alternar.",
+ "028972e9": "Separador seguinte",
+ "ea7c5db9": "Separador anterior",
+ "95ee9563": "Não selecionar nada",
+ "656d98f0": "Mostrar o nível da bateria",
+ "11cdbeac": "O botão da bateria mostra a percentagem por baixo do seu símbolo; fica verde durante o carregamento, laranja quando a bateria está fraca e vermelho quando está quase vazia. Apenas em computadores com bateria.",
+ "3f6e1382": "Como funciona"
 }

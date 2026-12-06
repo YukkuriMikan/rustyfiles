@@ -2543,5 +2543,11 @@
  "82ae79d8": "Udskriv",
  "905d8cd9": "en rå {codec}-videostrøm: den har ingen beholder, så den kan ikke afspilles",
  "0f220cd4": "Sidepanelets ikonskinne",
- "4502c7f3": "Når den er til, skrumper sidepanelet til en smal ikonskinne, der glider ud, når musen peger på den. Du kan også trække i kanten for at skifte."
+ "4502c7f3": "Når den er til, skrumper sidepanelet til en smal ikonskinne, der glider ud, når musen peger på den. Du kan også trække i kanten for at skifte.",
+ "028972e9": "Næste fane",
+ "ea7c5db9": "Forrige fane",
+ "95ee9563": "Vælg ingen",
+ "656d98f0": "Vis batteriniveauet",
+ "11cdbeac": "Batteriknappen viser procenten under sit symbol; den bliver grøn under opladning, orange når batteriet er ved at løbe tørt, og rød når det næsten er tomt. Kun på computere med batteri.",
+ "3f6e1382": "Sådan virker det"
 }

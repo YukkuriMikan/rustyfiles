@@ -2543,5 +2543,11 @@
  "82ae79d8": "Imprimer",
  "905d8cd9": "un flux vidéo {codec} brut : il n'a pas de conteneur et ne peut donc pas être lu",
  "0f220cd4": "Barre d'icônes latérale",
- "4502c7f3": "Lorsqu'elle est activée, réduit la barre latérale en une fine barre d'icônes qui se déploie au survol. Vous pouvez aussi faire glisser son bord pour basculer."
+ "4502c7f3": "Lorsqu'elle est activée, réduit la barre latérale en une fine barre d'icônes qui se déploie au survol. Vous pouvez aussi faire glisser son bord pour basculer.",
+ "028972e9": "Onglet suivant",
+ "ea7c5db9": "Onglet précédent",
+ "95ee9563": "Ne rien sélectionner",
+ "656d98f0": "Afficher le niveau de la batterie",
+ "11cdbeac": "Le bouton de la batterie affiche le pourcentage sous son symbole ; il devient vert pendant la charge, orange quand la batterie faiblit et rouge quand elle est presque vide. Uniquement sur les ordinateurs avec batterie.",
+ "3f6e1382": "Comment ça marche"
 }

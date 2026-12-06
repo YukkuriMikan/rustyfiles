@@ -83,6 +83,23 @@ extension AppSettings {
     static var interfaceScale: CGFloat { CGFloat(interfacePercent) / 100 }
 
     /// Settings › Sidebar sections › Show drive space in numbers: "used / total" under each bar.
+    /// The sidebar's rows thinner: more places show without scrolling (Windows' compact_sidebar).
+    static var compactItems: Bool {
+        get { flag("compactItems", false) }
+        set { store(newValue, "compactItems") }
+    }
+
+    static var compactSidebar: Bool {
+        get { flag("compactSidebar", false) }
+        set { store(newValue, "compactSidebar") }
+    }
+
+    /// The sidebar's text alone, in percent of the normal size (Windows' sidebar_text_percent).
+    static var sidebarTextPercent: Int {
+        get { [87, 93, 100, 112, 125].contains(d.integer(forKey: "sidebarTextPercent")) ? d.integer(forKey: "sidebarTextPercent") : 100 }
+        set { store(newValue, "sidebarTextPercent") }
+    }
+
     static var sidebarDriveSpace: Bool {
         get { flag("sidebarDriveSpace", false) }
         set { store(newValue, "sidebarDriveSpace") }
@@ -267,6 +284,9 @@ extension SettingsContent {
                 title: String(localized: "Animations"), detail: String(localized: "Selections glide and switches slide. Nothing waits for them."), icon: "sparkles",
                 control: .toggle(get: { AppSettings.animations }, set: { AppSettings.animations = $0 })),
             .card(
+                title: String(localized: "App icon"), detail: String(localized: "rustyfiles' icon in the Dock, while it runs. It stays after updates."), icon: "image",
+                control: .buttons([(String(localized: "Choose…"), { AppIcon.pick() })] + (AppIcon.isCustom ? [(String(localized: "Default"), { AppIcon.reset() })] : []))),
+            .card(
                 title: String(localized: "Show scroll bars"), detail: nil, icon: "move-vertical",
                 control: .toggle(get: { AppSettings.showScrollBars }, set: { AppSettings.showScrollBars = $0 })),
             .card(
@@ -274,6 +294,11 @@ extension SettingsContent {
                 detail: String(localized: "The tabs, the address bar and the command bar are thinner, and the content reaches the window's right and bottom edges. Icons and text keep their size."),
                 icon: "minimize-2",
                 control: .toggle(get: { AppSettings.compactWindow }, set: { AppSettings.compactWindow = $0 })),
+            .card(
+                title: String(localized: "Compact items"),
+                detail: String(localized: "Rows in the Details view get thinner; in Tiles the items come closer to each other and the names to their pictures. In every folder."),
+                icon: "rows-3",
+                control: .toggle(get: { AppSettings.compactItems }, set: { AppSettings.compactItems = $0 })),
             .card(
                 title: String(localized: "Bookmarks bar"),
                 detail: String(localized: "A row of bookmarks under the address bar, as browsers have. Drop folders on it; its menu imports a browser's bookmarks."),
@@ -361,6 +386,15 @@ extension SettingsContent {
         rows += AppSettings.SidebarSection.allCases.filter { $0 != .tags || TagsSupport.ready }.map { s in
             .card(title: s.title, detail: nil, icon: nil, control: .toggle(get: { AppSettings.showsSection(s) }, set: { AppSettings.setShowsSection(s, $0) }))
         }
+        rows.append(.card(
+            title: String(localized: "Compact sidebar"), detail: String(localized: "The sidebar's rows get thinner; more places show without scrolling"), icon: nil,
+            control: .toggle(get: { AppSettings.compactSidebar }, set: { AppSettings.compactSidebar = $0 })))
+        rows.append(.card(
+            title: String(localized: "Sidebar text size"), detail: String(localized: "Only the size of the sidebar's text; the rest of the window stays the same"), icon: nil,
+            control: .choice(
+                options: [("87", String(localized: "Very small")), ("93", String(localized: "Small")), ("100", String(localized: "Normal")),
+                          ("112", String(localized: "Large")), ("125", String(localized: "Very large"))],
+                get: { String(AppSettings.sidebarTextPercent) }, set: { AppSettings.sidebarTextPercent = Int($0) ?? 100 })))
         if AppSettings.showsSection(.drives) {
             rows.append(.card(
                 title: String(localized: "Show drive space in numbers"), detail: String(localized: "Used and total space under each drive's bar"), icon: nil,

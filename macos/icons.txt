@@ -144,3 +144,6 @@ arrow-left-right
 columns-2
 inbox
 move-horizontal
+star
+coffee
+message-square

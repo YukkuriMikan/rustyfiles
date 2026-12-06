@@ -214,6 +214,19 @@ enum SettingsContent {
                 .card(
                     title: String(localized: "Beta versions"), detail: String(localized: "Pre-releases arrive as updates too. A beta installed by hand takes the next betas anyway."), icon: "flask-conical",
                     control: .toggle(get: { AppSettings.betaUpdates }, set: { AppSettings.betaUpdates = $0 })),
+                .section("GitHub"),
+                .card(
+                    title: String(localized: "Star it on GitHub"), detail: String(localized: "If rustyfiles is useful to you, it helps others find it too."), icon: "star",
+                    control: .buttons([(String(localized: "Star"), { NSWorkspace.shared.open(Support.repo) })])),
+                .card(
+                    title: String(localized: "Buy a coffee for the developer"), detail: String(localized: "I build rustyfiles on my own; every bit of support helps me keep going."), icon: "coffee",
+                    control: .buttons([(String(localized: "Buy me a coffee"), { NSWorkspace.shared.open(Support.donate) })])),
+                .card(
+                    title: String(localized: "Report a bug or suggest something"), detail: nil, icon: "message-square",
+                    control: .buttons([(String(localized: "Open"), { NSWorkspace.shared.open(Support.issues) })])),
+                .card(
+                    title: String(localized: "Release notes"), detail: nil, icon: "scroll-text",
+                    control: .buttons([(String(localized: "Open"), { NSWorkspace.shared.open(Support.releases) })])),
                 .section(String(localized: "Community")),
                 .card(
                     title: String(localized: "Links"), detail: nil, icon: "globe",
@@ -222,6 +235,14 @@ enum SettingsContent {
                         (String(localized: "Website"), open("https://rustyfiles.com")),
                         ("Discord", open("https://discord.gg/K2banZ36zJ")),
                     ])),
+                .section(String(localized: "Open source")),
+                .table(
+                    title: String(localized: "Third-party libraries"), detail: nil, icon: "library",
+                    entries: [
+                        ("Velopack", "MIT", nil), ("UniFFI", "MPL-2.0", nil), ("Lucide icons", "ISC", nil),
+                        ("zip, sevenz-rust2, tar, flate2, zstd, bzip2, lzma-rust2", "MIT / Apache-2.0", nil), ("rayon, serde, chrono", "MIT / Apache-2.0", nil),
+                    ],
+                    empty: "", rowActions: [], buttons: []),
             ]
         }
     }
@@ -278,6 +299,11 @@ extension SettingsContent {
                     options: [("home", String(localized: "Home")), ("current", String(localized: "The current folder"))],
                     get: { AppSettings.newTabOpens }, set: { AppSettings.newTabOpens = $0 })),
             .card(
+                title: String(localized: "Dual pane orientation"), detail: nil, icon: "columns-2",
+                control: .choice(
+                    options: [("side", String(localized: "Side by side")), ("stacked", String(localized: "One above the other"))],
+                    get: { AppSettings.dualStacked ? "stacked" : "side" }, set: { AppSettings.dualStacked = $0 == "stacked" })),
+            .card(
                 title: String(localized: "Dual pane: each pane shows its path"), detail: nil, icon: "columns-2",
                 control: .toggle(get: { AppSettings.dualPanePaths }, set: { AppSettings.dualPanePaths = $0 })),
             .card(
@@ -299,6 +325,15 @@ extension SettingsContent {
             .card(
                 title: String(localized: "The folder's path on tabs"), detail: String(localized: "Tabs show the folder's whole path in smaller text instead of its name; what doesn't fit is cut at the end."), icon: "folder-open",
                 control: .toggle(get: { AppSettings.tabPath }, set: { AppSettings.tabPath = $0 })),
+            .card(
+                title: String(localized: "Close buttons on tabs"), detail: String(localized: "Off, the room goes to the tab's name; a tab closes with a middle click or ⌘W"), icon: "square-x",
+                control: .toggle(get: { AppSettings.tabCloseButtons }, set: { AppSettings.tabCloseButtons = $0 })),
+            .card(
+                title: String(localized: "Terminal button on tabs"), detail: String(localized: "A button on each folder tab that opens a terminal in that folder."), icon: "square-terminal",
+                control: .toggle(get: { AppSettings.tabTerminal }, set: { AppSettings.tabTerminal = $0 })),
+            .card(
+                title: String(localized: "Tabs as wide as their names"), detail: String(localized: "When off, all tabs are equally wide. When on, each tab fits its name, from 72 to 220 pixels."), icon: "move-horizontal",
+                control: .toggle(get: { AppSettings.tabsFitNames }, set: { AppSettings.tabsFitNames = $0 })),
             .card(
                 title: String(localized: "Folders opened from other apps open in a new window"),
                 detail: String(localized: "Off: they open as a tab in the front window."), icon: "app-window",
@@ -347,6 +382,11 @@ extension SettingsContent {
                 icon: "move-horizontal",
                 control: .toggle(get: { AppSettings.swipeNavigation }, set: { AppSettings.swipeNavigation = $0 })),
             .card(
+                title: String(localized: "Typing in a folder"), detail: String(localized: "What is typed in the search box filters this folder; Enter searches the subfolders too."), icon: "keyboard",
+                control: .choice(
+                    options: [("select", String(localized: "Selects the item whose name starts with those letters")), ("filter", String(localized: "Filters this folder"))],
+                    get: { AppSettings.typeToFilter ? "filter" : "select" }, set: { AppSettings.typeToFilter = $0 == "filter" })),
+            .card(
                 title: String(localized: "Select the folder you came from when going up"), detail: nil, icon: "corner-left-up",
                 control: .toggle(get: { AppSettings.upSelectsPrevious }, set: { AppSettings.upSelectsPrevious = $0 })),
             .card(
@@ -376,6 +416,9 @@ extension SettingsContent {
                 title: String(localized: "Calculate folder sizes"), detail: String(localized: "The Size column shows each folder’s total, worked out in the background."),
                 icon: "calculator",
                 control: .toggle(get: { AppSettings.autoFolderSizes }, set: { AppSettings.autoFolderSizes = $0 })),
+            .card(
+                title: String(localized: "On network drives too"), detail: String(localized: "Off, folder sizes are calculated on this Mac's drives only, and network shares are left alone"), icon: "network",
+                control: .toggle(get: { AppSettings.folderSizesOnNetwork }, set: { AppSettings.folderSizesOnNetwork = $0 })),
             .card(
                 title: String(localized: "Show the size on disk for folders"), detail: nil, icon: "hard-drive",
                 control: .toggle(get: { AppSettings.folderSizeOnDisk }, set: { AppSettings.folderSizeOnDisk = $0 })),

@@ -37,6 +37,24 @@ extension AppSettings {
         set { store(newValue, "newTabAddress") }
     }
 
+    /// Tabs have their × (off: ⌘W and a middle click close them; Windows' tab_close_buttons).
+    static var tabCloseButtons: Bool {
+        get { flag("tabCloseButtons", true) }
+        set { store(newValue, "tabCloseButtons") }
+    }
+
+    /// A folder's tab has a button that opens Terminal in that folder (Windows' tab_terminal_button).
+    static var tabTerminal: Bool {
+        get { flag("tabTerminal", false) }
+        set { store(newValue, "tabTerminal") }
+    }
+
+    /// Each tab as wide as its name, 72 to 220 points, instead of all alike (Windows' tab_fit_names).
+    static var tabsFitNames: Bool {
+        get { flag("tabsFitNames", false) }
+        set { store(newValue, "tabsFitNames") }
+    }
+
     /// Tabs show the folder's whole path in smaller text instead of its name.
     static var tabPath: Bool {
         get { flag("tabPath", false) }
@@ -52,6 +70,18 @@ extension AppSettings {
     static var dualPanePaths: Bool {
         get { flag("dualPanePaths", true) }
         set { store(newValue, "dualPanePaths") }
+    }
+
+    /// Letters typed in a folder go to the filter box instead of selecting the item they start (Windows' type_to_filter).
+    static var typeToFilter: Bool {
+        get { flag("typeToFilter", false) }
+        set { store(newValue, "typeToFilter") }
+    }
+
+    /// Dual pane: the two panes one above the other instead of side by side (Windows' dual_pane_vertical).
+    static var dualStacked: Bool {
+        get { flag("dualStacked", false) }
+        set { store(newValue, "dualStacked") }
     }
 
     /// Closing the window's only tab: "window" closes the window, "home" keeps it and goes Home
@@ -212,6 +242,12 @@ extension AppSettings {
     }
 
     /// The Size column shows folders' sizes by itself, worked out in the background.
+    /// Folder sizes are worked out on network shares too (Windows' folder_sizes_on_network); off: only on this Mac's disks.
+    static var folderSizesOnNetwork: Bool {
+        get { flag("folderSizesOnNetwork", false) }
+        set { store(newValue, "folderSizesOnNetwork") }
+    }
+
     static var autoFolderSizes: Bool {
         get { flag("autoFolderSizes", false) }
         set { store(newValue, "autoFolderSizes") }

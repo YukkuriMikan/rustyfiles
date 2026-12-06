@@ -2543,5 +2543,11 @@
  "82ae79d8": "In",
  "905d8cd9": "luồng video {codec} thô: không có vùng chứa nên không thể phát",
  "0f220cd4": "Thanh biểu tượng thu gọn",
- "4502c7f3": "Khi bật, thu thanh bên thành một dải biểu tượng hẹp và mở ra khi rê chuột. Bạn cũng có thể kéo cạnh của nó để chuyển."
+ "4502c7f3": "Khi bật, thu thanh bên thành một dải biểu tượng hẹp và mở ra khi rê chuột. Bạn cũng có thể kéo cạnh của nó để chuyển.",
+ "028972e9": "Thẻ tiếp theo",
+ "ea7c5db9": "Thẻ trước",
+ "95ee9563": "Bỏ chọn tất cả",
+ "656d98f0": "Hiện mức pin",
+ "11cdbeac": "Nút pin hiển thị phần trăm bên dưới biểu tượng; nút chuyển xanh lá khi đang sạc, cam khi pin yếu và đỏ khi pin gần cạn. Chỉ trên máy tính có pin.",
+ "3f6e1382": "Cách hoạt động"
 }

@@ -26,6 +26,7 @@ fn destination(root: &Path) -> Location {
 /// so repainting a preview cannot reopen a file while Windows is still using its old name.
 pub(crate) fn prepare(paths: &[PathBuf], cx: &mut App) -> Task<Arc<HashSet<String>>> {
     let keys = Arc::new(paths.iter().filter(|p| p.is_absolute()).map(|p| norm(p)).collect::<HashSet<_>>());
+    let mut preview_paths = paths.to_vec();
     cx.spawn(async move |cx| {
         if keys.is_empty() {
             return keys;
@@ -51,10 +52,16 @@ pub(crate) fn prepare(paths: &[PathBuf], cx: &mut App) -> Task<Arc<HashSet<Strin
                     closed.extend(tree.update(cx, |t, cx| t.release_for_operation(&keys, cx)));
                 }
                 for preview in previews.into_iter().flatten() {
-                    preview.update(cx, |p, cx| p.release_for_operation(&keys, cx));
+                    if let Some(path) = preview.update(cx, |p, cx| p.release_for_operation(&keys, cx)) {
+                        preview_paths.push(path);
+                    }
                 }
             }
             (panes, closed)
+        });
+        // Use the same preview-thread release for rename and move as for delete (issue 1134).
+        let preview_closed = cx.background_spawn(async move {
+            rf_win::preview_host::release_paths(&preview_paths, std::time::Duration::from_secs(2));
         });
         if !panes.is_empty() {
             let roots: HashSet<_> = panes.iter().map(|(_, p)| p.clone()).collect();
@@ -75,6 +82,7 @@ pub(crate) fn prepare(paths: &[PathBuf], cx: &mut App) -> Task<Arc<HashSet<Strin
         // notify closes its Windows handle on its own thread. The callback is dropped once
         // that thread disconnects the debouncer, even for a watch still being opened.
         futures::future::join_all(closed).await;
+        preview_closed.await;
         keys
     })
 }

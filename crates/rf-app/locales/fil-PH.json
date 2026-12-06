@@ -2543,5 +2543,11 @@
  "82ae79d8": "I-print",
  "905d8cd9": "isang hilaw na {codec} video stream: walang container kaya hindi ito mapapatugtog",
  "0f220cd4": "Makitid na hanay ng icon ng sidebar",
- "4502c7f3": "Kapag naka-on, nililiit ang sidebar sa makitid na hanay ng icon na lumalabas kapag itinuro. Maaari mo ring i-drag ang gilid nito para lumipat."
+ "4502c7f3": "Kapag naka-on, nililiit ang sidebar sa makitid na hanay ng icon na lumalabas kapag itinuro. Maaari mo ring i-drag ang gilid nito para lumipat.",
+ "028972e9": "Susunod na tab",
+ "ea7c5db9": "Nakaraang tab",
+ "95ee9563": "Walang piliin",
+ "656d98f0": "Ipakita ang antas ng baterya",
+ "11cdbeac": "Ipinapakita ng button ng baterya ang porsiyento sa ilalim ng simbolo nito; nagiging berde ito habang nagcha-charge, orange kapag humihina ang baterya at pula kapag halos ubos na. Sa mga computer lang na may baterya.",
+ "3f6e1382": "Paano ito gumagana"
 }

@@ -2543,5 +2543,11 @@
  "82ae79d8": "Print",
  "905d8cd9": "a raw {codec} video stream: it has no container, so it cannot be played",
  "0f220cd4": "Sidebar icon rail",
- "4502c7f3": "When on, collapses the sidebar into a narrow icon rail that slides out on hover. You can also drag its edge to switch."
+ "4502c7f3": "When on, collapses the sidebar into a narrow icon rail that slides out on hover. You can also drag its edge to switch.",
+ "028972e9": "Next tab",
+ "ea7c5db9": "Previous tab",
+ "95ee9563": "Select none",
+ "656d98f0": "Show the battery level",
+ "11cdbeac": "The battery button shows the percentage under its symbol; it turns green while charging, orange when the battery runs low and red when it is nearly empty. Only on computers with a battery.",
+ "3f6e1382": "How it works"
 }

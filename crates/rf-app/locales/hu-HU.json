@@ -2543,5 +2543,11 @@
  "82ae79d8": "Nyomtatás",
  "905d8cd9": "nyers {codec} videofolyam: nincs tárolója, ezért nem játszható le",
  "0f220cd4": "Oldalsáv ikonsora",
- "4502c7f3": "Ha be van kapcsolva, az oldalsávot keskeny ikonsorrá csukja össze, amely egérmutatóra kicsúszik. Az élének húzásával is át lehet váltani."
+ "4502c7f3": "Ha be van kapcsolva, az oldalsávot keskeny ikonsorrá csukja össze, amely egérmutatóra kicsúszik. Az élének húzásával is át lehet váltani.",
+ "028972e9": "Következő lap",
+ "ea7c5db9": "Előző lap",
+ "95ee9563": "Kijelölés megszüntetése",
+ "656d98f0": "Az akkumulátor töltöttségének megjelenítése",
+ "11cdbeac": "Az akkumulátor gombja a szimbóluma alatt mutatja a százalékot; töltés közben zöld, alacsony töltöttségnél narancssárga, majdnem üres akkumulátornál piros lesz. Csak akkumulátoros számítógépeken.",
+ "3f6e1382": "Hogyan működik"
 }

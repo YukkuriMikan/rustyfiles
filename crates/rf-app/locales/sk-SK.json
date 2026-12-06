@@ -2543,5 +2543,11 @@
  "82ae79d8": "Tlačiť",
  "905d8cd9": "surový prúd videa {codec}: nemá kontajner, preto sa nedá prehrať",
  "0f220cd4": "Úzky pás ikon bočného panela",
- "4502c7f3": "Keď je zapnuté, zbalí bočný panel do úzkeho pásu ikon, ktorý sa vysunie pri prejdení kurzorom. Okraj môžete tiež potiahnutím prepínať."
+ "4502c7f3": "Keď je zapnuté, zbalí bočný panel do úzkeho pásu ikon, ktorý sa vysunie pri prejdení kurzorom. Okraj môžete tiež potiahnutím prepínať.",
+ "028972e9": "Ďalšia karta",
+ "ea7c5db9": "Predchádzajúca karta",
+ "95ee9563": "Zrušiť výber",
+ "656d98f0": "Zobraziť stav batérie",
+ "11cdbeac": "Tlačidlo batérie ukazuje pod svojím symbolom percentá; pri nabíjaní zozelenie, pri slabej batérii zoranžovie a pri takmer vybitej batérii sčervenie. Len na počítačoch s batériou.",
+ "3f6e1382": "Ako to funguje"
 }

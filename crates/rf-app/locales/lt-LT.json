@@ -2543,5 +2543,11 @@
  "82ae79d8": "Spausdinti",
  "905d8cd9": "neapdorotas {codec} vaizdo srautas: jis neturi konteinerio, todėl negali būti atkurtas",
  "0f220cd4": "Šoninės juostos piktogramų juosta",
- "4502c7f3": "Įjungus šoninė juosta sutraukiama į siaurą piktogramų juostą, kuri išslysta užvedus žymeklį. Taip pat galite tempti jos kraštą, kad perjungtumėte."
+ "4502c7f3": "Įjungus šoninė juosta sutraukiama į siaurą piktogramų juostą, kuri išslysta užvedus žymeklį. Taip pat galite tempti jos kraštą, kad perjungtumėte.",
+ "028972e9": "Kitas skirtukas",
+ "ea7c5db9": "Ankstesnis skirtukas",
+ "95ee9563": "Nieko nežymėti",
+ "656d98f0": "Rodyti akumuliatoriaus lygį",
+ "11cdbeac": "Akumuliatoriaus mygtukas po savo simboliu rodo procentus; kraunant jis tampa žalias, kai akumuliatorius senka – oranžinis, o kai beveik tuščias – raudonas. Tik kompiuteriuose su akumuliatoriumi.",
+ "3f6e1382": "Kaip tai veikia"
 }

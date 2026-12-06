@@ -13,11 +13,13 @@ enum TileMetrics {
         let v = UserDefaults.standard.object(forKey: "tileSize") as? Int ?? 2
         return min(max(v, 0), sizes.count - 1)
     }
-    static var width: CGFloat { sizes[size].0 }
+    /// Settings › Appearance › Compact items: tiles closer together, names closer to their pictures.
+    static var compact: Bool { UserDefaults.standard.bool(forKey: "compactItems") }
+    static var width: CGFloat { sizes[size].0 - (compact ? 8 : 0) }
     /// Lines of a name under a tile (2 to 4; Windows' tile_name_lines, issue 452): the row grows
     /// by a line for each one past two.
     static var nameLines: Int { min(max(UserDefaults.standard.object(forKey: "tileNameLines") as? Int ?? 2, 2), 4) }
-    static var rowHeight: CGFloat { sizes[size].1 + CGFloat(nameLines - 2) * lineHeight }
+    static var rowHeight: CGFloat { sizes[size].1 + CGFloat(nameLines - 2) * lineHeight - (compact ? 4 : 0) }
     /// One line of `text_xs` (12 pt).
     static let lineHeight: CGFloat = 15
     static let gap: CGFloat = 4
@@ -200,7 +202,8 @@ final class TileView: HoverView, NSViewToolTipOwner {
         picture.frame = NSRect(x: boxX + 2, y: 4 + 2, width: TileMetrics.visual, height: TileMetrics.visual)
         let b = max(16, min(28, TileMetrics.visual / 4))
         badge.frame = NSRect(x: picture.frame.minX + 4, y: picture.frame.maxY - b - 4, width: b, height: b)
-        label.frame = NSRect(x: 4, y: 4 + box + 4, width: bounds.width - 8, height: bounds.height - (4 + box + 4) - 4)
+        let under: CGFloat = TileMetrics.compact ? 1 : 4
+        label.frame = NSRect(x: 4, y: 4 + box + under, width: bounds.width - 8, height: bounds.height - (4 + box + under) - 4)
     }
 
     override func draw(_ dirtyRect: NSRect) {

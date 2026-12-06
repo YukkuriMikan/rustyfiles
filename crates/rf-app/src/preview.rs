@@ -390,14 +390,18 @@ impl Preview {
         }
     }
 
-    pub(crate) fn release_for_operation(&mut self, sources: &Arc<HashSet<String>>, cx: &mut Context<Self>) {
+    pub(crate) fn release_for_operation(&mut self, sources: &Arc<HashSet<String>>, cx: &mut Context<Self>) -> Option<PathBuf> {
         self.released.retain(|token| token.strong_count() > 0);
         self.released.push(Arc::downgrade(sources));
         if let Some((path, _)) = &self.target && within_sources(path, sources) {
-            self.hide_host();
+            // The worker unloads the Windows handler (issue 1134). Include its actual path,
+            // which can be an extracted copy or have different casing from the operation.
+            let hosted = self.host.take().map(|(path, _)| path);
             self.set_target(None, cx);
             cx.notify();
+            return hosted;
         }
+        None
     }
 
     /// Stops our player (and hides its video).

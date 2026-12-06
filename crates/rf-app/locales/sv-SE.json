@@ -2543,5 +2543,11 @@
  "82ae79d8": "Skriv ut",
  "905d8cd9": "en rå {codec}-videoström: den saknar behållare och kan därför inte spelas upp",
  "0f220cd4": "Ikonremsa i sidofältet",
- "4502c7f3": "När det är på fälls sidofältet ihop till en smal ikonremsa som glider ut när muspekaren förs över den. Du kan också dra i kanten för att byta."
+ "4502c7f3": "När det är på fälls sidofältet ihop till en smal ikonremsa som glider ut när muspekaren förs över den. Du kan också dra i kanten för att byta.",
+ "028972e9": "Nästa flik",
+ "ea7c5db9": "Föregående flik",
+ "95ee9563": "Välj ingen",
+ "656d98f0": "Visa batterinivån",
+ "11cdbeac": "Batteriknappen visar procenten under sin symbol; den blir grön under laddning, orange när batteriet börjar ta slut och röd när det nästan är tomt. Bara på datorer med batteri.",
+ "3f6e1382": "Så fungerar det"
 }

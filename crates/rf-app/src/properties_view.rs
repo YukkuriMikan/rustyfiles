@@ -983,9 +983,18 @@ impl PropsView {
     }
 
     fn windows_properties(&self) {
-        let p = self.paths[0].clone();
-        rf_win::sta::run(move |_| {
-            let _ = rf_win::shell::properties(&p);
+        let paths = self.paths.clone();
+        rf_win::sta::run(move |hwnd| {
+            // Several items: Windows' one dialog for all of them, through their shared menu's Properties, as File Explorer opens it.
+            // WHY (issue 1137): the link opened only the first item's properties, so the Details tab's "(multiple values)" and
+            // "Remove properties and personal information" could not be used on a selection.
+            if paths.len() > 1 {
+                match rf_win::ctxmenu::invoke_verb(hwnd, &rf_win::ctxmenu::ShellTarget::Items(paths.clone()), "properties", (0, 0)) {
+                    Ok(()) => return,
+                    Err(e) => log::warn!("Windows properties of {} items: {e:#}; the first one's instead", paths.len()),
+                }
+            }
+            let _ = rf_win::shell::properties(&paths[0]);
         });
     }
 

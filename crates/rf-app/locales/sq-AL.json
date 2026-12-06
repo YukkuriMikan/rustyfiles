@@ -2543,5 +2543,11 @@
  "82ae79d8": "Printo",
  "905d8cd9": "një rrjedhë e papërpunuar videoje {codec}: nuk ka kontejner, ndaj nuk mund të luhet",
  "0f220cd4": "Shiriti i ikonave të panelit anësor",
- "4502c7f3": "Kur është aktive, e palos panelin anësor në një shirit të ngushtë ikonash që hapet kur kalon mbi të. Mund ta tërheqësh edhe skajin e tij për ta ndërruar."
+ "4502c7f3": "Kur është aktive, e palos panelin anësor në një shirit të ngushtë ikonash që hapet kur kalon mbi të. Mund ta tërheqësh edhe skajin e tij për ta ndërruar.",
+ "028972e9": "Skeda tjetër",
+ "ea7c5db9": "Skeda e mëparshme",
+ "95ee9563": "Mos zgjidh asgjë",
+ "656d98f0": "Shfaq nivelin e baterisë",
+ "11cdbeac": "Butoni i baterisë shfaq përqindjen poshtë simbolit të tij; bëhet i gjelbër gjatë karikimit, portokalli kur bateria dobësohet dhe i kuq kur është pothuajse bosh. Vetëm në kompjuterët me bateri.",
+ "3f6e1382": "Si funksionon"
 }

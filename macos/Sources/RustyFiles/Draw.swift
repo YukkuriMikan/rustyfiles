@@ -15,7 +15,8 @@ enum Metrics {
     static var navRowHeight: CGFloat { compact ? 40 : 48 }
     static var commandBarHeight: CGFloat { compact ? 38 : 44 }
     static let headerHeight: CGFloat = 30
-    static let rowHeight: CGFloat = 30
+    /// A row of the Details view; thinner with Settings › Appearance › Compact items.
+    static var rowHeight: CGFloat { UserDefaults.standard.bool(forKey: "compactItems") ? 24 : 30 }
     static let statusBarHeight: CGFloat = 32
     static let sidebarWidth: CGFloat = 232
     static let sidebarMin: CGFloat = 160

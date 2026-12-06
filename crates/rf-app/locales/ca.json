@@ -2543,5 +2543,11 @@
  "82ae79d8": "Imprimeix",
  "905d8cd9": "un flux de vídeo {codec} en brut: no té contenidor, així que no es pot reproduir",
  "0f220cd4": "Barra d’icones de la barra lateral",
- "4502c7f3": "Quan està activat, replega la barra lateral en una franja estreta d’icones que es desplega en passar-hi el punter. També podeu arrossegar-ne la vora per canviar-la."
+ "4502c7f3": "Quan està activat, replega la barra lateral en una franja estreta d’icones que es desplega en passar-hi el punter. També podeu arrossegar-ne la vora per canviar-la.",
+ "028972e9": "Pestanya següent",
+ "ea7c5db9": "Pestanya anterior",
+ "95ee9563": "No seleccionis res",
+ "656d98f0": "Mostra el nivell de la bateria",
+ "11cdbeac": "El botó de la bateria mostra el percentatge sota el seu símbol; es torna verd mentre es carrega, taronja quan la bateria s'esgota i vermell quan és gairebé buida. Només en ordinadors amb bateria.",
+ "3f6e1382": "Com funciona"
 }

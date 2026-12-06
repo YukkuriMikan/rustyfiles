@@ -2229,10 +2229,10 @@
  "d4b35b70": "Ikony w kolorze akcentu",
  "15cf593f": "Ikony paska narzędzi w kolorze akcentu systemu Windows, jak w Files",
  "a506af59": "i {n} więcej",
- "96c3efbc": "Programy korzystające z tego",
+ "96c3efbc": "Procesy blokujące element",
  "1e4e844c": "Żaden program z tego nie korzysta",
  "13d0dbab": "Żaden program nie ma teraz otwartych tych elementów.",
- "f40b1002": "Programy korzystające z tych elementów",
+ "f40b1002": "Procesy blokujące elementy",
  "bf0c07d8": "System Windows nie może teraz tego ustalić.",
  "8269ae1f": "Ukryj Kosz i Pobrane",
  "080ceea7": "Ikony Kosza i Pobranych na końcu środkowej wyspy nie są pokazywane.",
@@ -2543,5 +2543,11 @@
  "82ae79d8": "Drukuj",
  "905d8cd9": "surowy strumień wideo {codec}: nie ma kontenera, więc nie można go odtworzyć",
  "0f220cd4": "Pasek ikon paska bocznego",
- "4502c7f3": "Po włączeniu zwija pasek boczny do wąskiego paska ikon, który wysuwa się po najechaniu kursorem. Można też przeciągnąć jego krawędź, aby przełączać."
+ "4502c7f3": "Po włączeniu zwija pasek boczny do wąskiego paska ikon, który wysuwa się po najechaniu kursorem. Można też przeciągnąć jego krawędź, aby przełączać.",
+ "028972e9": "Następna karta",
+ "ea7c5db9": "Poprzednia karta",
+ "95ee9563": "Odznacz wszystko",
+ "656d98f0": "Pokaż poziom baterii",
+ "11cdbeac": "Przycisk baterii pokazuje procent pod swoim symbolem; podczas ładowania robi się zielony, przy niskim poziomie baterii pomarańczowy, a gdy jest prawie pusta – czerwony. Tylko na komputerach z baterią.",
+ "3f6e1382": "Jak to działa"
 }

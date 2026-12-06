@@ -284,6 +284,14 @@ final class OmnibarView: FlippedView, NSTextFieldDelegate {
         needsDisplay = true
     }
 
+    /// The filter box opened with `text` already typed (Settings › Typing in a folder filters it).
+    func begin(filterWith text: String) {
+        if mode != .filter { begin(.filter) }
+        field.stringValue += text
+        field.currentEditor()?.selectedRange = NSRange(location: (field.stringValue as NSString).length, length: 0)
+        onFilter?(field.stringValue)
+    }
+
     /// Back to the breadcrumb (a filter is cleared).
     func end() {
         if mode == .filter { onFilter?("") }

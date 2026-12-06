@@ -2543,5 +2543,11 @@
  "82ae79d8": "Afdrukken",
  "905d8cd9": "een ruwe {codec}-videostream: hij heeft geen container en kan daarom niet worden afgespeeld",
  "0f220cd4": "Zijbalk als pictogramstrook",
- "4502c7f3": "Indien ingeschakeld, wordt de zijbalk samengevouwen tot een smalle pictogramstrook die bij aanwijzen tevoorschijn schuift. Je kunt ook aan de rand slepen om te wisselen."
+ "4502c7f3": "Indien ingeschakeld, wordt de zijbalk samengevouwen tot een smalle pictogramstrook die bij aanwijzen tevoorschijn schuift. Je kunt ook aan de rand slepen om te wisselen.",
+ "028972e9": "Volgend tabblad",
+ "ea7c5db9": "Vorig tabblad",
+ "95ee9563": "Niets selecteren",
+ "656d98f0": "Batterijniveau weergeven",
+ "11cdbeac": "De batterijknop toont het percentage onder het symbool; hij wordt groen tijdens het opladen, oranje als de batterij bijna op is en rood als hij vrijwel leeg is. Alleen op computers met een batterij.",
+ "3f6e1382": "Hoe het werkt"
 }

@@ -66,6 +66,7 @@ enum MainMenu {
         m.addItem(item(String(localized: "New Folder"), #selector(W.newFolder(_:)), "n", [.command, .shift]))
         m.addItem(.separator())
         m.addItem(item(String(localized: "Open"), #selector(W.openSelection(_:)), key(NSDownArrowFunctionKey)))
+        m.addItem(item(String(localized: "Show Package Contents"), #selector(W.showPackageContents(_:))))
         m.addItem(item(String(localized: "Quick Look"), #selector(W.toggleQuickLook(_:)), "y"))
         m.addItem(.separator())
         m.addItem(item(String(localized: "Properties"), #selector(W.showProperties(_:)), "i"))

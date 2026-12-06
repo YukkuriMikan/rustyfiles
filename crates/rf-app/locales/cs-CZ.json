@@ -2543,5 +2543,11 @@
  "82ae79d8": "Tisk",
  "905d8cd9": "nezpracovaný video proud {codec}: nemá kontejner, proto jej nelze přehrát",
  "0f220cd4": "Lišta ikon postranního panelu",
- "4502c7f3": "Je-li zapnuto, postranní panel se sbalí do úzkého pruhu ikon, který se vysune při najetí myší. Přepnout lze také tažením jeho okraje."
+ "4502c7f3": "Je-li zapnuto, postranní panel se sbalí do úzkého pruhu ikon, který se vysune při najetí myší. Přepnout lze také tažením jeho okraje.",
+ "028972e9": "Další karta",
+ "ea7c5db9": "Předchozí karta",
+ "95ee9563": "Zrušit výběr",
+ "656d98f0": "Zobrazit stav baterie",
+ "11cdbeac": "Tlačítko baterie ukazuje pod svým symbolem procenta; při nabíjení zezelená, při slabé baterii zoranžoví a téměř vybitá baterie je červená. Jen na počítačích s baterií.",
+ "3f6e1382": "Jak to funguje"
 }

@@ -20,7 +20,11 @@ final class MillerColumn: NSScrollView {
     /// A middle click on a folder: a new tab (issue 325).
     var onOpenInNewTab: ((URL) -> Void)?
     /// A right click on an item: its menu (folder_view.rs, issue 183).
-    var onMenu: ((URL, Bool) -> NSMenu?)?
+    var onMenu: ((URL, Bool, Bool) -> NSMenu?)?
+
+    func isPackage(_ item: FileItem) -> Bool {
+        item.isDir && ItemDisplay.isPackageDirectory(named: item.name)
+    }
     var icon: ((FileItem, String) -> NSImage)?
 
     private(set) var dir: URL?
@@ -91,7 +95,7 @@ final class MillerColumn: NSScrollView {
     func clicked(_ i: Int, double: Bool) {
         guard let dir, let item = item(i) else { return }
         let url = dir.appendingPathComponent(item.name)
-        if item.isDir && !(url.pathExtension == "app") {
+        if item.isDir && !isPackage(item) {
             onOpenFolder?(url)
         } else if double {
             NSWorkspace.shared.open(url)
@@ -104,6 +108,18 @@ final class MillerColumn: NSScrollView {
         // the divider at its right (`border_r_1`)
         Palette.of(self).divider.setFill()
         NSRect(x: bounds.maxX - 1, y: 0, width: 1, height: bounds.height).fill()
+    }
+}
+
+/// The divider at the right of the open folder's column (the list itself draws none; its
+/// side columns draw their own). A view of its own, so it stays put while the list scrolls.
+@MainActor
+final class MillerDivider: NSView {
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func draw(_ dirtyRect: NSRect) {
+        Palette.of(self).divider.setFill()
+        bounds.fill()
     }
 }
 
@@ -145,7 +161,7 @@ final class MillerRows: HoverView {
             if let image = column.icon?(item, path) {
                 image.draw(in: NSRect(x: r.minX + 8, y: r.midY - 8, width: 16, height: 16), from: .zero, operation: .sourceOver, fraction: item.hidden || Clipboard.isCut(path) ? 0.5 : 1, respectFlipped: true, hints: nil)
             }
-            let chevron = item.isDir && !item.name.hasSuffix(".app")
+            let chevron = item.isDir && !column.isPackage(item)
             let font = on ? Metrics.textSmMedium : Metrics.textSm
             Draw.text(item.name, in: NSRect(x: r.minX + 32, y: r.minY, width: r.width - 32 - (chevron ? 24 : 8), height: r.height), font: font, color: on ? p.text : p.textSecondary)
             if chevron { Draw.icon("chevron-right", in: NSRect(x: r.maxX - 20, y: r.minY, width: 12, height: r.height), size: 12, color: p.textTertiary) }
@@ -159,7 +175,7 @@ final class MillerRows: HoverView {
 
     override func otherMouseUp(with event: NSEvent) {
         guard event.buttonNumber == 2, let column, let i = index(at: convert(event.locationInWindow, from: nil)), let dir = column.dir, let item = column.item(i),
-            item.isDir, !item.name.hasSuffix(".app")
+            item.isDir, !column.isPackage(item)
         else { return }
         column.onOpenInNewTab?(dir.appendingPathComponent(item.name))
     }
@@ -167,6 +183,6 @@ final class MillerRows: HoverView {
     /// A right click in another column opens that item's menu.
     override func menu(for event: NSEvent) -> NSMenu? {
         guard let column, let i = index(at: convert(event.locationInWindow, from: nil)), let dir = column.dir, let item = column.item(i) else { return nil }
-        return column.onMenu?(dir.appendingPathComponent(item.name), item.isDir && !item.name.hasSuffix(".app"))
+        return column.onMenu?(dir.appendingPathComponent(item.name), item.isDir, column.isPackage(item))
     }
 }
