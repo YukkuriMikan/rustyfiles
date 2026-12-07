@@ -15,6 +15,8 @@
 //! The `$I` format (version 2, Windows 10 and later): 8 bytes version (2), 8 bytes size in bytes, 8 bytes deletion time (FILETIME,
 //! UTC), 4 bytes the path's length in UTF-16 units with its ending NUL, then the path in UTF-16 with that NUL.
 
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -64,17 +66,22 @@ fn size_of(p: &Path) -> u64 {
     if !m.is_dir() {
         return m.len();
     }
-    let mut total = 0;
+    if m.file_attributes() & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+        return 0;
+    }
+    let mut total = 0u64;
     let mut stack = vec![p.to_path_buf()];
     while let Some(dir) = stack.pop() {
         let Ok(rd) = std::fs::read_dir(&dir) else { continue };
         for e in rd.flatten() {
             // (on Windows the entry's metadata comes from the directory listing itself: no extra call per file)
             let Ok(m) = e.metadata() else { continue };
-            if m.is_dir() && !m.file_type().is_symlink() {
-                stack.push(e.path());
+            if m.is_dir() {
+                if m.file_attributes() & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT.0 == 0 {
+                    stack.push(e.path());
+                }
             } else {
-                total += m.len();
+                total = total.saturating_add(m.len());
             }
         }
     }
@@ -94,6 +101,63 @@ fn is_ntfs(root: &str) -> bool {
     let mut fs = [0u16; 32];
     unsafe { GetVolumeInformationW(PCWSTR(w.as_ptr()), None, None, None, None, Some(&mut fs)) }.is_ok()
         && String::from_utf16_lossy(&fs[..fs.iter().position(|&c| c == 0).unwrap_or(0)]).eq_ignore_ascii_case("NTFS")
+}
+
+/// Only compare a selection with a known, configured limit on the volume that actually contains it.
+/// Windows can evict older entries, so a full bin by itself is not a reason to offer permanent deletion.
+pub struct RecycleSelection {
+    pub recyclable: Vec<PathBuf>,
+    pub oversized: Vec<PathBuf>,
+    pub exceeded: Vec<(String, u64, u64)>,
+    pub sizes: HashMap<PathBuf, u64>,
+}
+
+pub fn check_selection(paths: Vec<PathBuf>) -> RecycleSelection {
+    use windows::Win32::Storage::FileSystem::GetVolumePathNameW;
+    let mut limits = HashMap::new();
+    classify_selection(paths, |p| {
+        let root = drive_root(p)?;
+        let limit = *limits.entry(root.clone()).or_insert_with(|| {
+            if !crate::organize::on_fixed_drive(Path::new(&root)) { return None; }
+            let settings = crate::organize::bin_settings(Path::new(&root));
+            settings.max_bytes.filter(|_| !settings.disabled)
+        });
+        let limit = limit?;
+        let parent = long_path(p.parent()?);
+        let mut mount = [0u16; 512];
+        unsafe { GetVolumePathNameW(PCWSTR(parent.as_ptr()), &mut mount) }.ok()?;
+        let mount = crate::wide::from_wide(&mount);
+        if !mount.strip_prefix(r"\\?\").unwrap_or(&mount).eq_ignore_ascii_case(&root) { return None; }
+        Some((root, limit, size_of(p)))
+    })
+}
+
+fn classify_selection(paths: Vec<PathBuf>, mut measure: impl FnMut(&Path) -> Option<(String, u64, u64)>) -> RecycleSelection {
+    let selected: HashSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
+    let mut groups = BTreeMap::new();
+    let mut sizes = HashMap::new();
+    let mut roots = Vec::with_capacity(paths.len());
+    for p in &paths {
+        let Some((root, limit, size)) = measure(p) else {
+            roots.push(None);
+            continue;
+        };
+        let (total, _) = groups.entry(root.clone()).or_insert((0u64, limit));
+        // Search results can include a directory and its contents. Counting both could offer
+        // permanent deletion even though the whole selection fits in the bin.
+        if sizes.insert(p.clone(), size).is_none() && !p.ancestors().skip(1).any(|parent| selected.contains(parent)) {
+            *total = total.saturating_add(size);
+        }
+        roots.push(Some(root));
+    }
+    groups.retain(|_, (total, limit)| total > limit);
+    let mut recyclable = Vec::new();
+    let mut oversized = Vec::new();
+    for (p, root) in paths.into_iter().zip(roots) {
+        if root.is_some_and(|r| groups.contains_key(&r)) { oversized.push(p); } else { recyclable.push(p); }
+    }
+    let exceeded = groups.into_iter().map(|(root, (total, limit))| (root, total, limit)).collect();
+    RecycleSelection { recyclable, oversized, exceeded, sizes }
 }
 
 /// Bytes already in the bin of the drive `root`.
@@ -127,6 +191,11 @@ fn owned_by_user_or_system(owner: Option<&str>, user: &str) -> bool {
 /// Each item done is added to `tracker.results` as (original, its `$R` path), as the engine does. Nothing at all is done (all of
 /// `paths` come back) when the drive or the bin is not one this way is sure for.
 pub fn recycle(paths: &[PathBuf], tracker: &Arc<Tracker>) -> Vec<PathBuf> {
+    recycle_measured(paths, tracker, &HashMap::new())
+}
+
+/// Reuse the selection's measurements when the app has already checked the bin's limit.
+pub fn recycle_measured(paths: &[PathBuf], tracker: &Arc<Tracker>, measured: &HashMap<PathBuf, u64>) -> Vec<PathBuf> {
     let all = || paths.to_vec();
     let Some(root) = paths.first().and_then(|p| drive_root(p)) else { return all() };
     if paths.iter().any(|p| drive_root(p).as_deref() != Some(root.as_str())) || !crate::organize::on_fixed_drive(Path::new(&root)) || !is_ntfs(&root) {
@@ -150,10 +219,10 @@ pub fn recycle(paths: &[PathBuf], tracker: &Arc<Tracker>) -> Vec<PathBuf> {
     if paths.iter().any(|p| p.to_string_lossy().to_lowercase().starts_with(&bin_lower) || p.parent().is_none()) {
         return all();
     }
-    let sizes: Vec<u64> = paths.iter().map(|p| size_of(p)).collect();
+    let sizes: Vec<u64> = paths.iter().map(|p| measured.get(p).copied().unwrap_or_else(|| size_of(p))).collect();
     let settings = crate::organize::bin_settings(Path::new(&root));
     let Some(already) = bin_size(&root) else { return all() };
-    if !crate::organize::bin_accepts(settings, already + sizes.iter().sum::<u64>()) {
+    if !crate::organize::bin_accepts(settings, sizes.iter().copied().fold(already, u64::saturating_add)) {
         return all();
     }
 
@@ -297,6 +366,28 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn only_offer_permanent_deletion_for_selections_over_their_own_volumes_limit() {
+        let paths = ["D:\\first", "E:\\exact", "D:\\second", r"\\server\share\file"].map(PathBuf::from);
+        let plan = classify_selection(paths.to_vec(), |p| {
+            let root = drive_root(p)?;
+            let size = if root == "E:\\" { 50 } else { 26 };
+            Some((root, 50, size))
+        });
+        assert_eq!(plan.oversized, [paths[0].clone(), paths[2].clone()]);
+        assert_eq!(plan.recyclable, [paths[1].clone(), paths[3].clone()]);
+        assert_eq!(plan.exceeded, [("D:\\".into(), 52, 50)]);
+        assert_eq!(plan.sizes.len(), 3);
+    }
+
+    #[test]
+    fn overlapping_search_results_are_only_counted_once() {
+        let paths = [r"D:\folder\file", r"D:\folder", r"D:\folder"].map(PathBuf::from);
+        let plan = classify_selection(paths.to_vec(), |_| Some((r"D:\".into(), 50, 30)));
+        assert!(plan.oversized.is_empty());
+        assert_eq!(plan.recyclable, paths);
+    }
 
     /// The record as Windows writes it: version 2, the size, the time, the length with the NUL, the path with the NUL.
     #[test]

@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
 use windows::Win32::UI::Shell::{
     FILEOPERATION_FLAGS, FOF_ALLOWUNDO, FOF_NOCONFIRMMKDIR, FOF_NOERRORUI, FOF_RENAMEONCOLLISION, FOFX_ADDUNDORECORD,
-    FOFX_RECYCLEONDELETE, FileOperation, IFileOperation, IShellItem, SHCreateItemFromParsingName,
+    FOF_WANTNUKEWARNING, FOFX_RECYCLEONDELETE, FileOperation, IFileOperation, IShellItem, SHCreateItemFromParsingName,
 };
 use windows::core::PCWSTR;
 
@@ -159,7 +159,16 @@ fn quietly(
         tracker.failures.lock().unwrap().clear();
         let r = run(&items, FOF_NOERRORUI.0 as u32, tracker.clone());
         let failures = std::mem::take(&mut *tracker.failures.lock().unwrap());
-        if failures.is_empty() || tracker.cancel.load(Ordering::Relaxed) {
+        // A shell confirmation can be cancelled independently of the Status Center. Retrying
+        // that result would start the same delete or move again after the user stopped it.
+        let cancelled = |hr: HRESULT| hr == windows::Win32::UI::Shell::COPYENGINE_E_USER_CANCELLED
+            || hr == windows::Win32::Foundation::ERROR_CANCELLED.to_hresult() || hr == E_ABORT;
+        if tracker.cancel.load(Ordering::Relaxed) || failures.iter().any(|(hr, _)| cancelled(*hr))
+            || r.as_ref().err().and_then(|e| e.downcast_ref::<windows::core::Error>()).is_some_and(|e| cancelled(e.code()))
+        {
+            return Ok(false);
+        }
+        if failures.is_empty() {
             return r;
         }
         let left: Vec<PathBuf> = items.iter().filter(|p| std::fs::symlink_metadata(p).is_ok()).cloned().collect();
@@ -182,13 +191,16 @@ fn quietly(
 
 /// Delete to the recycle bin (`permanent = false`) or permanently (Windows asks for confirmation).
 pub fn delete(paths: &[PathBuf], permanent: bool) -> anyhow::Result<bool> {
-    let flags = if permanent { 0 } else { FOF_ALLOWUNDO.0 as u32 | FOFX_RECYCLEONDELETE.0 | FOFX_ADDUNDORECORD.0 };
-    delete_through_engine(paths, permanent, flags, quiet_tracker())
+    delete_through_engine(paths, permanent, 0, quiet_tracker())
 }
 
 /// The engine part of every delete. With no shell: a permanent delete is our own parallel delete alone (what it cannot remove is an
 /// error that says so), the Recycle Bin is refused.
 fn delete_through_engine(paths: &[PathBuf], permanent: bool, flags: u32, tracker: Arc<Tracker>) -> anyhow::Result<bool> {
+    // Keep the shell's own warning for locations whose recycling policy only Windows knows.
+    let flags = if permanent { flags } else {
+        flags | FOF_ALLOWUNDO.0 as u32 | FOFX_RECYCLEONDELETE.0 | FOFX_ADDUNDORECORD.0 | FOF_WANTNUKEWARNING.0 as u32
+    };
     let op_kind = if permanent { Op::PermanentDelete } else { Op::RecycleDelete };
     if guard::plan(op_kind, guard::shell_present()) == Plan::Own {
         let threads = crate::fastdelete::threads_for(paths);
@@ -549,14 +561,26 @@ pub fn transfer_tracked(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tr
 
 /// `delete` with in-app progress.
 pub fn delete_tracked(paths: &[PathBuf], permanent: bool, tracker: Arc<Tracker>) -> anyhow::Result<bool> {
-    let mut flags = if permanent { 0 } else { FOF_ALLOWUNDO.0 as u32 | FOFX_RECYCLEONDELETE.0 | FOFX_ADDUNDORECORD.0 };
-    flags |= FOF_SILENT.0 as u32;
-    delete_through_engine(paths, permanent, flags, tracker)
+    delete_through_engine(paths, permanent, FOF_SILENT.0 as u32, tracker)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancelling_a_shell_delete_never_requeues_the_remaining_selection() {
+        let dir = std::env::current_dir().unwrap();
+        let paths = vec![dir.join("src"), dir.join("Cargo.toml")];
+        let calls = std::cell::Cell::new(0);
+        let result = quietly(paths, Held::Delete, quiet_tracker(), |_, _, tracker| {
+            calls.set(calls.get() + 1);
+            tracker.failures.lock().unwrap().push((windows::Win32::UI::Shell::COPYENGINE_E_USER_CANCELLED, None));
+            Ok(false)
+        });
+        assert!(!result.unwrap());
+        assert_eq!(calls.get(), 1);
+    }
 
     #[test]
     fn unique() {

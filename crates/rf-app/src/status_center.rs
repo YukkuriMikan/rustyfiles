@@ -1654,6 +1654,41 @@ fn short_name(name: &str, most: usize) -> String {
 }
 
 pub fn delete_ex(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent: bool, record: bool) {
+    if permanent {
+        delete_prepared(cx, paths, true, record, Default::default());
+        return;
+    }
+    let main = crate::workspace::main_windows(cx);
+    let origin = cx.active_window().filter(|w| main.iter().any(|m| m.window_id() == w.window_id())).or_else(|| main.first().copied()).or_else(|| cx.active_window());
+    let check = cx.background_spawn(async move { rf_win::fastrecycle::check_selection(paths) });
+    cx.spawn(async move |cx| {
+        let plan = check.await;
+        if !plan.oversized.is_empty() {
+            let Some(w) = origin else { return };
+            let details = plan.exceeded.iter().map(|(drive, total, limit)| {
+                format!("{drive}   {} {}  >  {} {}", t!("Seçili"), rf_core::format::size(*total), t!("Geri Dönüşüm Kutusu"), rf_core::format::size(*limit))
+            }).collect::<Vec<_>>().join("\n");
+            let message = format!("{}\n{details}\n\n{} {}\n{}", t!("Geri Dönüşüm Kutusu'na gönderilemedi"), named(&plan.oversized), t!("geri alınamayacak şekilde silinecek."), t!("Bu işlem geri alınamaz."));
+            let answer = w.update(cx, |_, window, cx| {
+                use crate::prompt::Kind;
+                crate::prompt::pick_rich(t!("Kalıcı olarak silinsin mi?"), message, None,
+                    vec![(t!("Kalıcı olarak sil").into(), Kind::Danger), (t!("İptal").into(), Kind::Primary)], window, cx)
+            });
+            let Ok(answer) = answer else { return };
+            if answer.await != Ok(0) { return; }
+        }
+        cx.update(|cx| {
+            if !plan.oversized.is_empty() {
+                delete_prepared(cx, plan.oversized, true, record, Default::default());
+            }
+            if !plan.recyclable.is_empty() {
+                delete_prepared(cx, plan.recyclable, false, record, plan.sizes);
+            }
+        });
+    }).detach();
+}
+
+fn delete_prepared(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent: bool, record: bool, sizes: std::collections::HashMap<std::path::PathBuf, u64>) {
     let ready = crate::workspace::release_paths(&paths, cx);
     // a pinned folder that is deleted leaves the sidebar (its question was answered before this)
     for p in &paths {
@@ -1685,7 +1720,7 @@ pub fn delete_ex(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent: bool, 
         } else if !permanent && fast_bin {
             // the Recycle Bin by renaming where that is sure (rf_win::fastrecycle: 20,000 files in a moment instead of ~47 s); the
             // rest, and every case it is not sure of, through Windows' engine as before
-            let rest = rf_win::fastrecycle::recycle(&paths, &t);
+            let rest = rf_win::fastrecycle::recycle_measured(&paths, &t, &sizes);
             if rest.is_empty() { Ok(true) } else { fileops::delete_tracked(&rest, false, t.clone()) }
         } else {
             fileops::delete_tracked(&paths, permanent, t.clone())
