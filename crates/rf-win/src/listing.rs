@@ -6,7 +6,7 @@ use windows::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, ERROR_PATH_NOT_FOUND, GetLastError,
 };
 use windows::Win32::Storage::FileSystem::{
-    FIND_FIRST_EX_LARGE_FETCH, FindClose, FindExInfoBasic, FindExSearchNameMatch, FindFirstFileExW,
+    FIND_FIRST_EX_LARGE_FETCH, FindClose, FindExInfoBasic, FindExSearchLimitToDirectories, FindExSearchNameMatch, FindFirstFileExW,
     FindNextFileW, WIN32_FIND_DATAW,
 };
 use windows::core::PCWSTR;
@@ -123,6 +123,39 @@ pub fn list_dir(
     result.map(|_| total)
 }
 
+/// Whether the folder `dir` holds at least one folder, by its first entries only: `Some(false)` when it surely holds none (the folder
+/// tree then shows no arrow on it, as Explorer's, discussion 1232), `None` when it can't be told (no access, gone, a name the call
+/// refuses). Stops at the first folder it meets; `FindExSearchLimitToDirectories` only lets the file system skip files where it
+/// can, so every entry is still looked at.
+pub fn has_subfolder(dir: &Path) -> Option<bool> {
+    let mut pattern = long_path(&dir.join("*"));
+    if pattern.last() != Some(&0) {
+        pattern.push(0);
+    }
+    let mut data = WIN32_FIND_DATAW::default();
+    let handle = unsafe {
+        FindFirstFileExW(PCWSTR(pattern.as_ptr()), FindExInfoBasic, &mut data as *mut _ as *mut _, FindExSearchLimitToDirectories, None, FIND_FIRST_EX_LARGE_FETCH)
+    }
+    .ok()?;
+    let mut found = false;
+    loop {
+        if data.dwFileAttributes & attrs::DIRECTORY != 0 {
+            let name = from_wide(&data.cFileName);
+            if name != "." && name != ".." {
+                found = true;
+                break;
+            }
+        }
+        if unsafe { FindNextFileW(handle, &mut data) }.is_err() {
+            break;
+        }
+    }
+    unsafe {
+        let _ = FindClose(handle);
+    }
+    Some(found)
+}
+
 /// The entry `name` in `dir` as [`list_dir`] would list it (the same source, the same fields):
 /// `Ok(None)` when there is no such entry (deleted, renamed away), `Err` when it can't be told
 /// (no access, the folder itself gone…). The name comes back as the disk spells it.
@@ -190,6 +223,21 @@ fn is_link_tag(tag: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_with_files_only_has_no_subfolder() {
+        let dir = std::env::temp_dir().join(format!("rf-subfolder-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("leaf")).unwrap();
+        std::fs::write(dir.join("leaf").join("a.txt"), b"x").unwrap();
+        std::fs::create_dir_all(dir.join("branch").join("inner")).unwrap();
+        std::fs::create_dir_all(dir.join("empty")).unwrap();
+        assert_eq!(has_subfolder(&dir.join("leaf")), Some(false), "files only");
+        assert_eq!(has_subfolder(&dir.join("empty")), Some(false));
+        assert_eq!(has_subfolder(&dir.join("branch")), Some(true));
+        assert_eq!(has_subfolder(&dir.join("gone")), None, "can't be told");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// A junction is listed as a link; the plain folder beside it is not (issue 50). A junction needs no rights to make, unlike a
     /// symbolic link.

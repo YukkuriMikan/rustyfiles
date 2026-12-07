@@ -37,6 +37,11 @@ pub fn set_enabled(on: bool) {
     ENABLED.store(on, Ordering::Relaxed);
 }
 
+/// Whether the own-thumbnail setting is on (the other own thumbnail makers of this crate follow it).
+pub(crate) fn enabled() -> bool {
+    ENABLED.load(Ordering::Relaxed)
+}
+
 /// Whether a file of this name may carry a preview this module reads (by its extension only: nothing is opened).
 pub fn handles(path: &Path) -> bool {
     ENABLED.load(Ordering::Relaxed)
@@ -195,7 +200,7 @@ impl<'a> Tiff<'a> {
 }
 
 /// The orientation (tag 0x0112) the first directory of a TIFF block states, when it is one of the eight.
-fn tiff_orientation(t: &[u8]) -> Option<u8> {
+pub(crate) fn tiff_orientation(t: &[u8]) -> Option<u8> {
     let tiff = Tiff::new(t)?;
     let ifd = tiff.u32(4)? as usize;
     let (_, at) = tiff.entries(ifd).into_iter().find(|(tag, _)| *tag == 0x0112)?;
@@ -239,8 +244,12 @@ fn tiff_jpegs(t: &[u8]) -> Vec<(usize, usize)> {
     out
 }
 
-/// (offset, length) of each picture but the first in a Multi-Picture block's entry list (tag 0xB002), offsets from the block's
-/// own TIFF header. The first entry is the picture itself (offset 0).
+/// (offset, length) of each preview in a Multi-Picture block's entry list (tag 0xB002), offsets from the block's own TIFF header.
+/// The first entry is the picture itself (offset 0).
+///
+/// Only entries whose type is a large thumbnail (CIPA DC-007: 0x010001, 0x010002) are previews. An Ultra HDR photo has a second
+/// entry of an undefined type (0) that is its gain map: a grey picture of the same shape, which was taken as the thumbnail. Other
+/// types (a panorama's frames, a 3D picture's other view) are not previews either.
 fn mp_entries(t: &[u8]) -> Vec<(usize, usize)> {
     let Some(tiff) = Tiff::new(t) else { return Vec::new() };
     let ifd = tiff.u32(4).unwrap_or(0) as usize;
@@ -251,8 +260,9 @@ fn mp_entries(t: &[u8]) -> Vec<(usize, usize)> {
         }
         let (count, list) = (tiff.u32(at + 4).unwrap_or(0) as usize, tiff.u32(at + 8).unwrap_or(0) as usize);
         for k in 0..(count / 16).min(16) {
+            let kind = tiff.u32(list + k * 16).unwrap_or(0) & 0x00FF_FFFF;
             let (size, offset) = (tiff.u32(list + k * 16 + 4).unwrap_or(0) as usize, tiff.u32(list + k * 16 + 8).unwrap_or(0) as usize);
-            if offset != 0 && size != 0 {
+            if matches!(kind, 0x01_0001 | 0x01_0002) && offset != 0 && size != 0 {
                 out.push((offset, size));
             }
         }
@@ -345,9 +355,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(p.parent().unwrap());
     }
 
-    /// A camera JPEG: the Multi-Picture block after the EXIF block names the preview that follows the main picture.
-    #[test]
-    fn a_jpegs_multi_picture_preview_is_found() {
+    /// A JPEG whose Multi-Picture block names the main picture, then a second picture of the given MP type that follows it.
+    fn multi_picture_jpeg(second_kind: u32) -> Vec<u8> {
         let main = halves_jpeg(96, 64);
         let preview = halves_jpeg(1616, 1080);
         // APP2 "MPF\0" + a TIFF block with one entry 0xB002 (two 16-byte records at offset 26: the main picture, then the preview)
@@ -363,8 +372,8 @@ mod tests {
         // the preview's offset is counted from the MPF block's TIFF header, which begins 8 bytes into the segment (after SOI)
         let mpf_base = 2 + 8;
         let preview_at = 2 + 2 + seg_len + (main.len() - 2);
-        for (size, offset) in [(main.len() as u32, 0u32), (preview.len() as u32, (preview_at - mpf_base) as u32)] {
-            mpf.extend_from_slice(&0u32.to_le_bytes());
+        for (kind, size, offset) in [(0x03_0000u32, main.len() as u32, 0u32), (second_kind, preview.len() as u32, (preview_at - mpf_base) as u32)] {
+            mpf.extend_from_slice(&kind.to_le_bytes());
             mpf.extend_from_slice(&size.to_le_bytes());
             mpf.extend_from_slice(&offset.to_le_bytes());
             mpf.extend_from_slice(&0u32.to_le_bytes());
@@ -376,9 +385,23 @@ mod tests {
         file.extend_from_slice(&main[2..]);
         assert_eq!(file.len(), preview_at);
         file.extend_from_slice(&preview);
-        let p = temp("camera.jpg", &file);
+        file
+    }
+
+    /// A camera JPEG: the Multi-Picture block after the EXIF block names the preview that follows the main picture.
+    #[test]
+    fn a_jpegs_multi_picture_preview_is_found() {
+        let p = temp("camera.jpg", &multi_picture_jpeg(0x01_0002));
         let b = thumbnail(&p, 256).expect("the preview after the main picture");
         assert_eq!((b.width, b.height), (256, 171));
+        let _ = std::fs::remove_dir_all(p.parent().unwrap());
+    }
+
+    /// An Ultra HDR photo: the second picture of its Multi-Picture block is the gain map (type 0), not a preview.
+    #[test]
+    fn an_ultra_hdr_gain_map_is_not_taken_for_a_preview() {
+        let p = temp("ultrahdr.jpg", &multi_picture_jpeg(0));
+        assert!(thumbnail(&p, 256).is_none(), "the shell makes the thumbnail from the picture itself");
         let _ = std::fs::remove_dir_all(p.parent().unwrap());
     }
 

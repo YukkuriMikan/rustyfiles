@@ -9,7 +9,7 @@ use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 
 use crate::i18n::tx;
-use crate::program_launch::{accepts_program, launch, launch_error, split_arguments};
+use crate::program_launch::{Arg, accepts_program, launch, launch_error, split_arguments};
 use crate::settings::{self, Settings};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,24 +54,21 @@ impl QuickCommand {
         Path::new(&path).is_absolute().then_some(path)
     }
 
-    fn arguments(&self, folder: Option<&Path>, selected: &[PathBuf]) -> anyhow::Result<(Vec<OsString>, bool)> {
+    fn arguments(&self, folder: Option<&Path>, selected: &[PathBuf]) -> anyhow::Result<Vec<Arg>> {
         let mut arguments = Vec::new();
-        let mut uses_paths = false;
         for token in split_arguments(&self.arguments)? {
             match token.to_str() {
                 Some("{folder}") => {
-                    uses_paths = true;
-                    arguments.push(folder.ok_or_else(|| anyhow::anyhow!("{}", tx("Önce bir klasör açın.", "Open a folder first.")))?.as_os_str().to_owned());
+                    arguments.push(Arg::Path(folder.ok_or_else(|| anyhow::anyhow!("{}", tx("Önce bir klasör açın.", "Open a folder first.")))?.as_os_str().to_owned()));
                 }
                 Some("{selection}" | "%sel%") => {
-                    uses_paths = true;
                     anyhow::ensure!(!selected.is_empty(), "{}", tx("Önce dosyaları seçin.", "Select files first."));
-                    arguments.extend(selected.iter().map(|p| p.as_os_str().to_owned()));
+                    arguments.extend(selected.iter().map(|p| Arg::Path(p.as_os_str().to_owned())));
                 }
-                _ => arguments.push(token),
+                _ => arguments.push(Arg::Text(token)),
             }
         }
-        Ok((arguments, uses_paths))
+        Ok(arguments)
     }
 }
 
@@ -85,7 +82,7 @@ fn valid_program(program: &str) -> bool {
 }
 
 pub(crate) fn run(command: QuickCommand, folder: Option<PathBuf>, selection: Vec<PathBuf>, window: &mut Window, cx: &mut App) {
-    let (arguments, uses_paths) = match command.arguments(folder.as_deref(), &selection) {
+    let arguments = match command.arguments(folder.as_deref(), &selection) {
         Ok(args) => args,
         Err(err) => return launch_error(err, window, cx),
     };
@@ -102,7 +99,7 @@ pub(crate) fn run(command: QuickCommand, folder: Option<PathBuf>, selection: Vec
                 rf_win::runfind::find(&[line], Path::new(""))
                     .ok_or_else(|| anyhow::anyhow!("{}", tx("Program bulunamadı.", "Program not found.")))?.exe
             };
-            launch(exe, arguments, uses_paths, folder)
+            launch(exe, arguments, folder)
         };
         let _ = tx_result.send(run());
     });
@@ -252,7 +249,7 @@ mod tests {
     use std::ffi::OsString;
     use std::path::Path;
 
-    use super::{QuickCommand, valid_program};
+    use super::{Arg, QuickCommand, valid_program};
 
     #[test]
     fn an_icon_only_command_does_not_require_a_button_label() {
@@ -276,7 +273,7 @@ mod tests {
         assert!(!command.in_menu);
         assert_eq!(command.icon_path(), Some(format!(r"{}\notepad.exe", std::env::var("SystemRoot").unwrap())));
         let path = Path::new(r"C:\A folder\file.txt").to_path_buf();
-        assert_eq!(command.arguments(None, std::slice::from_ref(&path)).unwrap(), (vec![path.into_os_string()], true));
+        assert_eq!(command.arguments(None, std::slice::from_ref(&path)).unwrap(), vec![Arg::Path(path.into_os_string())]);
     }
 
     #[test]
@@ -284,10 +281,14 @@ mod tests {
         let command = QuickCommand { label: "Tool".into(), program: "tool.exe".into(), arguments: r#"--name "two words" {folder} {selection}"#.into(), icon: None, tooltip: String::new(), in_menu: false };
         let folder = Path::new(r"C:\A folder\");
         let files = [folder.join("one & two.txt"), folder.join("три.txt")];
-        let (arguments, uses_paths) = command.arguments(Some(folder), &files).unwrap();
-        assert!(uses_paths);
-        assert_eq!(arguments,
-            [OsString::from("--name"), OsString::from("two words"), folder.as_os_str().to_owned(), files[0].clone().into_os_string(), files[1].clone().into_os_string()]);
+        let arguments = command.arguments(Some(folder), &files).unwrap();
+        assert_eq!(arguments, [
+            Arg::Text(OsString::from("--name")),
+            Arg::Text(OsString::from("two words")),
+            Arg::Path(folder.as_os_str().to_owned()),
+            Arg::Path(files[0].clone().into_os_string()),
+            Arg::Path(files[1].clone().into_os_string()),
+        ]);
         assert!(command.arguments(Some(folder), &[]).is_err());
         assert!(command.arguments(None, &files).is_err());
     }

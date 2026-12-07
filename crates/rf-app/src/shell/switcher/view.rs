@@ -91,26 +91,7 @@ pub struct SwitcherView {
     been_active: bool,
     /// Closing has been asked for; further keys and clicks do nothing.
     closing: bool,
-    /// Where the pointer rested (screen px) when the switcher opened or when a key last moved the selection, and whether it has
-    /// gone away from there since. A card is chosen by hovering only once the pointer has really gone somewhere. WHY, twice:
-    /// (issue 431: "the card under the pointer is selected instead of the most recent previous window") Windows tells a window
-    /// that appears under a still pointer that the mouse moved over it, so the card under it took the selection although the mouse
-    /// was never touched; and (reported on Discord, 2026-12-04: "when i try to switch tab with keyboard it always got interrupted
-    /// by mouse") a hand resting on the mouse moves it a pixel or two, which counted as a move and took the selection away from
-    /// the keys in the middle of Alt+Tab. So a move has to be longer than `POINTER_SLACK`, and each step by a key starts the
-    /// measure anew from where the pointer is then.
-    pointer_rest: Option<(i32, i32)>,
-    pointer_free: bool,
     _subs: Vec<gpui_kit::Subscription>,
-}
-
-/// How far (px at 100 % scale, along either axis) the pointer may drift from where it rested and still count as resting: more than
-/// a hand lying on the mouse moves it, far less than the way to another card.
-const POINTER_SLACK: f32 = 12.0;
-
-/// Whether the pointer still rests where it did (`None` for either: it cannot be told, so it counts as moved).
-fn pointer_rests(rest: Option<(i32, i32)>, now: Option<(i32, i32)>, slack: i32) -> bool {
-    matches!((rest, now), (Some(a), Some(b)) if (a.0 - b.0).abs() <= slack && (a.1 - b.1).abs() <= slack)
 }
 
 impl SwitcherView {
@@ -154,8 +135,6 @@ impl SwitcherView {
             focus: cx.focus_handle(),
             been_active: false,
             closing: false,
-            pointer_rest: rf_win::dock::panel::cursor(),
-            pointer_free: false,
             _subs: vec![sub],
         }
     }
@@ -290,9 +269,6 @@ impl SwitcherView {
         match self.session.apply(effect) {
             Step::Nothing => {}
             Step::Redraw => {
-                // a key moved the selection: the pointer has to go somewhere again before hovering takes it back
-                self.pointer_rest = rf_win::dock::panel::cursor();
-                self.pointer_free = false;
                 cx.notify();
             }
             Step::Choose(hwnd) => self.finish(Closing::Chosen(hwnd), cx),
@@ -352,19 +328,6 @@ impl SwitcherView {
         }
         if reaction.swallow {
             cx.stop_propagation();
-        }
-    }
-
-    fn hover(&mut self, i: usize, cx: &mut Context<Self>) {
-        if !self.pointer_free {
-            let slack = (POINTER_SLACK * self.layout.scale).round() as i32;
-            if pointer_rests(self.pointer_rest, rf_win::dock::panel::cursor(), slack) {
-                return;
-            }
-            self.pointer_free = true;
-        }
-        if !self.closing && self.session.hover(i) == Step::Redraw {
-            cx.notify();
         }
     }
 
@@ -448,7 +411,7 @@ impl Render for SwitcherView {
                 .gap(px(6.))
                 .child(div().size(lg(icon_side)).flex_shrink_0().when_some(icon, |d, img| d.child(gpui_kit::img(img).size(lg(icon_side)))))
                 .child(div().flex_1().min_w_0().truncate().text_size(px(font)).child(title))
-                // The close button, in the card's upper right corner, on the selected card (which is the one under the pointer).
+                // The close button, in the card's upper right corner, on the selected card and on the card under the pointer.
                 // Its room is kept on every card, so that a title does not move when the selection does.
                 .child(
                     div()
@@ -459,17 +422,17 @@ impl Render for SwitcherView {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .when(is_selected, |d| {
-                            d.text_color(theme.text_secondary)
-                                .hover(|s| s.bg(theme.danger).text_color(gpui_kit::white()))
-                                .child(gpui_kit::component::Icon::new(gpui_kit::assets::IconName::X).size(lg((icon_side * 7 / 10).max(8))))
-                                // (the card's own click chooses the window: the press and the click end here)
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.close_card(i, cx);
-                                }))
-                        }),
+                        .opacity(if is_selected { 1.0 } else { 0.0 })
+                        .group_hover("switcher-card", |s| s.opacity(1.0))
+                        .text_color(theme.text_secondary)
+                        .hover(|s| s.bg(theme.danger).text_color(gpui_kit::white()))
+                        .child(gpui_kit::component::Icon::new(gpui_kit::assets::IconName::X).size(lg((icon_side * 7 / 10).max(8))))
+                        // (the card's own click chooses the window: the press and the click end here)
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.close_card(i, cx);
+                        })),
                 );
             root = root.child(
                 div()
@@ -481,8 +444,11 @@ impl Render for SwitcherView {
                     .h(lg(card.height()))
                     .rounded(px(12.))
                     .bg(if is_selected { with_alpha(theme.accent, 0.22) } else { wash })
+                    .group("switcher-card")
+                    // the pointer only lights a card up; the selection is the keys' (Discord, 2026-12-06: "while switching it keeps
+                    // interrupted by the mouse, while default explorer don't do that"), a click chooses
+                    .when(!is_selected, |d| d.hover(|s| s.bg(with_alpha(theme.accent, 0.10))))
                     .cursor_pointer()
-                    .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| this.hover(i, cx)))
                     .on_click(cx.listener(move |this, _, _, cx| this.click(i, cx)))
                     .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, _, cx| this.close_card(i, cx)))
                     .child(picture_box)
@@ -493,27 +459,5 @@ impl Render for SwitcherView {
             );
         }
         root.into_any_element()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::pointer_rests;
-
-    #[test]
-    fn a_card_under_a_pointer_that_never_moved_is_not_chosen_by_hovering() {
-        assert!(pointer_rests(Some((800, 500)), Some((800, 500)), 12), "the window appeared under a still pointer");
-        assert!(!pointer_rests(None, Some((800, 500)), 12), "unknown at the start: hovering works as before");
-        assert!(!pointer_rests(Some((800, 500)), None, 12));
-    }
-
-    /// A hand lying on the mouse moves the pointer a little: that is not a choice. Going on towards a card is.
-    #[test]
-    fn a_pointer_that_only_trembles_is_resting_and_one_that_goes_somewhere_is_not() {
-        assert!(pointer_rests(Some((800, 500)), Some((803, 498)), 12), "a pixel or two");
-        assert!(pointer_rests(Some((800, 500)), Some((788, 512)), 12), "up to the slack, either way");
-        assert!(!pointer_rests(Some((800, 500)), Some((813, 500)), 12), "past the slack, across");
-        assert!(!pointer_rests(Some((800, 500)), Some((800, 487)), 12), "past the slack, up");
-        assert!(!pointer_rests(Some((800, 500)), Some((801, 500)), 0), "with no slack any move counts");
     }
 }

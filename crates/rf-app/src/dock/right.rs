@@ -221,6 +221,13 @@ impl RightIsland {
     /// The drives were read (by this island's own look every few seconds): kept where the panel reads them too, and when they
     /// changed the island's width and picture follow.
     fn set_drives(&mut self, drives: Vec<(char, String)>, cx: &mut Context<Self>) {
+        // a drive that came after the first read (not one that was there when the dock started): AutoPlay, when we are the shell
+        if self.drives_read {
+            let before: Vec<char> = super::eject_view::drives(cx).iter().map(|(l, _)| *l).collect();
+            for (letter, _) in drives.iter().filter(|(l, _)| !before.contains(l)) {
+                crate::shell::autoplay::arrived(*letter);
+            }
+        }
         let changed = super::eject_view::set_drives(drives, cx);
         if changed || !self.drives_read {
             self.drives_read = true;

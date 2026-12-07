@@ -282,12 +282,20 @@ fn answer_buttons(ops: &Entity<Ops>, p: &Palette, v: &OpView) -> Vec<AnyElement>
     let id = v.id;
     let ans = |name: &'static str, label: &'static str, r: Resolve, primary: bool| {
         let ops = ops.clone();
-        text_button((name, id as usize), p, label, primary, move |_, cx| ops.update(cx, |o, cx| o.answer(id, r, cx)))
+        text_button((name, id as usize), p, label, primary, move |_, cx| ops.update(cx, |o, cx| o.answer(id, r.clone(), cx)))
     };
-    vec![
+    let one = v.question == Some(1);
+    let mut v_out = vec![
         ans("q-replace", t!("Değiştir"), Resolve::Replace, false),
         ans("q-skip", t!("Atla"), Resolve::Skip, false),
         ans("q-both", t!("İkisini de tut"), Resolve::KeepBoth, true),
+    ];
+    // one item only: keep both, the arriving one under a name the user types (discussion 1194)
+    if one {
+        let ops2 = ops.clone();
+        v_out.push(text_button(("q-as", id as usize), p, t!("Başka adla…"), false, move |window, cx| ask_name_for(&ops2, id, window, cx)));
+    }
+    v_out.extend([
         // the full list is the dialog's: opened here, in the window the click is in
         text_button(("q-each", id as usize), p, t!("Seç…"), false, {
             let ops = ops.clone();
@@ -296,7 +304,36 @@ fn answer_buttons(ops: &Entity<Ops>, p: &Palette, v: &OpView) -> Vec<AnyElement>
                 ops.update(cx, |o, cx| o.choose_each(id, w, cx))
             }
         }),
-    ]
+    ]);
+    v_out
+}
+
+/// "Başka adla…": the name of the item already there, filled in to be changed; the arriving item is kept beside it under the name
+/// given. A name that is not allowed or is taken is said in the dialog, which stays open.
+fn ask_name_for(ops: &Entity<Ops>, id: u64, window: &mut Window, cx: &mut App) {
+    let Some(there) = ops.read(cx).single_conflict(id) else { return };
+    let dir = there.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+    let name = there.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let ops = ops.clone();
+    crate::prompt::show(
+        t!("Başka adla"),
+        None,
+        Some((name, String::new())),
+        vec![
+            crate::prompt::Button::new(t!("Tamam"), crate::prompt::Kind::Primary, move |typed, _, cx| {
+                let typed = typed.unwrap_or_default().trim().to_string();
+                rf_core::rename::validate(&typed).map_err(|e| e.to_string())?;
+                if std::fs::symlink_metadata(dir.join(&typed)).is_ok() {
+                    return Err(t!("Bu adda bir öğe zaten var. Başka bir ad deneyin.").to_string());
+                }
+                ops.update(cx, |o, cx| o.answer(id, Resolve::As(typed), cx));
+                Ok(())
+            }),
+            crate::prompt::Button::cancel(),
+        ],
+        window,
+        cx,
+    );
 }
 
 fn question_text(v: &OpView) -> String {

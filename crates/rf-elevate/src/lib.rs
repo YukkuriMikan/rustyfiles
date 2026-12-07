@@ -16,12 +16,21 @@
 //!
 //! This file is the pure part (names, the task's definition, the requests), tested; `win` is the part that talks to Windows.
 
+pub mod wire;
+
 #[cfg(windows)]
 pub mod win;
 
+/// The NTFS file table reader of rf-win, compiled in here from its file (not as a dependency on rf-win: that would bring its
+/// pictures, fonts and archives into a program that runs with administrator rights). Only std and rayon.
+#[cfg(windows)]
+#[path = "../../rf-win/src/mft.rs"]
+pub mod mft;
+
 /// The helper's own version: a different one in the app than in Program Files means the copy there is old, and Windows has to be
 /// asked once more to replace it. Raised only when the helper itself changes (not with every release of the app).
-pub const HELPER_VERSION: u32 = 1;
+/// 2: the `mft <letter>` request (#1155).
+pub const HELPER_VERSION: u32 = 2;
 
 /// The helper's file name, beside `rustyfiles.exe` in the app's folder and in Program Files.
 pub const EXE_NAME: &str = "rustyfiles-elevated.exe";
@@ -139,20 +148,31 @@ pub enum Request {
     /// The helper's version and whether it really has administrator rights (an account that is not an administrator gets the task
     /// all the same, with its normal rights: the app says so instead of failing later).
     Version,
+    /// Read the file table of a fixed local NTFS volume and send back its names, sizes and folders ([`wire`]). Only a drive letter
+    /// goes in: no path, no flag. The helper checks the volume itself.
+    Mft(char),
 }
 
 impl Request {
     /// Reads a request line. Anything not known exactly is refused: the helper never guesses what a caller meant.
     pub fn parse(line: &str) -> Option<Request> {
-        match line.trim_end_matches(['\r', '\n']) {
-            "version" => Some(Request::Version),
+        let line = line.trim_end_matches(['\r', '\n']);
+        if line == "version" {
+            return Some(Request::Version);
+        }
+        // `mft ` and exactly one capital ASCII letter, nothing after it (not `c:`, not `C:\`, not a second letter, not a space)
+        let letter = line.strip_prefix("mft ")?;
+        let mut c = letter.chars();
+        match (c.next(), c.next()) {
+            (Some(l), None) if l.is_ascii_uppercase() => Some(Request::Mft(l)),
             _ => None,
         }
     }
 
-    pub fn line(&self) -> &'static str {
+    pub fn line(&self) -> String {
         match self {
-            Request::Version => "version",
+            Request::Version => "version".to_string(),
+            Request::Mft(l) => format!("mft {l}"),
         }
     }
 }
@@ -172,6 +192,27 @@ pub fn parse_version_answer(s: &str) -> Option<(u32, bool)> {
         _ => return None,
     };
     it.next().is_none().then_some((v, e))
+}
+
+/// Sends a volume's table as a [`wire`] stream: every name of every entry that is in use, leaving out what Disk usage never counts
+/// (the volume's own system files, the root's own entry, reparse points: links and junctions are neither followed nor counted,
+/// like the walk). `Err` when the other end is gone: the caller stops.
+#[cfg(windows)]
+pub fn send_table<W: std::io::Write>(t: &mft::Table, letter: char, out: W) -> std::io::Result<()> {
+    /// FILE_ATTRIBUTE_REPARSE_POINT
+    const REPARSE: u32 = 0x400;
+    /// Records below this are NTFS's own files ($MFT, $LogFile, $Bitmap...) and the root folder (5).
+    const FIRST_USER_RECORD: u32 = 24;
+    let mut w = wire::Writer::new(out);
+    w.begin(letter, u32::try_from(t.entries.len()).unwrap_or(u32::MAX))?;
+    for l in &t.links {
+        let Some(e) = t.entries.get(l.record as usize) else { continue };
+        if !e.used() || l.record < FIRST_USER_RECORD || e.attrs & REPARSE != 0 {
+            continue;
+        }
+        w.link(&wire::WireLink { record: l.record, parent: l.parent, dir: e.dir(), size: if e.dir() { 0 } else { e.size }, name: t.name(l) })?;
+    }
+    w.end()
 }
 
 /// What the helper's command line asks for.
@@ -242,7 +283,86 @@ mod tests {
         for bad in ["", "Version", "version x", " version", "run cmd.exe", "version\0"] {
             assert_eq!(Request::parse(bad), None, "{bad:?}");
         }
-        assert_eq!(Request::parse(Request::Version.line()), Some(Request::Version));
+        assert_eq!(Request::parse(&Request::Version.line()), Some(Request::Version));
+    }
+
+    #[test]
+    fn the_file_table_request_takes_one_capital_drive_letter_and_nothing_else() {
+        assert_eq!(Request::parse("mft C"), Some(Request::Mft('C')));
+        assert_eq!(Request::parse("mft Z\r\n"), Some(Request::Mft('Z')));
+        for l in 'A'..='Z' {
+            let r = Request::Mft(l);
+            assert_eq!(Request::parse(&r.line()), Some(r));
+        }
+        for bad in [
+            "mft", "mft ", "mft c", "mft 1", "mft C:", r"mft C:\", "mft CD", "mft  C", "mft C ", " mft C", "mft\tC", "MFT C", "mft C\0",
+            "mft C\nmft D", "mft C\r\nversion", r"mft \\.\C:", "mft ..", r"mft C\..\x", "mft C;calc", "mft C && calc", "mft Ç", "mft Ｃ",
+            "mft \u{202e}C", "mft *", "mft %", "mft C\u{301}",
+        ] {
+            assert_eq!(Request::parse(bad), None, "{bad:?}");
+        }
+    }
+
+    /// A file table made by hand (the records of rf-win's mft tests): a folder, a file in it, a hard-linked file, a junction, a
+    /// system file and a record that is not in use.
+    #[cfg(windows)]
+    fn small_table() -> crate::mft::Table {
+        use crate::mft::tests::{file_name_attr, make_record, non_resident_data, resident, std_info};
+        use crate::mft::{Table, fixup, parse_record};
+        let rec = |number: u64, flags: u16, base: u64, attrs: &[(u32, Vec<u8>)]| {
+            let mut r = make_record(flags, base, attrs);
+            assert!(fixup(&mut r, 512));
+            parse_record(&r, number)
+        };
+        let mut t = Table::default();
+        let mut add = |r: Option<crate::mft::Record>| {
+            if let Some(r) = r {
+                t.add(r)
+            }
+        };
+        // root (5) with its own entry "." in itself, as NTFS has it
+        add(rec(5, 3, 0, &[(0x10, std_info(0, 0, 0x10)), (0x30, file_name_attr(5, ".", 1))]));
+        // $MFT (0) in the root
+        add(rec(0, 1, 0, &[(0x10, std_info(0, 0, 0x6)), (0x30, file_name_attr(5, "$MFT", 3)), (0x80, non_resident_data(1 << 20, 0, &[]))]));
+        // 30: folder Docs; 31: Docs\a.txt (300 bytes); 32: Docs\b.bin (5 GB) and also Docs\b-link.bin
+        add(rec(30, 3, 0, &[(0x10, std_info(0, 0, 0x10)), (0x30, file_name_attr(5, "Docs", 1))]));
+        add(rec(31, 1, 0, &[(0x10, std_info(0, 0, 0x20)), (0x30, file_name_attr(30, "a.txt", 1)), (0x80, resident(&[1u8; 300], 0))]));
+        add(rec(
+            32,
+            1,
+            0,
+            &[
+                (0x10, std_info(0, 0, 0x20)),
+                (0x30, file_name_attr(30, "b.bin", 1)),
+                (0x30, file_name_attr(30, "b-link.bin", 1)),
+                (0x80, non_resident_data(5_000_000_000, 0, &[])),
+            ],
+        ));
+        // 33: a junction (reparse point) in the root; 34: a record not in use
+        add(rec(33, 3, 0, &[(0x10, std_info(0, 0, 0x410)), (0x30, file_name_attr(5, "Link", 1))]));
+        add(rec(34, 0, 0, &[(0x10, std_info(0, 0, 0x20)), (0x30, file_name_attr(5, "gone.txt", 1))]));
+        t
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_table_goes_out_as_the_names_disk_usage_counts() {
+        let t = small_table();
+        let mut bytes = Vec::new();
+        send_table(&t, 'D', &mut bytes).unwrap();
+        let mut got = Vec::new();
+        let (v, n) = wire::read_stream(&mut &bytes[..], |k| got.push((k.record, k.parent, k.dir, k.size, k.name.to_string())), |_| {}).unwrap();
+        assert_eq!((v, n), ('D', 4));
+        got.sort();
+        assert_eq!(
+            got,
+            [
+                (30, 5, true, 0, "Docs".to_string()),
+                (31, 30, false, 300, "a.txt".to_string()),
+                (32, 30, false, 5_000_000_000, "b-link.bin".to_string()),
+                (32, 30, false, 5_000_000_000, "b.bin".to_string()),
+            ]
+        );
     }
 
     #[test]

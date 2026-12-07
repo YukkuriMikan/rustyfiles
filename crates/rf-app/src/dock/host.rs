@@ -102,6 +102,8 @@ pub struct Prefs {
     pub status: [Vec<String>; 2],
     /// The left island's search: a field, a button, or none.
     pub search: crate::settings::DockSearch,
+    /// Start is the main screen's only (`Settings::dock_start_main_only`).
+    pub start_main_only: bool,
     /// The dock hides at the bottom edge until the pointer reaches it.
     pub autohide: bool,
     /// The islands on a solid fill, without glass.
@@ -124,6 +126,7 @@ impl Prefs {
             side_tall: s.dock_side_tall,
             status: [s.dock_status_order.clone(), s.dock_status_hidden.clone()],
             search: s.dock_search,
+            start_main_only: s.dock_start_main_only,
             autohide: s.dock_autohide,
             opaque: s.dock_opaque || s.dock_performance,
             radius: s.dock_corner_radius,
@@ -167,7 +170,7 @@ pub fn changes(old: &Prefs, new: &Prefs) -> Changes {
         // (a new corner radius: the islands' windows take new regions and their glass new corners, as when their height changes)
         side: old.side_tall != new.side_tall || old.radius != new.radius || old.position != new.position,
         status: old.status != new.status || old.position != new.position,
-        search: old.search != new.search || old.position != new.position,
+        search: old.search != new.search || old.start_main_only != new.start_main_only || old.position != new.position,
         autohide: old.autohide != new.autohide,
         opaque: old.opaque != new.opaque,
     }
@@ -298,6 +301,12 @@ struct Dock {
     tucked: bool,
     /// Auto-hide: when the pointer was last over the dock (or a panel of it was open).
     inside_at: Option<Instant>,
+    /// Auto-hide's slide ([`slide_tuck`]): counts the slides begun, so that a later one (or a show or hide at once) stops the one under
+    /// way; and whether one is under way now (the windows are off their places).
+    slide_gen: u32,
+    sliding: bool,
+    /// Where the slide under way has got to (0 up, 1 away): a slide the other way begins there, not at its own start.
+    slide_p: f32,
 }
 
 impl Dock {
@@ -635,7 +644,7 @@ pub fn dock_monitors(cx: &App) -> Vec<(MonId, MonitorInfo)> {
 pub fn apps_rule(mon: MonId, cx: &App) -> (monitors::AppsWhere, isize) {
     let Some(h) = cx.try_global::<Host>() else { return (monitors::AppsWhere::Everywhere, 0) };
     let handle = h.dock(mon).and_then(|d| h.area_of(d)).map_or(0, |(m, _)| m.handle);
-    monitors::rule_for(h.docks.len(), h.prefs.apps_where.rule(), handle)
+    monitors::rule_for(h.docks.len(), h.prefs.apps_where.rule_on(mon == MonId::HOME), handle)
 }
 
 /// How many docks there are (1: today's single dock).
@@ -930,12 +939,21 @@ fn region_differs(last: Option<&[hit::Part]>, parts: &[hit::Part]) -> bool {
 
 /// Shows or hides the islands of one dock (a full-screen application is in front on its monitor, or left it).
 fn apply_visibility(mon: MonId, cx: &mut App) {
+    // a slide under way stops here, and its windows go back to their places
+    let stopped = host_mut(cx).and_then(|h| h.dock_mut(mon)).map(|d| {
+        d.slide_gen = d.slide_gen.wrapping_add(1);
+        std::mem::replace(&mut d.sliding, false)
+    });
     let Some(host) = cx.try_global::<Host>() else { return };
     let Some(dock) = host.dock(mon) else { return };
     let visible = !dock.fullscreen && !dock.tucked;
     let hwnds: Vec<isize> = dock.placed.iter().map(|p| p.hwnd).collect();
+    let home: Vec<(isize, Rect)> = if stopped == Some(true) { island_windows(dock) } else { Vec::new() };
     let panel_here = host.active_dock().id == mon;
     on_message_loop(cx, move || {
+        for (h, r) in home {
+            island::place(h, r);
+        }
         for h in hwnds {
             island::set_visible(h, visible);
         }
@@ -1232,6 +1250,9 @@ fn open_dock(d: &monitors::Display, cx: &mut App) {
         fullscreen: rf_win::dock::fullscreen::on_monitor(d.info.rect),
         peek_until: None,
         tucked: false,
+        slide_gen: 0,
+        sliding: false,
+        slide_p: 0.0,
         inside_at: None,
         region: None,
         side_drop: 0,
@@ -1419,7 +1440,8 @@ const PEEK_FOR: Duration = Duration::from_millis(1500);
 
 /// Whether a dock is hidden for a full-screen program: when one is in front (`told`), unless the dock was just brought up over it
 /// for the Start panel (`peek_until` still ahead of `now`).
-/// Auto-hide: how long the pointer may be away from the dock before it goes down.
+/// Auto-hide: how long the pointer may be away from the dock before it goes down, unless the setting says otherwise
+/// (`Settings::dock_autohide_delay`).
 const AUTOHIDE_AFTER: Duration = Duration::from_millis(900);
 /// Auto-hide: how often the pointer is looked at (only while the setting is on).
 const AUTOHIDE_EVERY: Duration = Duration::from_millis(80);
@@ -1470,14 +1492,133 @@ fn sync_autohide(cx: &mut App) {
 /// this dock is open; `covered`: a window lies where the dock stands (always true unless the dock hides only for windows,
 /// `Settings::dock_autohide_windows`: then it stays up while nothing covers it and comes back when the last window there goes);
 /// `away_since`: since when the pointer has been away from it.
-fn autohide_decision(tucked: bool, at_edge: bool, near: bool, kept: bool, covered: bool, away_since: Instant, now: Instant) -> Option<bool> {
+fn autohide_decision(tucked: bool, at_edge: bool, near: bool, kept: bool, covered: bool, away_since: Instant, now: Instant, after: Duration) -> Option<bool> {
     if tucked {
         return (at_edge || kept || !covered).then_some(false);
     }
     if near || kept || !covered {
         return None;
     }
-    (now.duration_since(away_since) >= AUTOHIDE_AFTER).then_some(true)
+    (now.duration_since(away_since) >= after).then_some(true)
+}
+
+/// How long auto-hide's slide takes (`Settings::dock_autohide_slide`), and how often its windows move.
+const SLIDE_FOR: Duration = Duration::from_millis(180);
+const SLIDE_FRAME: Duration = Duration::from_millis(15);
+
+/// Each island window of `dock` with the rectangle it stands at when it is up (device px, from the last layout).
+fn island_windows(dock: &Dock) -> Vec<(isize, Rect)> {
+    let Some(geo) = dock.geo else { return Vec::new() };
+    dock.placed.iter().map(|p| (p.hwnd, geo.placement(p.kind).window)).collect()
+}
+
+/// How far a slide has moved the islands at `p` (0 up, 1 away), device px: at 1 all of them are past the screen's edge. Along y for
+/// a dock at the bottom, along x for one at the right.
+fn slide_offset(edge: DockEdge, screen: Rect, wins: &[(isize, Rect)], p: f32) -> (i32, i32) {
+    let far = wins
+        .iter()
+        .map(|(_, r)| if edge == DockEdge::Right { screen.right - r.left } else { screen.bottom - r.top })
+        .max()
+        .unwrap_or(0)
+        .max(0);
+    let d = (far as f32 * p.clamp(0.0, 1.0)).round() as i32;
+    if edge == DockEdge::Right { (d, 0) } else { (0, d) }
+}
+
+/// Where a slide is after `t` of its time (0..=1), 0 being up: going down it starts slowly and leaves fast; coming up it arrives
+/// slowly.
+fn slide_progress(down: bool, t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    if down {
+        t * t
+    } else {
+        let u = 1.0 - t;
+        u * u
+    }
+}
+
+/// The time (0..=1) at which a slide is at `p` ([`slide_progress`] turned round).
+fn slide_time_at(down: bool, p: f32) -> f32 {
+    let p = p.clamp(0.0, 1.0);
+    if down { p.sqrt() } else { 1.0 - p.sqrt() }
+}
+
+/// Auto-hide puts `mon`'s dock away or brings it up by sliding its islands over the screen's edge (Pa.One1 on Discord, 2026-12-05:
+/// a fast slide instead of the islands vanishing). Only with `Settings::dock_autohide_slide`, and only while no full-screen program
+/// hides the dock anyway; otherwise, and when there is no layout yet, the islands go at once as before. `tucked` is already set.
+/// The windows are moved from the message loop, frame by frame; a later slide, or any show or hide at once ([`apply_visibility`]),
+/// stops this one.
+fn slide_tuck(mon: MonId, cx: &mut App) {
+    let on = cx.try_global::<Settings>().is_some_and(|s| s.dock_autohide_slide);
+    let active = cx.try_global::<Host>().map(|h| h.active_dock().id);
+    let Some(host) = host_mut(cx) else { return };
+    let edge = host.prefs.position;
+    let screen = host.dock(mon).map(|d| host.area_of(d).map_or(d.monitor.rect, |(m, _)| m.rect));
+    let Some(dock) = host.dock_mut(mon) else { return };
+    let wins = island_windows(dock);
+    let (Some(screen), true, false, false) = (screen, on, wins.is_empty(), dock.fullscreen) else {
+        apply_visibility(mon, cx);
+        return;
+    };
+    let down = dock.tucked;
+    // (a slide the other way under way: this one takes over where it is, at the time that gives that place)
+    let from = if dock.sliding { dock.slide_p } else if down { 0.0 } else { 1.0 };
+    let began = Instant::now() - SLIDE_FOR.mul_f32(slide_time_at(down, from));
+    dock.slide_gen = dock.slide_gen.wrapping_add(1);
+    dock.sliding = true;
+    let this_slide = dock.slide_gen;
+    if !down {
+        // (up: the windows wait past the edge, or where the slide down left them, and are shown there, then come in)
+        let (dx, dy) = slide_offset(edge, screen, &wins, from);
+        on_message_loop(cx, move || {
+            for (h, r) in wins {
+                island::place(h, Rect::new(r.left + dx, r.top + dy, r.right + dx, r.bottom + dy));
+                island::set_visible(h, true);
+            }
+        });
+    } else if active == Some(mon) {
+        // a panel above a sliding island would float on its own
+        super::panel::close(rf_win::dock::panel::CloseCause::FullScreen, cx);
+    }
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(SLIDE_FRAME).await;
+            let t = began.elapsed().as_secs_f32() / SLIDE_FOR.as_secs_f32();
+            let going = cx.update(|cx| {
+                let Some(dock) = host_mut(cx).and_then(|h| h.dock_mut(mon)) else { return false };
+                if dock.slide_gen != this_slide {
+                    return false;
+                }
+                // (the places are read again each frame: a new layout during the slide is followed)
+                let wins = island_windows(dock);
+                let done = t >= 1.0;
+                if done {
+                    dock.sliding = false;
+                }
+                dock.slide_p = slide_progress(down, t);
+                let (dx, dy) = slide_offset(edge, screen, &wins, dock.slide_p);
+                on_message_loop(cx, move || {
+                    for (h, r) in wins {
+                        if done && down {
+                            // away: hidden, and put back at its place for whatever shows it next
+                            island::set_visible(h, false);
+                            island::place(h, r);
+                        } else {
+                            island::place(h, Rect::new(r.left + dx, r.top + dy, r.right + dx, r.bottom + dy));
+                        }
+                    }
+                });
+                if done {
+                    super::corners::refresh(cx);
+                }
+                !done
+            });
+            if !going {
+                break;
+            }
+        }
+    })
+    .detach();
 }
 
 /// The pointer's place on the screen in device px.
@@ -1497,6 +1638,7 @@ fn autohide_step(cx: &mut App) -> bool {
     let active = host.active_dock().id;
     let busy = super::panel::is_open(cx) || super::app_menu::is_open(cx) || super::island_menu::is_open(cx);
     let for_windows = cx.try_global::<Settings>().is_some_and(|s| s.dock_autohide_windows);
+    let after = cx.try_global::<Settings>().map_or(AUTOHIDE_AFTER, |s| Duration::from_millis(u64::from(s.dock_autohide_delay) * 100));
     let looks: Vec<(MonId, rf_win::dock::layout::Rect, i32, bool)> = host
         .docks
         .iter()
@@ -1521,7 +1663,7 @@ fn autohide_step(cx: &mut App) -> bool {
         if !d.tucked && (near || kept) {
             d.inside_at = Some(now);
         }
-        match autohide_decision(d.tucked, at_edge, near, kept, covered, *d.inside_at.get_or_insert(now), now) {
+        match autohide_decision(d.tucked, at_edge, near, kept, covered, *d.inside_at.get_or_insert(now), now, after) {
             Some(down) => {
                 d.tucked = down;
                 d.inside_at = Some(now);
@@ -1531,7 +1673,7 @@ fn autohide_step(cx: &mut App) -> bool {
         }
     }
     for id in changed {
-        apply_visibility(id, cx);
+        slide_tuck(id, cx);
     }
     true
 }
@@ -1569,6 +1711,10 @@ pub fn peek_over_fullscreen(cx: &mut App) {
     d.fullscreen = false;
     d.peek_until = Some(Instant::now() + PEEK_FOR);
     apply_visibility(id, cx);
+    look_at_peek_end(id, cx);
+}
+
+fn look_at_peek_end(id: MonId, cx: &mut App) {
     cx.spawn(async move |cx| {
         cx.background_executor().timer(PEEK_FOR + Duration::from_millis(60)).await;
         cx.update(|cx| end_peek(id, cx));
@@ -1584,6 +1730,16 @@ fn end_peek(id: MonId, cx: &mut App) {
     let Some(d) = host.dock_mut(id) else { return };
     // (a later tap began a moment of its own: its own look ends it)
     if d.peek_until.is_none_or(|until| now < until) {
+        return;
+    }
+    // A window of ours in front (the Start panel the tap opened, a menu of it): the moment goes on, and the look comes again later.
+    // The look itself does not see our panel (it skips our windows) and found the game behind it at the screen's middle: the dock
+    // went down 1.5 s after the tap and took the open Start panel with it ("in a game I press Start, it opens, then closes by itself").
+    // (not a window of ours that covers the screen itself: a full-screen DirectLook hides the dock as any program does)
+    let rect = d.monitor.rect;
+    if rf_win::dock::fullscreen::foreground().is_some_and(|f| f.own && !f.rect.covers(&rect)) {
+        d.peek_until = Some(now + PEEK_FOR);
+        look_at_peek_end(id, cx);
         return;
     }
     d.peek_until = None;
@@ -1658,6 +1814,10 @@ pub fn switch_stops(was_on: bool, now_on: bool) -> bool {
 /// What a reload read: `None` is a file that could not be read or understood right now - the dock keeps what it has and looks again
 /// when the file changes next.
 fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut App) {
+    let fresh = fresh.map(|mut s| {
+        super::parts::hold_on_as_shell(&mut s);
+        s
+    });
     let Some(fresh) = fresh else {
         if let Some(host) = host_mut(cx) {
             host.settings_stamp = stamp;
@@ -1710,6 +1870,8 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
     super::notif_state::sync(cx);
     // (read by every island's next look at its backdrop)
     super::backdrop::set_adaptive(cx.global::<Settings>().dock_adaptive_tone);
+    // the published calendar's events follow its address (fetched again only when it changed)
+    super::cal_feed::sync(&cx.global::<Settings>().dock_calendar_url);
     // (the previews' size is read when one opens)
     rf_win::dock::preview::set_size(cx.global::<Settings>().dock_preview_size.max(1) as f32 / 100.0);
     let Some(host) = host_mut(cx) else { return };
@@ -1742,6 +1904,7 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
     if ch.search {
         // every monitor's left island is drawn again and tells its new width
         super::plan::set_search_mode(new.search);
+        super::plan::set_start_main_only(new.start_main_only);
         for island in left_islands(cx) {
             island.update(cx, |v, cx| v.search_setting_changed(cx));
         }
@@ -1951,8 +2114,11 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
     // (before the islands are made: each glass takes the switch when it is made)
     super::look::set_plain(prefs.opaque);
     super::backdrop::set_adaptive(cx.global::<Settings>().dock_adaptive_tone);
+    // the published calendar's events (`cal_feed.rs`): the cached copy at once, the network in the background
+    super::cal_feed::sync(&cx.global::<Settings>().dock_calendar_url);
     // (before the islands are made: their widths depend on it)
     super::plan::set_search_mode(prefs.search);
+    super::plan::set_start_main_only(prefs.start_main_only);
     let (tx, mut events) = futures::channel::mpsc::unbounded::<SystemEvent>();
     let system = match DockSystem::start(move |e| {
         let _ = tx.unbounded_send(e);
@@ -1994,6 +2160,9 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
         fullscreen: false,
         peek_until: None,
         tucked: false,
+        slide_gen: 0,
+        sliding: false,
+        slide_p: 0.0,
         inside_at: None,
         region: None,
         side_drop: 0,
@@ -2101,6 +2270,10 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
     // Started by the guard as the Windows shell: the mapped network drives Explorer would have connected at sign-in are connected
     // here (issue 751), on a thread of their own (a server that is away takes seconds).
     if std::env::var_os(rf_win::shellhost::ready::VAR).is_some() {
+        // and the programs set to start with Windows, once per sign-in (issues 812 and 1285: nobody started them)
+        crate::shell::startup::run_once_per_sign_in();
+        // and a theme chosen in Settings gets its wallpaper (issue 905: the theme engine asks Explorer for it)
+        crate::shell::theme::watch();
         let _ = std::thread::Builder::new().name("restore network drives".into()).spawn(|| {
             for (letter, answer) in rf_win::network::restore_remembered_drives() {
                 if answer == 0 {
@@ -2145,6 +2318,7 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
                     }
                     Command::Reload => cx.update(reload),
                     Command::ToggleNotifications => cx.update(|cx| super::panel::toggle_notifications_on(MonId::HOME, cx)),
+                    Command::ToggleCalendar => cx.update(|cx| super::panel::toggle_calendar_on(MonId::HOME, cx)),
                     Command::Size(m) => cx.update(|cx| on_size_message(m, cx)),
                     Command::Nothing => {}
                 }
@@ -2231,7 +2405,8 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Changes, Geo, Kind, MonId, Prefs, Settings, changes, file_changed, lowered, lowered_rect, panel_is_hit, region_differs, side_drop, switch_stops};
+    use super::{Changes, Geo, Kind, MonId, Prefs, Settings, changes, file_changed, lowered, lowered_rect, panel_is_hit, region_differs, side_drop, slide_offset, slide_progress, slide_time_at, switch_stops};
+    use super::DockEdge;
 
     /// A dock hides for a full-screen program, except in the moment after it was brought up over one for the Start panel.
     #[test]
@@ -2281,7 +2456,26 @@ mod tests {
     }
 
     fn prefs(reserve: bool, city: &str) -> Prefs {
-        Prefs { reserve, position: rf_win::dock::layout::DockEdge::Bottom, city: city.into(), location: false, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, pins_left: false, side_tall: false, status: Default::default(), search: Default::default(), autohide: false, opaque: false, radius: 24 }
+        Prefs { reserve, position: rf_win::dock::layout::DockEdge::Bottom, city: city.into(), location: false, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, pins_left: false, side_tall: false, status: Default::default(), search: Default::default(), start_main_only: false, autohide: false, opaque: false, radius: 24 }
+    }
+
+    #[test]
+    fn auto_hides_slide_moves_past_the_edge_and_turns_round_where_it_is() {
+        let screen = Rect::new(0, 0, 2560, 1440);
+        let wins = [(1, Rect::new(10, 1347, 300, 1430)), (2, Rect::new(900, 1393, 1600, 1436))];
+        // all the way: the highest window's top reaches the screen's bottom edge
+        assert_eq!(slide_offset(DockEdge::Bottom, screen, &wins, 1.0), (0, 93));
+        assert_eq!(slide_offset(DockEdge::Bottom, screen, &wins, 0.0), (0, 0));
+        assert_eq!(slide_offset(DockEdge::Right, screen, &wins, 1.0), (2550, 0));
+        // down starts slowly, up arrives slowly; each ends where the other begins
+        for down in [true, false] {
+            assert_eq!(slide_progress(down, 0.0), if down { 0.0 } else { 1.0 });
+            assert_eq!(slide_progress(down, 1.0), if down { 1.0 } else { 0.0 });
+            for p in [0.0f32, 0.3, 0.7, 1.0] {
+                assert!((slide_progress(down, slide_time_at(down, p)) - p).abs() < 1e-5, "{down} {p}");
+            }
+        }
+        assert!(slide_progress(true, 0.5) < 0.5 && slide_progress(false, 0.5) < 0.5);
     }
 
     #[test]
@@ -2290,17 +2484,19 @@ mod tests {
         use std::time::Instant;
         let t0 = Instant::now();
         // away below the edge: the bottom edge or an open panel brings it up, anything else leaves it away
-        assert_eq!(autohide_decision(true, true, true, false, true, t0, t0), Some(false));
-        assert_eq!(autohide_decision(true, false, false, true, true, t0, t0), Some(false), "the Start panel opened by the Windows key");
-        assert_eq!(autohide_decision(true, false, true, false, true, t0, t0 + AUTOHIDE_AFTER * 3), None, "over the band, not at the edge");
+        assert_eq!(autohide_decision(true, true, true, false, true, t0, t0, AUTOHIDE_AFTER), Some(false));
+        assert_eq!(autohide_decision(true, false, false, true, true, t0, t0, AUTOHIDE_AFTER), Some(false), "the Start panel opened by the Windows key");
+        assert_eq!(autohide_decision(true, false, true, false, true, t0, t0 + AUTOHIDE_AFTER * 3, AUTOHIDE_AFTER), None, "over the band, not at the edge");
         // up: stays while the pointer is over it or a panel is open, goes down once the pointer has been away long enough
-        assert_eq!(autohide_decision(false, false, true, false, true, t0, t0 + AUTOHIDE_AFTER * 3), None);
-        assert_eq!(autohide_decision(false, false, false, true, true, t0, t0 + AUTOHIDE_AFTER * 3), None);
-        assert_eq!(autohide_decision(false, false, false, false, true, t0, t0 + AUTOHIDE_AFTER / 2), None);
-        assert_eq!(autohide_decision(false, false, false, false, true, t0, t0 + AUTOHIDE_AFTER), Some(true));
+        assert_eq!(autohide_decision(false, false, true, false, true, t0, t0 + AUTOHIDE_AFTER * 3, AUTOHIDE_AFTER), None);
+        assert_eq!(autohide_decision(false, false, false, true, true, t0, t0 + AUTOHIDE_AFTER * 3, AUTOHIDE_AFTER), None);
+        assert_eq!(autohide_decision(false, false, false, false, true, t0, t0 + AUTOHIDE_AFTER / 2, AUTOHIDE_AFTER), None);
+        assert_eq!(autohide_decision(false, false, false, false, true, t0, t0 + AUTOHIDE_AFTER, AUTOHIDE_AFTER), Some(true));
+        // the wait set to "at once" (Settings › Dock): down as soon as the pointer is away
+        assert_eq!(autohide_decision(false, false, false, false, true, t0, t0, Duration::ZERO), Some(true));
         // hiding only for windows: nothing over the dock keeps it up, and the last window there going brings it back
-        assert_eq!(autohide_decision(false, false, false, false, false, t0, t0 + AUTOHIDE_AFTER * 3), None, "nothing covers it");
-        assert_eq!(autohide_decision(true, false, false, false, false, t0, t0), Some(false), "the window was closed or minimised");
+        assert_eq!(autohide_decision(false, false, false, false, false, t0, t0 + AUTOHIDE_AFTER * 3, AUTOHIDE_AFTER), None, "nothing covers it");
+        assert_eq!(autohide_decision(true, false, false, false, false, t0, t0, AUTOHIDE_AFTER), Some(false), "the window was closed or minimised");
         // and with the setting on it reserves no band
         let mut p = prefs(true, "");
         assert!(p.reserves());
@@ -2357,6 +2553,10 @@ mod tests {
         assert_eq!(d.apps_where, crate::settings::DockAppsWhere::All);
         assert_eq!(d.apps_where.rule(), rf_win::dock::monitors::AppsWhere::Everywhere);
         assert_eq!(crate::settings::DockAppsWhere::Window.rule(), rf_win::dock::monitors::AppsWhere::WindowMonitor);
+        // issue 907: everything on the main screen's dock, the windows' own screen elsewhere
+        assert_eq!(crate::settings::DockAppsWhere::Main.rule_on(true), rf_win::dock::monitors::AppsWhere::Everywhere);
+        assert_eq!(crate::settings::DockAppsWhere::Main.rule_on(false), rf_win::dock::monitors::AppsWhere::WindowMonitor);
+        assert_eq!(crate::settings::DockAppsWhere::Window.rule_on(true), rf_win::dock::monitors::AppsWhere::WindowMonitor);
     }
 
     #[test]

@@ -738,6 +738,12 @@ fn extend_range(anchor: usize, to: usize) -> std::ops::RangeInclusive<usize> {
 /// Selects `visible[from..=to]` (either way round) in place of everything else, and gives back the index the keyboard is left on.
 fn select_between(selected: &mut HashSet<u32>, visible: &[u32], from: usize, to: usize) -> usize {
     selected.clear();
+    add_between(selected, visible, from, to)
+}
+
+/// Adds `visible[from..=to]` (either way round) to what is selected: Ctrl+Shift and a click, as in Explorer (issue 1227: a second
+/// run of files beside the first). Gives back the index the keyboard is left on.
+fn add_between(selected: &mut HashSet<u32>, visible: &[u32], from: usize, to: usize) -> usize {
     let last = visible.len().saturating_sub(1);
     for vi in extend_range(from, to).take_while(|&vi| vi < visible.len()) {
         selected.insert(visible[vi]);
@@ -926,6 +932,9 @@ pub struct FolderView {
     row_memory: Vec<(PathBuf, String, Pixels)>,
     /// The row of `row_memory` the folder being returned to puts back in its place, once it is listed (see `apply_reselect`).
     place_row: Option<(String, Pixels)>,
+    /// The row Back put back in its place (`place_row`): later size re-sorts keep it there while it is on the screen, selected or
+    /// not (`size_resort_anchor`). Gone at the next listing.
+    back_row: Option<String>,
     /// The item `reselect` names is brought to the middle of the list (Back or Up to a folder whose place is not remembered), not
     /// only just into view: at the very edge it looked like a jump to the top or the bottom.
     center_reselect: bool,
@@ -1205,6 +1214,7 @@ impl FolderView {
             scroll_memory: Vec::new(),
             row_memory: Vec::new(),
             place_row: None,
+            back_row: None,
             center_reselect: false,
             first_click: None,
             load_serial: 0,
@@ -1332,12 +1342,23 @@ impl FolderView {
         if to == Location::RecycleBin {
             self.recycle = None; // fresh listing each visit
         }
+        // an archive browsed here: Windows' default app for archives can be rustyfiles too (a tip, once; suggest.rs)
+        if let Location::Path(path) = &to {
+            if crate::archive_view::may_be_archive_name(path) {
+                crate::suggest::wanted(crate::suggest::Tip::Archives, cx);
+            }
+        }
         self.history.navigate(to);
         self.filter.query.clear();
         self.load(cx);
     }
 
     pub fn back(&mut self, cx: &mut Context<Self>) {
+        // in Settings a sub-page goes back to its category's cards first (the tab's history has one place for all of Settings)
+        if *self.location() == Location::Settings && crate::settings_view::go_up(cx) {
+            cx.notify();
+            return;
+        }
         let from = self.location().clone();
         self.remember_scroll();
         if self.history.back().is_some() {
@@ -1359,13 +1380,19 @@ impl FolderView {
             self.scroll_memory.remove(0);
         }
         self.row_memory.retain(|(p, ..)| *p != path);
+        // the selected row, else the first row on the screen: with "Select the previous folder when going up" off nothing is selected
+        // after Back, and the place has to be found by a row all the same (Discord: sorted by size, Back still landed elsewhere)
+        let rh = self.row_h();
+        let row = self
+            .cursor
+            .filter(|&vi| self.visible.get(vi).is_some_and(|ei| self.selected.contains(ei)))
+            .or_else(|| (y < px(-0.5)).then(|| (-y / rh).ceil() as usize));
         if self.view_mode == ViewMode::Details
             && !self.grouped()
-            && let Some(vi) = self.cursor
+            && let Some(vi) = row
             && let Some(&ei) = self.visible.get(vi)
-            && self.selected.contains(&ei)
         {
-            let from_top = self.row_h() * vi as f32 + y;
+            let from_top = rh * vi as f32 + y;
             self.row_memory.push((path, self.entries[ei as usize].name.to_string(), from_top));
             if self.row_memory.len() > KEPT {
                 self.row_memory.remove(0);
@@ -2206,6 +2233,7 @@ impl FolderView {
             self.focus_walk = false;
             self.error = None;
             self.load_ms = None;
+            self.back_row = None;
             self.scroll.scroll_to_item(0, ScrollStrategy::Top);
             // slow sources (offline share, FTP, big network folder): show a placeholder after a
             // moment instead of a blank pane; fast folders never see it
@@ -2781,6 +2809,10 @@ impl FolderView {
                     // back where the row was on the screen (`row_memory`); a later size re-sort keeps it there (`size_resort_anchor`)
                     self.col_carry = None;
                     self.center_reselect = false;
+                    self.back_row = Some(name.clone());
+                    // (the listing's "back to the top" may still wait for the next frame, and it would undo this: Discord, Back sorted by
+                    // size landed at the top now and then, when the listing came before that frame was drawn)
+                    self.scroll.0.borrow_mut().deferred_scroll_to_item = None;
                     self.put_row_at(self.visible[vi], from_top);
                 } else {
                     // (after a click in another column the list starts where that column stood, so the item does not jump)
@@ -2814,11 +2846,26 @@ impl FolderView {
             && let Some((dir, y)) = self.place_back.take()
             && self.location().path() == Some(dir.as_path())
         {
-            // back in a folder with nothing to select in it: where the list stood (see `return_to_place`)
-            let base = self.scroll.0.borrow().base_handle.clone();
-            let mut o = base.offset();
-            o.y = y;
-            base.set_offset(o);
+            // back in a folder with nothing to select in it: where the list stood (see `return_to_place`). In Details by the row that
+            // stood there (`row_memory`), as the rows may be in another order now (sorted by size, the sizes come again); a later size
+            // re-sort keeps that row in place (`size_resort_anchor`). By the pixels when the row is gone or in other layouts.
+            let row = self
+                .place_row
+                .take()
+                .filter(|_| self.view_mode == ViewMode::Details && !self.grouped())
+                .and_then(|(name, at)| self.visible.iter().copied().find(|&ei| *self.entries[ei as usize].name == *name).map(|ei| (ei, at)));
+            if let Some((ei, at)) = row {
+                self.back_row = Some(self.entries[ei as usize].name.to_string());
+                self.scroll.0.borrow_mut().deferred_scroll_to_item = None;
+                self.put_row_at(ei, at);
+            } else {
+                // (the listing's own "back to the top" may still wait for the next frame: it would undo this)
+                self.scroll.0.borrow_mut().deferred_scroll_to_item = None;
+                let base = self.scroll.0.borrow().base_handle.clone();
+                let mut o = base.offset();
+                o.y = y;
+                base.set_offset(o);
+            }
         }
         // in the columns layout a folder is entered on its first item, as in yazi (issue 51: "When entering a folder, you first have
         // to press down on the arrow keys to focus on the top entry"): Right goes on into it at once.
@@ -3756,7 +3803,9 @@ impl FolderView {
     }
     fn grid_row_h(&self) -> Pixels {
         match self.grid_style {
-            GridStyle::Tiles => px(GRID_SIZES[self.grid_size as usize].1 - if crate::settings::compact_items() { COMPACT_TILE_SAVE } else { 0. } + extra_name_lines() as f32 * TILE_NAME_LINE),
+            GridStyle::Tiles => px(GRID_SIZES[self.grid_size as usize].1 - if crate::settings::compact_items() { COMPACT_TILE_SAVE } else { 0. }
+                + extra_name_lines() as f32 * TILE_NAME_LINE
+                + if crate::settings::tile_size_line() { TILE_NAME_LINE } else { 0. }),
             GridStyle::Cards => px(CARD_ROW_H),
             // (Settings › Compact spacing: lower lines, as Details' rows are; it did not touch the List, a Discord report)
             GridStyle::List => px(if crate::settings::compact_items() { LIST_ROW_COMPACT } else { LIST_ROW }),
@@ -4180,7 +4229,8 @@ impl FolderView {
         let &ei = self.visible.get(vi)?;
         // a folder's size on its card, as the Size column has it (issue 568): measured with Settings › "Calculate folder sizes",
         // otherwise only one measured already
-        let card_dir_size: Option<String> = (style == GridStyle::Cards
+        // (a folder's size for a card, and for a tile with the size line on)
+        let card_dir_size: Option<String> = ((style == GridStyle::Cards || (style == GridStyle::Tiles && crate::settings::tile_size_line()))
             && self.entries[ei as usize].is_dir()
             && !self.location().path().is_some_and(crate::archive_view::is_browsable_path))
         .then(|| self.path_of(ei))
@@ -4214,6 +4264,16 @@ impl FolderView {
                 }
             })
         });
+        // an item of a shell folder with no file on disk (a phone's, through Windows' portable devices): the shell's own picture of it
+        // by its parsing name, a photo's or a video's thumbnail as Explorer shows it (issue 1192: only the type's icon was drawn)
+        let thumb = thumb.or_else(|| {
+            if !thumbs_on || !matches!(self.location(), Location::Shell { .. }) || !matches!(cat, Category::Image | Category::Video) {
+                return None;
+            }
+            let item = self.shell_items.get(ei as usize).filter(|it| it.fs_path.is_none())?;
+            let parsing = item.parsing.clone();
+            self.images.update(cx, |c, cx| c.shell_icon_ui(&parsing, thumb_px, cx))
+        });
         // Settings › "Windows' icons while pictures load": until the tile's own picture comes, Windows' icon for the type (one for
         // every plain folder, one per file type) instead of ours
         let placeholder = thumb.is_none() && cx.global::<crate::settings::Settings>().windows_placeholder_icons.applies(e.is_dir());
@@ -4223,21 +4283,47 @@ impl FolderView {
             thumb
         };
         let is_thumb = icons::has_thumbnail(e) && !placeholder;
-        let (visual, drawn_px): (AnyElement, Pixels) = match thumb {
+        // (and the picture's own drawn size inside the square box: the corner play mark sits on the picture, not on the box)
+        let (visual, drawn_px, pic): (AnyElement, Pixels, (Pixels, Pixels)) = match thumb {
             Some(im) => {
                 // The picture's own proportions, fitted to the square box by hand: a portrait picture (a phone's video) kept the box's
                 // width and took its height from its proportions, out of the tile, whatever `ObjectFit::Contain` was asked for.
                 let size = im.size(0);
                 let (iw, ih) = ((size.width.0 as f32).max(1.0), (size.height.0 as f32).max(1.0));
                 let (fw, fh) = if iw >= ih { (visual_px, visual_px * (ih / iw)) } else { (visual_px * (iw / ih), visual_px) };
-                (img(im).w(fw).h(fh).flex_shrink_0().object_fit(ObjectFit::Contain).when(is_thumb, |i| i.rounded(px(4.))).into_any_element(), visual_px)
+                (img(im).w(fw).h(fh).flex_shrink_0().object_fit(ObjectFit::Contain).when(is_thumb, |i| i.rounded(px(4.))).into_any_element(), visual_px, (fw, fh))
             }
-            None => (crate::settings::loading_icon(icons::icon_for(cat), visual_px * 0.6, theme::kind_color(cat, p.dark), e.is_dir()), visual_px * 0.6),
+            None => (
+                crate::settings::loading_icon(icons::icon_for(cat), visual_px * 0.6, theme::kind_color(cat, p.dark), e.is_dir()),
+                visual_px * 0.6,
+                (visual_px, visual_px),
+            ),
         };
         let visual = faded(visual, dim, drawn_px);
         // a video's thumbnail looked like a picture's: a small play mark in its corner (issue 452)
-        let visual = if is_thumb && cat == icons::Category::Video && style != GridStyle::List && cx.global::<crate::settings::Settings>().video_badge {
-            let mark = (visual_px * 0.28).max(px(16.));
+        let (badge, corner) = {
+            let s = cx.global::<crate::settings::Settings>();
+            (s.video_badge, s.video_badge_corner)
+        };
+        let visual = if is_thumb && cat == icons::Category::Video && style != GridStyle::List && badge {
+            // the corner's mark: small, in the bottom-left corner of the picture itself (the picture is centred in the square box)
+            let (mark, at) = if corner {
+                let mark = (visual_px * 0.16).max(px(14.));
+                let inset = (mark * 0.3).max(px(3.));
+                let left = (visual_px - pic.0) / 2. + inset;
+                let top = (visual_px + pic.1) / 2. - mark - inset;
+                (mark, Some((left, top)))
+            } else {
+                ((visual_px * 0.28).max(px(16.)), None)
+            };
+            let play = div()
+                .size(mark)
+                .rounded_full()
+                .bg(gpui_kit::black().opacity(0.55))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(Icon::new(L::Play).size(mark * 0.55).text_color(gpui_kit::white()));
             div()
                 .relative()
                 // (the box's own size, as in faded(): without it a picture taller than wide grew out of its tile, issue 298 again)
@@ -4249,17 +4335,11 @@ impl FolderView {
                 .overflow_hidden()
                 .child(visual)
                 // (in the middle: the picture is centred in its square box, so a corner of the box can be off a wide video's
-                // picture, and the middle never is)
-                .child(div().absolute().inset_0().flex().items_center().justify_center().child(
-                    div()
-                        .size(mark)
-                        .rounded_full()
-                        .bg(gpui_kit::black().opacity(0.55))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(Icon::new(L::Play).size(mark * 0.55).text_color(gpui_kit::white())),
-                ))
+                // picture, and the middle never is; the corner one is placed on the picture's own corner)
+                .child(match at {
+                    Some((left, top)) => div().absolute().left(left).top(top).child(play),
+                    None => div().absolute().inset_0().flex().items_center().justify_center().child(play),
+                })
                 .into_any_element()
         } else {
             visual
@@ -4338,6 +4418,11 @@ impl FolderView {
             f.push(format::datetime(e.modified_ms));
             f
         });
+        // Settings › "Size under the name" (discussion 529): a file's size, a folder's when it is known
+        let size_line = (style == GridStyle::Tiles && crate::settings::tile_size_line())
+            .then(|| if e.is_dir() { card_dir_size.clone() } else { Some(format::size(e.size)) })
+            .flatten()
+            .map(|s| div().w_full().text_xs().line_height(px(TILE_NAME_LINE)).text_center().text_color(p.text_tertiary).whitespace_nowrap().child(s));
         let name_text = crate::rtl::display_text(&self.row_label(e, show_ext, renamed.as_ref()));
         let renaming_here = self.renaming.as_ref().is_some_and(|(i, _)| *i == ei);
         // Settings › "Show checkboxes when selecting items" in every layout, not only Details (issues 650, 667)
@@ -4390,9 +4475,15 @@ impl FolderView {
             match style {
             // (compact: the 4 px around the picture, the gap under it and half the cell's padding go, see COMPACT_TILE_SAVE)
             GridStyle::Tiles if crate::settings::compact_items() => {
-                v_flex().px_1().py(px(2.)).items_center().child(div().size(visual_px).flex().items_center().justify_center().child(visual)).child(label)
+                v_flex().px_1().py(px(2.)).items_center().child(div().size(visual_px).flex().items_center().justify_center().child(visual)).child(label).children(size_line)
             }
-            GridStyle::Tiles => v_flex().p_1().gap_1().items_center().child(div().size(visual_px + px(4.)).flex().items_center().justify_center().child(visual)).child(label),
+            GridStyle::Tiles => v_flex()
+                .p_1()
+                .gap_1()
+                .items_center()
+                .child(div().size(visual_px + px(4.)).flex().items_center().justify_center().child(visual))
+                .child(label)
+                .children(size_line),
             GridStyle::Cards => h_flex()
                 .px_2()
                 .gap_3()
@@ -4561,7 +4652,13 @@ impl FolderView {
             }
             return;
         }
-        if ev.modifiers.shift {
+        if ev.modifiers.shift && ev.modifiers.control {
+            let anchor = self.anchor.unwrap_or(vi);
+            self.focus_walk = false;
+            self.cursor = Some(add_between(&mut self.selected, &self.visible, anchor, vi));
+            self.anchor = Some(anchor);
+            self.reveal_item(vi);
+        } else if ev.modifiers.shift {
             let anchor = self.anchor.unwrap_or(vi);
             self.select_range(anchor, vi);
             self.anchor = Some(anchor);
@@ -5306,11 +5403,12 @@ impl FolderView {
     /// Re-sorts when measured folder sizes changed what a Size sort shows.
     fn resort_for_sizes(&mut self, cx: &App) {
         let on_disk = cx.global::<crate::settings::Settings>().folder_size_on_disk;
+        // (chosen before the new sizes go in: a row whose size changes now is about to move, see `size_resort_anchor`)
+        let anchor = (self.sort.key == SortKey::Size).then(|| self.size_resort_anchor(on_disk)).flatten();
         if self.apply_dir_sizes(on_disk) && self.sort.key == SortKey::Size {
             // the row one is looking at stays where it is on the screen while the measured sizes move the others around (a user on
             // Discord, 2026-12-05: after Back in a big folder sorted by size the list stood "at a different area": the place was put
             // back in pixels, then the sizes that arrived after it reordered the rows under it)
-            let anchor = self.size_resort_anchor();
             let cursor_ei = self.cursor.and_then(|c| self.visible.get(c).copied());
             self.rebuild_visible();
             if let Some(ei) = cursor_ei {
@@ -5325,7 +5423,7 @@ impl FolderView {
     /// The row a Size re-sort keeps in place: the selected one when it is on the screen, else the first row whose top is on it, as
     /// (entry, its top minus the list's scrolled top). None at the very top of the list (there the biggest folder is to come up to the
     /// top, issue 283) and outside the plain Details layout (other layouts and groups place their rows another way).
-    fn size_resort_anchor(&self) -> Option<(u32, Pixels)> {
+    fn size_resort_anchor(&self, on_disk: bool) -> Option<(u32, Pixels)> {
         if self.view_mode != ViewMode::Details || self.grouped() {
             return None;
         }
@@ -5339,9 +5437,26 @@ impl FolderView {
         let rh = self.row_h();
         let first = (y / rh).ceil() as usize;
         let last = ((y + h) / rh).floor() as usize;
+        // without a selected row on the screen, the first row that will not move itself: a file, or a folder whose measured size is
+        // the one it is sorted by already. A folder whose size comes now jumps to its place, and the list went with it (Discord: Back
+        // with "Select the previous folder when going up" off landed at the top, the anchor was WinSxS as its 19 GB came in).
+        let settled = |vi: usize| {
+            self.visible.get(vi).is_some_and(|&ei| {
+                let e = &self.entries[ei as usize];
+                !e.is_dir()
+                    || self
+                        .path_of(ei)
+                        .is_some_and(|p| matches!(self.folder_sizes.get(&p), Some(DirSize::Done(s)) if DirSize::bytes(*s, on_disk) == e.size))
+            })
+        };
         let vi = self
             .cursor
             .filter(|&c| c >= first && c < last && self.visible.get(c).is_some_and(|ei| self.selected.contains(ei)))
+            .or_else(|| {
+                let name = self.back_row.as_deref()?;
+                (first..last.min(self.visible.len())).find(|&vi| *self.entries[self.visible[vi] as usize].name == *name)
+            })
+            .or_else(|| (first..last.min(self.visible.len())).find(|&vi| settled(vi)))
             .unwrap_or(first);
         let ei = *self.visible.get(vi)?;
         Some((ei, rh * vi as f32 - y))
@@ -6034,6 +6149,14 @@ impl FolderView {
             Some(c) if self.selected.len() <= 1 => vec![c],
             _ => self.selected.iter().copied().collect(),
         };
+        if sel.is_empty() {
+            // Enter on nothing in an Open/Save window: its OK button, as in Windows' own (issue 1237: a folder picker took Enter
+            // only after a click on "Select Folder")
+            if self.picking {
+                cx.emit(FolderEvent::Picked(Vec::new()));
+            }
+            return;
+        }
         if sel.len() == 1 {
             self.open_entry(sel[0], cx);
         } else if self.picking {
@@ -6508,6 +6631,21 @@ impl FolderView {
         self.name_live = None;
         self.update_cols(cx, |c| c.name_width = w as u16);
         cx.notify();
+    }
+
+    /// Every column fitted at once (discussion 906, "Size all columns to fit", as Explorer's header menu has it): the Name column to
+    /// the longest name, the others to their stock width, which for most of them is "as wide as the content" (`auto_cols.rs`).
+    fn fit_all_cols(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.col_live = None;
+        self.col_dragged = 0;
+        self.col_save_gen += 1;
+        let d = crate::settings::ColumnPrefs::default();
+        self.update_cols(cx, |c| {
+            c.widths = d.widths;
+            c.extra_widths = d.extra_widths;
+            c.git_widths = d.git_widths;
+        });
+        self.fit_name_col(window, cx);
     }
 
     /// The column at `ix` gets its stock width again, which for most columns means "as wide as its content" (`auto_cols.rs`).
@@ -7336,6 +7474,18 @@ impl FolderView {
             .into_any_element()
     }
 
+    /// A click on a folder's tile on Home (Quick Access, a drive, a network place): as a folder in the list (issue 1240, as #440 did for
+    /// the recent files): with "Open items with a single click" at Never, a click selects the tile and a double click opens it.
+    fn home_tile_click(&mut self, path: PathBuf, ev: &ClickEvent, cx: &mut Context<Self>) {
+        let single = !matches!(cx.global::<crate::settings::Settings>().single_click, crate::settings::ClickPref::Never);
+        if !self.picking && !single && ev.click_count() < 2 {
+            self.home_selected = Some(path);
+            cx.notify();
+            return;
+        }
+        self.navigate(Location::Path(path), cx);
+    }
+
     fn render_home(&mut self, p: &Palette, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let places = self.places.read(cx);
         let pinned = places.pinned.clone();
@@ -7355,6 +7505,9 @@ impl FolderView {
             let store = &cx.global::<crate::tags::Tags>().0;
             store.defs.iter().map(|d| (d.id, d.name.clone(), d.color, store.paths_with(d.id).len())).collect()
         };
+        let home_selected = self.home_selected.clone();
+        // a tile that a click selected (`home_tile_click`)
+        let picked = move |path: &Path| home_selected.as_deref() == Some(path);
         let card = |id: ElementId| {
             v_flex()
                 .id(id)
@@ -7445,7 +7598,8 @@ impl FolderView {
                     })
                     .child(home_icon(picture.or(shell_icon), f.icon, 28., (!windows_file_explorer_theme).then_some(p.accent)))
                     .child(div().text_sm().child(labels[i].clone()))
-                    .on_click(cx.listener(move |this, _, _, cx| this.navigate(Location::Path(path.clone()), cx)))
+                    .when(picked(&path), |d| d.bg(p.selection).border_color(p.accent))
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| this.home_tile_click(path.clone(), ev, cx)))
                     // the sidebar's menu for the folder (Open in a new tab, Remove from the sidebar, …), as the drive tiles have it
                     // (a Discord report: Quick access items had no right-click menu)
                     .on_mouse_down(
@@ -7553,7 +7707,8 @@ impl FolderView {
                                     .child(Icon::new(L::ChartPie).size(px(16.)).text_color(p.text_secondary)),
                             ),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| this.navigate(Location::Path(root.clone()), cx)))
+                    .when(picked(&root), |d| d.bg(p.selection).border_color(p.accent))
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| this.home_tile_click(root.clone(), ev, cx)))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -7636,7 +7791,8 @@ impl FolderView {
                                     .child(div().text_xs().text_color(p.text_secondary).overflow_hidden().text_ellipsis().whitespace_nowrap().child(shown_target)),
                             ),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| this.navigate(Location::Path(target.clone()), cx))),
+                    .when(picked(&target), |d| d.bg(p.selection).border_color(p.accent))
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| this.home_tile_click(target.clone(), ev, cx))),
             );
         }
 
@@ -7819,6 +7975,8 @@ impl FolderView {
                 v_flex()
                     .p_6()
                     .gap_4()
+                    // what makes the most of rustyfiles, until closed (suggest.rs)
+                    .when(crate::suggest::quick_setup_shown(cx), |d| d.child(crate::suggest::quick_setup(p, avail, cx)).child(div().h_2()))
                     .when(shown("quick"), |d| d.child(section(t!("Hızlı Erişim"))).child(pinned_grid).child(div().h_2()))
                     .children(drive_sections)
                     .when(has_devices, |d| d.child(div().h_2()).child(section(t!("Cihazlar"))).child(device_grid))
@@ -9155,7 +9313,20 @@ mod row_press_tests {
 mod extend_selection_tests {
     use std::collections::HashSet;
 
-    use super::{extend_range, select_between};
+    use super::{add_between, extend_range, select_between};
+
+    #[test]
+    fn ctrl_shift_adds_a_second_run_to_the_first() {
+        let visible: Vec<u32> = (0..20).collect();
+        let mut sel = HashSet::new();
+        select_between(&mut sel, &visible, 1, 3);
+        sel.insert(8); // a Ctrl click, the anchor goes there
+        let cursor = add_between(&mut sel, &visible, 8, 11);
+        let mut out: Vec<u32> = sel.into_iter().collect();
+        out.sort_unstable();
+        assert_eq!(out, [1, 2, 3, 8, 9, 10, 11]);
+        assert_eq!(cursor, 11);
+    }
 
     fn selected(from: usize, to: usize, n: u32) -> (Vec<u32>, usize) {
         let visible: Vec<u32> = (0..n).collect();
@@ -9532,12 +9703,48 @@ impl FolderView {
         cx.notify();
     }
 
+    /// The shown items of the selected items' types become the selection: the same extensions (in any case), and the folders when
+    /// a folder is selected (discussion 906: "selecting the files of the same type").
+    pub(crate) fn select_same_type(&mut self, cx: &mut Context<Self>) {
+        let key = |e: &rf_core::entry::Entry| same_type_key(&e.name, e.is_dir());
+        let kinds: HashSet<Option<String>> = self.selected.iter().filter_map(|&i| self.entries.get(i as usize)).map(key).collect();
+        if kinds.is_empty() {
+            return;
+        }
+        self.selected = self.visible.iter().copied().filter(|&i| self.entries.get(i as usize).is_some_and(|e| kinds.contains(&key(e)))).collect();
+        self.focus_walk = false;
+        cx.notify();
+    }
+
     /// The shown items that were not selected become the selection.
     pub(crate) fn invert_selected_items(&mut self, cx: &mut Context<Self>) {
         let next: HashSet<u32> = self.visible.iter().copied().filter(|i| !self.selected.contains(i)).collect();
         self.selected = next;
         self.focus_walk = false;
         cx.notify();
+    }
+}
+
+/// What counts as "the same type" for [`FolderView::select_same_type`]: a folder is `None`, a file its extension in lower case ("" for
+/// none).
+fn same_type_key(name: &str, is_dir: bool) -> Option<String> {
+    if is_dir {
+        return None;
+    }
+    Some(std::path::Path::new(name).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default())
+}
+
+#[cfg(test)]
+mod same_type_tests {
+    use super::same_type_key;
+
+    #[test]
+    fn the_same_type_is_the_extension_in_any_case_and_folders_are_one_kind() {
+        assert_eq!(same_type_key("a.JPG", false), same_type_key("b.jpg", false));
+        assert_ne!(same_type_key("a.jpg", false), same_type_key("a.jpeg", false));
+        assert_eq!(same_type_key("Makefile", false), Some(String::new()));
+        assert_eq!(same_type_key("photos.2024", true), None, "a folder's dot is no extension");
+        assert_eq!(same_type_key("archive.tar.gz", false), Some("gz".into()));
     }
 }
 

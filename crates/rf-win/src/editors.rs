@@ -74,9 +74,48 @@ fn from_entry(display: &str, icon: &str) -> Option<(usize, PathBuf)> {
 
 /// Every uninstall entry's name and icon, per user and per machine.
 fn uninstall_entries() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    each_uninstall_entry(|root, sub| {
+        let Some(icon) = crate::bench::reg_string(root, sub, "DisplayIcon") else { return };
+        let display = crate::bench::reg_string(root, sub, "DisplayName").unwrap_or_default();
+        out.push((display, icon));
+    });
+    out
+}
+
+/// A program installed wherever its installer was told (issue 1242: QuickLook in `D:\Program\QuickLook`), found by its uninstall
+/// entry: an entry whose name has `name` in it (any case), and `exe` in the entry's install folder or as its icon. Blocking.
+pub fn registered_program(name: &str, exe: &str) -> Option<PathBuf> {
+    let name = name.to_lowercase();
+    let mut found = None;
+    each_uninstall_entry(|root, sub| {
+        if found.is_some() {
+            return;
+        }
+        let display = crate::bench::reg_string(root, sub, "DisplayName").unwrap_or_default();
+        if !display.to_lowercase().contains(&name) {
+            return;
+        }
+        let location = crate::bench::reg_string(root, sub, "InstallLocation").map(|l| PathBuf::from(l.trim().trim_matches('"')).join(exe));
+        let icon = crate::bench::reg_string(root, sub, "DisplayIcon").map(|i| PathBuf::from(i.split(',').next().unwrap_or("").trim().trim_matches('"')));
+        found = program_in_entry(location, icon, exe).into_iter().find(|p| p.is_file());
+    });
+    found
+}
+
+/// Where an uninstall entry says `exe` may be, in order: in its install folder (`location` is that folder joined with `exe`), then its
+/// icon when the icon is that program.
+fn program_in_entry(location: Option<PathBuf>, icon: Option<PathBuf>, exe: &str) -> Vec<PathBuf> {
+    // (an empty InstallLocation joined with the name is the bare name: no place)
+    let location = location.filter(|l| l.parent().is_some_and(|d| !d.as_os_str().is_empty()));
+    let icon = icon.filter(|i| i.file_name().and_then(|f| f.to_str()).is_some_and(|f| f.eq_ignore_ascii_case(exe)));
+    location.into_iter().chain(icon).collect()
+}
+
+/// Calls `f(root, subkey)` for every uninstall entry, per user and per machine (both registry views).
+fn each_uninstall_entry(mut f: impl FnMut(windows::Win32::System::Registry::HKEY, &str)) {
     use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RegCloseKey, RegEnumKeyExW, RegOpenKeyExW};
     const KEYS: [&str; 2] = [r"Software\Microsoft\Windows\CurrentVersion\Uninstall", r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"];
-    let mut out = Vec::new();
     for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
         for base in KEYS {
             let w = crate::wide::wide(base);
@@ -91,16 +130,13 @@ fn uninstall_entries() -> Vec<(String, String)> {
                     break;
                 }
                 let sub = format!(r"{base}\{}", String::from_utf16_lossy(&name[..len as usize]));
-                let Some(icon) = crate::bench::reg_string(root, &sub, "DisplayIcon") else { continue };
-                let display = crate::bench::reg_string(root, &sub, "DisplayName").unwrap_or_default();
-                out.push((display, icon));
+                f(root, &sub);
             }
             unsafe {
                 let _ = RegCloseKey(key);
             }
         }
     }
-    out
 }
 
 /// One list out of what the two looks found: each program once (however its path is spelled), in the order of [`KNOWN`].
@@ -169,6 +205,31 @@ pub fn name_of(list: &[Editor], exe: &Path) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_uninstall_entry_says_where_its_program_is() {
+        let p = |s: &str| Some(PathBuf::from(s));
+        // the install folder first (issue 1242: QuickLook in D:\Program\QuickLook), then an icon that is the program itself
+        assert_eq!(
+            program_in_entry(p(r"D:\Program\QuickLook\QuickLook.exe"), p(r"D:\Program\QuickLook\QuickLook.EXE")),
+            vec![PathBuf::from(r"D:\Program\QuickLook\QuickLook.exe"), PathBuf::from(r"D:\Program\QuickLook\QuickLook.EXE")]
+        );
+        assert_eq!(program_in_entry(None, p(r"D:\Q\Uninstall.exe")), Vec::<PathBuf>::new(), "an icon of another program");
+        assert_eq!(program_in_entry(p("QuickLook.exe"), None), Vec::<PathBuf>::new(), "an empty install folder");
+    }
+
+    /// `RF_PROGRAM=<name>|<exe>`: where the uninstall entries of this machine say that program is (run by hand).
+    #[test]
+    #[ignore]
+    fn a_registered_program_on_this_machine() {
+        let Ok(v) = std::env::var("RF_PROGRAM") else { return };
+        let (name, exe) = v.split_once('|').unwrap();
+        println!("{name} / {exe}: {:?}", registered_program(name, exe));
+    }
+
+    fn program_in_entry(location: Option<PathBuf>, icon: Option<PathBuf>) -> Vec<PathBuf> {
+        super::program_in_entry(location, icon, "QuickLook.exe")
+    }
 
     fn name(i: usize) -> &'static str {
         KNOWN[i].name

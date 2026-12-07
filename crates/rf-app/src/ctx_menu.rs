@@ -141,7 +141,7 @@ impl FolderView {
         };
         if shift || cx.global::<crate::settings::Settings>().menu.always_classic {
             // power users: the full classic Explorer menu (extended verbs); or always, by the setting
-            self.show_native_menu(background, cx);
+            self.show_native_menu(background, window, cx);
             return;
         }
         let items = if background { Vec::new() } else { self.selection_paths() };
@@ -641,8 +641,18 @@ impl FolderView {
         // pictures: into another format, next to the originals (the converter; nothing for a selection that is not all pictures)
         if mp.convert && !in_archive {
             let targets = convert_targets(items);
+            let archive_targets = archive_convert_targets(items);
             if !targets.is_empty() {
                 v.push(Item::sub(t!("Dönüştür"), icon(L::Replace), convert_menu(items, &targets)));
+            } else if !archive_targets.is_empty() {
+                // archives: into another archive format, each beside itself (the converter's step 1e)
+                v.push(Item::sub(t!("Dönüştür"), icon(L::Replace), archive_convert_menu(items, &archive_targets)));
+            } else {
+                // text files: plain text, Markdown and HTML into one another
+                let text_targets = text_convert_targets(items);
+                if !text_targets.is_empty() {
+                    v.push(Item::sub(t!("Dönüştür"), icon(L::Replace), text_convert_menu(items, &text_targets)));
+                }
             }
         }
         // a .torrent file, with HyperDownload installed: downloaded next to it
@@ -1182,6 +1192,8 @@ fn select_items(me: &Me, has_selection: bool, cx: &App) -> Vec<Item> {
         Item::action(t!("Tümünü seç"), icon(L::SquareCheck), act(me, |v, _, cx| v.select_all_items(cx))).hint(crate::keymap_editor::menu_keys("Ctrl+A", cx)),
         Item::action(t!("Hiçbirini seçme"), icon(L::Square), act(me, |v, _, cx| v.select_no_items(cx))).enabled(has_selection),
         Item::action(t!("Seçimi tersine çevir"), icon(L::ArrowLeftRight), act(me, |v, _, cx| v.invert_selected_items(cx))),
+        // (discussion 906)
+        Item::action(t!("Aynı türdekileri seç"), icon(L::Files), act(me, |v, _, cx| v.select_same_type(cx))).enabled(has_selection),
     ]
 }
 
@@ -1227,6 +1239,50 @@ fn convert_targets(items: &[PathBuf]) -> Vec<rf_convert::PictureFormat> {
     rf_convert::picture_targets(exts.iter().map(String::as_str))
 }
 
+/// The archive formats a selection of archives can be turned into: zip, 7z and tar.zst, less the one every item already is. Empty
+/// when an item is no archive rustyfiles reads (told by the name, as for pictures).
+fn archive_convert_targets(items: &[PathBuf]) -> Vec<rf_archive::Format> {
+    use rf_archive::Format;
+    if items.is_empty() || !items.iter().all(|p| crate::archive_view::is_browsable(p)) {
+        return Vec::new();
+    }
+    let is = |p: &PathBuf, f: Format| p.to_string_lossy().to_lowercase().ends_with(&format!(".{}", f.extension()));
+    [Format::Zip, Format::SevenZ, Format::TarZst].into_iter().filter(|&f| !items.iter().all(|p| is(p, f))).collect()
+}
+
+/// The text formats the selection `items` can be turned into (`rf_convert::text_targets`); empty when one of them is no text file
+/// of those formats.
+fn text_convert_targets(items: &[PathBuf]) -> Vec<rf_convert::TextFormat> {
+    let exts: Vec<String> = items.iter().map(|p| rf_convert::ext_of(p)).collect();
+    rf_convert::text_targets(exts.iter().map(String::as_str))
+}
+
+fn text_convert_menu(items: &[PathBuf], targets: &[rf_convert::TextFormat]) -> Vec<Item> {
+    targets
+        .iter()
+        .map(|&format| {
+            let items = items.to_vec();
+            Item::action(format.label().to_string(), icon(L::FileText), move |_, cx| crate::status_center::convert_texts(cx, items.clone(), format))
+        })
+        .collect()
+}
+
+fn archive_convert_menu(items: &[PathBuf], targets: &[rf_archive::Format]) -> Vec<Item> {
+    targets
+        .iter()
+        .map(|&format| {
+            let items = items.to_vec();
+            let label = match format {
+                rf_archive::Format::Zip => "ZIP".to_string(),
+                other => other.extension().to_string(),
+            };
+            Item::action(label, icon(L::FileArchive), move |_, cx| {
+                crate::status_center::convert_archives(cx, items.clone(), format)
+            })
+        })
+        .collect()
+}
+
 /// The "Dönüştür" submenu: one row a target format. A click converts every selected picture, next to its original, as the
 /// options last chosen say; a click with Shift held asks for the options first (quality, size). The last row says so.
 fn convert_menu(items: &[PathBuf], targets: &[rf_convert::PictureFormat]) -> Vec<Item> {
@@ -1264,7 +1320,19 @@ fn convert_options(quality: usize, side: usize) -> rf_convert::PictureOptions {
 
 #[cfg(test)]
 mod convert_tests {
-    use super::convert_options;
+    use super::{archive_convert_targets, convert_options};
+
+    #[test]
+    fn archives_are_offered_the_other_archive_formats() {
+        use rf_archive::Format;
+        use std::path::PathBuf;
+        let p = |s: &str| PathBuf::from(s);
+        assert_eq!(archive_convert_targets(&[p("a.zip")]), [Format::SevenZ, Format::TarZst]);
+        assert_eq!(archive_convert_targets(&[p("a.RAR"), p("b.tar.gz")]), [Format::Zip, Format::SevenZ, Format::TarZst]);
+        assert_eq!(archive_convert_targets(&[p("a.zip"), p("b.7z")]), [Format::Zip, Format::SevenZ, Format::TarZst], "a mixed selection");
+        assert!(archive_convert_targets(&[p("a.zip"), p("b.txt")]).is_empty(), "not all archives");
+        assert!(archive_convert_targets(&[]).is_empty());
+    }
 
     #[test]
     fn the_options_rows_stand_for_a_quality_and_a_longest_side() {
@@ -2104,16 +2172,25 @@ fn to_items(me: &Me, session: u64, items: &[ShellItem], cx: &mut App) -> Vec<Ite
 
 fn invoke_shell(me: &Me, session: u64, id: u32, cx: &mut App) {
     let (tx, rx) = oneshot::channel();
+    let dir = me.upgrade().and_then(|v| v.read(cx).current_dir());
     rf_win::sta::run(move |owner| {
         let r = rf_win::ctxmenu::invoke(owner, session, id, cursor());
         if let Err(e) = &r {
             log::warn!("shell command: {e:#}");
         }
-        let _ = tx.send(r.ok());
+        // (a command of Windows' own changes the folder behind our back: as in `show_native_menu`)
+        let touched = matches!(r, Ok(MenuOutcome::Invoked(_))).then(|| dir.map(|d| crate::status_center::within(&[d]))).flatten();
+        let _ = tx.send((r.ok(), touched));
     });
     let me = me.clone();
     cx.spawn(async move |cx| {
-        let outcome = rx.await;
+        let (outcome, touched) = match rx.await {
+            Ok((o, t)) => (Ok(o), t),
+            Err(e) => (Err(e), None),
+        };
+        if let Some(t) = &touched {
+            cx.update(|cx| crate::workspace::reread_touched(t, cx));
+        }
         let _ = me.update(cx, |v, cx| {
             let shell_folder = matches!(v.location(), Location::Shell { .. });
             match outcome {

@@ -45,7 +45,8 @@ fn send(message: &str, path: &Path) -> bool {
     }
 }
 
-/// A desktop install's QuickLook.exe, if there is one.
+/// A desktop install's QuickLook.exe, if there is one: in the usual folders, else where its uninstall entry says it was put (issue
+/// 1242: installed in `D:\Program\QuickLook`, it was said to be missing).
 fn desktop_exe() -> Option<PathBuf> {
     let mut places = Vec::new();
     if let Some(d) = std::env::var_os("LOCALAPPDATA") {
@@ -56,7 +57,7 @@ fn desktop_exe() -> Option<PathBuf> {
             places.push(PathBuf::from(d).join(r"QuickLook\QuickLook.exe"));
         }
     }
-    places.into_iter().find(|p| p.is_file())
+    places.into_iter().find(|p| p.is_file()).or_else(|| rf_win::editors::registered_program("QuickLook", "QuickLook.exe"))
 }
 
 /// Starts QuickLook; false when it is not installed (or would not start). The Store package is started the way the Start menu

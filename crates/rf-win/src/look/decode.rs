@@ -490,6 +490,16 @@ pub fn decode_picture(path: &Path, max_side: u32) -> anyhow::Result<Decoded> {
     decode_full_with_orientation(path, max_side, None, Some(crate::thumbs::Kind::ThumbnailOnly))
 }
 
+/// A camera RAW file's whole picture for the converter: through Windows' RAW codec only, turned as the camera says. An error, not the
+/// small preview inside the file (`decode_whole` falls back to that one for viewing), when the codec cannot read it.
+pub fn decode_raw_whole(path: &Path) -> anyhow::Result<Decoded> {
+    let orientation = raw_container_orientation(path).unwrap_or(1);
+    wic(path, u32::MAX).and_then(|d| orient_raw_wic(d, orientation, None)).map_err(|e| {
+        log::warn!("convert: RAW codec: {}: {e:#}", path.display());
+        anyhow::anyhow!(crate::tr::tr("Bu RAW dosyasının tam resmi okunamadı: Windows'un \"Ham Görüntü Uzantısı\" gerekli (Microsoft Store)"))
+    })
+}
+
 pub fn decode_raw_detail(path: &Path, max_side: u32, preview_orientation: u8, preview_size: (u32, u32)) -> anyhow::Result<Decoded> {
     decode_full_with_orientation(path, max_side, Some((preview_orientation, preview_size)), None)
 }
@@ -586,6 +596,17 @@ fn decode_full_with_orientation(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_raw_file_the_codec_cannot_read_is_an_error_never_its_preview() {
+        let dir = std::env::temp_dir().join(format!("rf-raw-whole-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("broken.arw");
+        // a JPEG's start and then nothing: what the viewer's fallback would make a picture of
+        std::fs::write(&fake, [0xFF, 0xD8, 0xFF, 0xE0, 0, 16, b'J', b'F', b'I', b'F', 0, 1]).unwrap();
+        assert!(super::decode_raw_whole(&fake).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
 
     fn data(name: &str) -> std::path::PathBuf {

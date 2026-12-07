@@ -151,8 +151,26 @@ pub struct Glance {
     pub failed: Option<(u64, String)>,
 }
 
+/// How far an operation is in percent: by its bytes when its engine counts them (a big file, a download), else by its items.
+/// (Discord, a HyperDownload torrent: the status bar said 0% at half way, as a download is one item until it ends; its card, which
+/// goes by the bytes, said 55%.)
+fn percent_of(done: u32, total: u32, (bytes_done, bytes_total): (u64, u64)) -> Option<u32> {
+    if bytes_total > 0 {
+        return Some((u128::from(bytes_done.min(bytes_total)) * 100 / u128::from(bytes_total)) as u32);
+    }
+    (total > 0).then(|| (u64::from(done) * 100 / u64::from(total)).min(100) as u32)
+}
+
+/// The same as [`percent_of`], from 0 to 1: the status bar's strip, the cards' bars and the button's ring.
+fn fraction_of(done: u32, total: u32, (bytes_done, bytes_total): (u64, u64)) -> Option<f32> {
+    if bytes_total > 0 {
+        return Some((bytes_done.min(bytes_total) as f64 / bytes_total as f64) as f32);
+    }
+    (total > 0).then(|| (done as f32 / total as f32).clamp(0.0, 1.0))
+}
+
 fn glance_of(ops: &[OpState]) -> Glance {
-    let running = ops.iter().rev().find(|o| o.phase == OpPhase::Running).map(|o| (o.title.clone(), (o.total > 0).then(|| (u64::from(o.done) * 100 / u64::from(o.total)).min(100) as u32)));
+    let running = ops.iter().rev().find(|o| o.phase == OpPhase::Running).map(|o| (o.title.clone(), percent_of(o.done, o.total, o.bytes.get())));
     let failed = ops.iter().rev().find_map(|o| match &o.phase {
         OpPhase::Failed(why) => Some((o.id, why.clone())),
         _ => None,
@@ -264,7 +282,7 @@ impl Ops {
         if run.is_empty() {
             return None;
         }
-        let f: f32 = run.iter().map(|o| if o.total > 0 { o.done as f32 / o.total as f32 } else { 0.0 }).sum();
+        let f: f32 = run.iter().map(|o| fraction_of(o.done, o.total, o.bytes.get()).unwrap_or(0.0)).sum();
         Some(f / run.len() as f32)
     }
 
@@ -307,7 +325,7 @@ impl Ops {
     /// total is known, how long since the last run ended, the pulse's id and age in ms).
     fn ring_state(&self) -> RingState {
         let running = self.running() > 0;
-        let known = self.ops.iter().any(|o| o.phase == OpPhase::Running && o.total > 0);
+        let known = self.ops.iter().any(|o| o.phase == OpPhase::Running && fraction_of(o.done, o.total, o.bytes.get()).is_some());
         RingState {
             running,
             fraction: if known { self.overall() } else { None },
@@ -381,6 +399,13 @@ impl Ops {
         let reply = q.reply.borrow_mut().take()?;
         let _ = reply.send(Some(vec![r; q.count]));
         Some(q.reply)
+    }
+
+    /// The item already there, when the question is about one item only: "Copy as…" on the strip gives the arriving one a name of
+    /// the user's (discussion 1194).
+    pub(crate) fn single_conflict(&self, id: u64) -> Option<std::path::PathBuf> {
+        let q = self.ops.iter().find(|o| o.id == id)?.question.as_ref().filter(|q| q.pending())?;
+        (q.count == 1).then(|| q.list.first().map(|c| c.dst.clone())).flatten()
     }
 
     pub(crate) fn toggle_pause(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -492,7 +517,7 @@ impl OpState {
             title: self.title.clone(),
             current: self.current.clone(),
             phase: self.phase.clone(),
-            frac: (self.total > 0).then(|| (self.done as f32 / self.total as f32).clamp(0.0, 1.0)),
+            frac: fraction_of(self.done, self.total, b),
             bytes: (b.1 > 0).then_some(b),
             pace,
             bars: if stage == Stage::Running { self.stats.bars(self.secs()) } else { Vec::new() },
@@ -1001,7 +1026,7 @@ fn transfer_inner(
     }
     // onto an FTP server: the server's own upload, folders with all they hold (Windows' FTP folder cannot be reached through its
     // engine, issue 223); a move deletes the local items once they are all up
-    let ready = (kind == Transfer::Move).then(|| crate::workspace::release_paths::prepare(&sources, cx));
+    let ready = (kind == Transfer::Move).then(|| crate::workspace::release_paths(&sources, cx));
     if rf_win::ftp::is_ftp(&dest) {
         let url = dest.to_string_lossy().replace('\\', "/");
         let title = format!("{}: {} → {}", t!("Kopyalanıyor"), named(&sources), short(&dest));
@@ -1109,10 +1134,21 @@ impl Noted {
         *self.0.lock().unwrap() = rf_core::touched::Touched::by_transfer(kind == Transfer::Move, sources, dest, mapped_drives(), rf_win::localized::is_network);
     }
 
+    /// [`Self::note`] for work that makes new items in `dirs` (an archive, what an archive held, converted pictures).
+    fn note_made(&self, dirs: &[std::path::PathBuf]) {
+        *self.0.lock().unwrap() = within(dirs);
+    }
+
     /// [`Self::note`] for a deletion.
     fn note_delete(&self, paths: &[std::path::PathBuf]) {
         *self.0.lock().unwrap() = rf_core::touched::Touched::by_delete(paths, mapped_drives(), rf_win::localized::is_network);
     }
+}
+
+/// What work in `dirs` may have changed, for [`crate::workspace::reread_touched`] (see [`rf_core::touched::Touched::within`]). It asks
+/// the system what kind of drives these are: not on the UI thread.
+pub(crate) fn within(dirs: &[std::path::PathBuf]) -> rf_core::touched::Touched {
+    rf_core::touched::Touched::within(dirs, mapped_drives(), rf_win::localized::is_network)
 }
 
 fn mapped_drives() -> rf_core::touched::Mapped {
@@ -1371,6 +1407,7 @@ fn extract_now(cx: &mut App, archive: std::path::PathBuf, to: ExtractTo) {
     // the folder holding the result, when it is a new one: opened afterwards if the user wants
     let made = Arc::new(parking_lot::Mutex::new(None::<std::path::PathBuf>));
     let made2 = made.clone();
+    let (reread, noted) = reread_after();
     let work = move |t: Arc<Tracker>| {
         let opts = crate::archive_view::options(&archive);
         let parent = archive.parent().map(|p| p.to_path_buf()).unwrap_or_default();
@@ -1396,6 +1433,11 @@ fn extract_now(cx: &mut App, archive: std::path::PathBuf, to: ExtractTo) {
             ExtractTo::Smart => smart(&parent),
             ExtractTo::SmartInto(d) => smart(d),
         };
+        // (the folder the result goes into: the archive's own, or the one picked; a folder made there is under it)
+        noted.note_made(&[match &to {
+            ExtractTo::Into(d) | ExtractTo::SmartInto(d) => d.clone(),
+            _ => parent.clone(),
+        }]);
         let cancel = t.cancel.clone();
         let mut prog = archive_progress(&t);
         match rf_archive::extract_with(&archive, &dest, &opts, &mut prog, &|| cancel.load(Ordering::Relaxed)) {
@@ -1414,6 +1456,7 @@ fn extract_now(cx: &mut App, archive: std::path::PathBuf, to: ExtractTo) {
         }
     };
     let done: OnDone = Box::new(move |ok, cx| {
+        reread(cx);
         let dir = made.lock().take();
         if let (true, Some(dir), true) = (ok, dir, cx.global::<crate::settings::Settings>().open_after_extract) {
             if dir.is_dir() {
@@ -1427,7 +1470,9 @@ fn extract_now(cx: &mut App, archive: std::path::PathBuf, to: ExtractTo) {
 /// Creates an archive with options: a password, a 7z dictionary size, parts of a given size.
 pub fn compress_opts(cx: &mut App, sources: Vec<std::path::PathBuf>, dest: std::path::PathBuf, format: rf_archive::Format, level: u32, opts: rf_archive::CompressOptions) {
     let title = format!("{} {} → {}", t!("Sıkıştırılıyor:"), named(&sources), short(&dest));
-    start(cx, title, move |t| {
+    let (reread, noted) = reread_after();
+    start_with(cx, title, move |t| {
+        noted.note_made(&dest.parent().map(|p| vec![p.to_path_buf()]).unwrap_or_default());
         let cancel = t.cancel.clone();
         let mut prog = archive_progress(&t);
         match rf_archive::compress_with(&sources, &dest, format, level, &opts, &mut prog, &|| cancel.load(Ordering::Relaxed)) {
@@ -1435,13 +1480,15 @@ pub fn compress_opts(cx: &mut App, sources: Vec<std::path::PathBuf>, dest: std::
             Err(e) if e.downcast_ref::<rf_archive::Cancelled>().is_some() => Ok(false),
             Err(e) => Err(e),
         }
-    });
+    }, Some(Box::new(move |_, cx: &mut App| reread(cx))));
 }
 
 /// RAR through WinRAR's Rar.exe (`level` 0…9).
 pub fn compress_rar(cx: &mut App, sources: Vec<std::path::PathBuf>, dest: std::path::PathBuf, level: u32, password: Option<String>) {
     let title = format!("{} {} → {}", t!("Sıkıştırılıyor:"), named(&sources), short(&dest));
-    start(cx, title, move |t| {
+    let (reread, noted) = reread_after();
+    start_with(cx, title, move |t| {
+        noted.note_made(&dest.parent().map(|p| vec![p.to_path_buf()]).unwrap_or_default());
         let cancel = t.cancel.clone();
         let mut prog = archive_progress(&t);
         match rf_archive::compress_rar(&sources, &dest, level, password.as_deref(), &mut prog, &|| cancel.load(Ordering::Relaxed)) {
@@ -1449,7 +1496,7 @@ pub fn compress_rar(cx: &mut App, sources: Vec<std::path::PathBuf>, dest: std::p
             Err(e) if e.downcast_ref::<rf_archive::Cancelled>().is_some() => Ok(false),
             Err(e) => Err(e),
         }
-    });
+    }, Some(Box::new(move |_, cx: &mut App| reread(cx))));
 }
 
 pub fn compress(cx: &mut App, sources: Vec<std::path::PathBuf>, dest: std::path::PathBuf, format: rf_archive::Format) {
@@ -1459,7 +1506,9 @@ pub fn compress(cx: &mut App, sources: Vec<std::path::PathBuf>, dest: std::path:
 /// `level`: 0 store … 9 smallest.
 pub fn compress_level(cx: &mut App, sources: Vec<std::path::PathBuf>, dest: std::path::PathBuf, format: rf_archive::Format, level: u32) {
     let title = format!("{} {} → {}", t!("Sıkıştırılıyor:"), named(&sources), short(&dest));
-    start(cx, title, move |t| {
+    let (reread, noted) = reread_after();
+    start_with(cx, title, move |t| {
+        noted.note_made(&dest.parent().map(|p| vec![p.to_path_buf()]).unwrap_or_default());
         let cancel = t.cancel.clone();
         let mut prog = archive_progress(&t);
         match rf_archive::compress(&sources, &dest, format, level, &mut prog, &|| cancel.load(Ordering::Relaxed)) {
@@ -1467,14 +1516,16 @@ pub fn compress_level(cx: &mut App, sources: Vec<std::path::PathBuf>, dest: std:
             Err(e) if e.downcast_ref::<rf_archive::Cancelled>().is_some() => Ok(false),
             Err(e) => Err(e),
         }
-    });
+    }, Some(Box::new(move |_, cx: &mut App| reread(cx))));
 }
 
 /// Pictures written in another format next to their originals (the converter). Nothing is replaced: a name that is taken gets a
 /// number. The files run a few at a time; one that cannot be read is named when the work ends, and the others are still made.
 pub fn convert_pictures(cx: &mut App, sources: Vec<std::path::PathBuf>, format: rf_convert::PictureFormat, options: rf_convert::PictureOptions) {
     let title = format!("{} {} → {}", t!("Dönüştürülüyor:"), named(&sources), format.label());
-    start(cx, title, move |t| {
+    let (reread, noted) = reread_after();
+    start_with(cx, title, move |t| {
+        noted.note_made(&sources.iter().filter_map(|p| p.parent().map(|d| d.to_path_buf())).collect::<Vec<_>>());
         let progress = |done: u32, total: u32, name: &str| (t.on_progress)(total, done, Some(name.to_string()));
         let outcomes = rf_win::convert::pictures(&sources, format, &options, &t.cancel, &progress);
         let failed: Vec<(String, String)> = outcomes
@@ -1492,6 +1543,71 @@ pub fn convert_pictures(cx: &mut App, sources: Vec<std::path::PathBuf>, format: 
             // (stopped before every file was begun: cancelled, not done)
             None => Ok(outcomes.len() == sources.len()),
         }
+    }, Some(Box::new(move |_, cx: &mut App| reread(cx))));
+}
+
+/// Archives into another archive format, each beside itself (`rf_archive::convert`; the converter's step 1e). One after another in one
+/// Status Center entry; the files that could not be converted are said at the end, as for pictures.
+pub fn convert_archives(cx: &mut App, sources: Vec<std::path::PathBuf>, format: rf_archive::Format) {
+    let title = format!("{} {} → {}", t!("Dönüştürülüyor:"), named(&sources), format.extension());
+    start(cx, title, move |t| {
+        let cancel = t.cancel.clone();
+        let mut failed: Vec<(String, String)> = Vec::new();
+        let n = sources.len() as u64;
+        for (i, source) in sources.iter().enumerate() {
+            if cancel.load(Ordering::Relaxed) {
+                return Ok(false);
+            }
+            let i = i as u64;
+            // (each archive is its share of the bar)
+            let mut prog = |p: rf_archive::Progress| {
+                let total = p.total_bytes.max(1);
+                let done = ((i * 1000 + p.done_bytes.min(total) * 1000 / total) / n.max(1)) as u32;
+                (t.on_progress)(1000, done, Some(p.current));
+            };
+            match rf_archive::convert(source, format, 5, &mut prog, &|| cancel.load(Ordering::Relaxed)) {
+                Ok(_) => {}
+                Err(e) if e.downcast_ref::<rf_archive::Cancelled>().is_some() => return Ok(false),
+                Err(e) => {
+                    log::warn!("convert to {}: {}: {e:#}", format.extension(), source.display());
+                    failed.push((rf_core::history::display_name(source), format!("{e:#}")));
+                }
+            }
+        }
+        match failed.first() {
+            Some((name, why)) => anyhow::bail!(
+                "{}",
+                t!("{n} dosya dönüştürülemedi. İlki: {name}: {why}").replace("{n}", &failed.len().to_string()).replace("{name}", name).replace("{why}", why)
+            ),
+            None => Ok(true),
+        }
+    });
+}
+
+/// Text files (plain text, Markdown, HTML) into another of those formats, each beside itself (`rf_convert::convert_text_file`). One
+/// after another in one Status Center entry; the files that could not be converted are said at the end, as for pictures.
+pub fn convert_texts(cx: &mut App, sources: Vec<std::path::PathBuf>, format: rf_convert::TextFormat) {
+    let title = format!("{} {} → {}", t!("Dönüştürülüyor:"), named(&sources), format.label());
+    start(cx, title, move |t| {
+        let mut failed: Vec<(String, String)> = Vec::new();
+        let n = sources.len() as u32;
+        for (i, source) in sources.iter().enumerate() {
+            if t.cancel.load(Ordering::Relaxed) {
+                return Ok(false);
+            }
+            (t.on_progress)(n, i as u32, Some(rf_core::history::display_name(source)));
+            if let Err(e) = rf_convert::convert_text_file(source, format) {
+                log::warn!("convert to {}: {}: {e:#}", format.label(), source.display());
+                failed.push((rf_core::history::display_name(source), format!("{e:#}")));
+            }
+        }
+        match failed.first() {
+            Some((name, why)) => anyhow::bail!(
+                "{}",
+                t!("{n} dosya dönüştürülemedi. İlki: {name}: {why}").replace("{n}", &failed.len().to_string()).replace("{name}", name).replace("{why}", why)
+            ),
+            None => Ok(true),
+        }
     });
 }
 
@@ -1502,8 +1618,12 @@ fn is_shell_name(p: &std::path::Path) -> bool {
 
 /// Items of a shell folder (a phone's) deleted for good by Windows' engine (the device has no recycle bin), then `after`.
 pub fn delete_in_shell(cx: &mut App, paths: Vec<std::path::PathBuf>, after: impl FnOnce(&mut App) + 'static) {
+    let ready = crate::workspace::release_paths(&paths, cx);
     let title = format!("{} {}", t!("Kalıcı olarak siliniyor:"), named(&paths));
-    start_with_id(cx, title, move |t| fileops::delete_tracked(&paths, true, t), Some(Box::new(move |_, cx| after(cx))));
+    start_with_id(cx, title, move |t| {
+        let _released = futures::executor::block_on(ready);
+        fileops::delete_tracked(&paths, true, t)
+    }, Some(Box::new(move |_, cx| after(cx))));
 }
 
 pub fn delete(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent: bool) {
@@ -1534,7 +1654,7 @@ fn short_name(name: &str, most: usize) -> String {
 }
 
 pub fn delete_ex(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent: bool, record: bool) {
-    let ready = crate::workspace::release_paths::prepare(&paths, cx);
+    let ready = crate::workspace::release_paths(&paths, cx);
     // a pinned folder that is deleted leaves the sidebar (its question was answered before this)
     for p in &paths {
         crate::places::pins_follow(cx, p, None);
@@ -2028,6 +2148,12 @@ mod tests {
         assert_eq!(g.failed, Some((1, "access denied".into())));
         let g = glance_of(&ops[..3]);
         assert_eq!(g.running, Some(("move".into(), Some(25))));
+        // a download is one item until it ends: its bytes say how far it is
+        assert_eq!(super::percent_of(0, 1, (170, 309)), Some(55));
+        assert_eq!(super::percent_of(1, 4, (0, 0)), Some(25), "no bytes counted: by the items");
+        assert_eq!(super::percent_of(0, 0, (0, 0)), None);
+        assert_eq!(super::fraction_of(0, 1, (170, 340)), Some(0.5));
+        assert_eq!(super::fraction_of(1, 4, (0, 0)), Some(0.25));
         // the newest failure wins, and a finished operation is not "running"
         let ops = [op(1, "a", OpPhase::Failed("x".into()), 0, 1), op(2, "b", OpPhase::Failed("y".into()), 0, 1), op(3, "c", OpPhase::Cancelled, 0, 1)];
         assert_eq!(glance_of(&ops), Glance { running: None, failed: Some((2, "y".into())) });

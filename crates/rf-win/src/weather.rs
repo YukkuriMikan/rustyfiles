@@ -217,6 +217,11 @@ fn nonnull(h: *mut std::ffi::c_void, what: &str) -> anyhow::Result<Handle> {
 
 /// GET of an `https://` URL with WinHTTP; the body as text. Errors for a status other than 200, a body over the limit, a timeout.
 pub fn http_get(url: &str, timeout_ms: u32) -> anyhow::Result<String> {
+    http_get_limited(url, timeout_ms, MAX_BODY)
+}
+
+/// [`http_get`] with a body of at most `max_body` bytes (a published calendar of several years is bigger than a forecast).
+pub fn http_get_limited(url: &str, timeout_ms: u32, max_body: usize) -> anyhow::Result<String> {
     use windows::Win32::Networking::WinHttp::{
         WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpConnect,
         WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetTimeouts,
@@ -263,7 +268,7 @@ pub fn http_get(url: &str, timeout_ms: u32) -> anyhow::Result<String> {
                 break;
             }
             let at = body.len();
-            anyhow::ensure!(at + avail as usize <= MAX_BODY, "the answer of {host} is too big");
+            anyhow::ensure!(at + avail as usize <= max_body, "the answer of {host} is too big");
             body.resize(at + avail as usize, 0);
             let mut got = 0u32;
             WinHttpReadData(request.0, body[at..].as_mut_ptr() as *mut _, avail, &mut got)?;

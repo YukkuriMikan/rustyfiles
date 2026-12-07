@@ -9,3 +9,12 @@ pub fn notify() {
         let _ = PlaySoundW(windows::core::PCWSTR(name.as_ptr()), None, SND_ALIAS | SND_ASYNC | SND_NODEFAULT);
     }
 }
+
+/// The error sound (the scheme's "Critical Stop"), asynchronously.
+pub fn error() {
+    use windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_NODEFAULT};
+    let name = crate::wide::wide("SystemHand");
+    unsafe {
+        let _ = PlaySoundW(windows::core::PCWSTR(name.as_ptr()), None, SND_ALIAS | SND_ASYNC | SND_NODEFAULT);
+    }
+}

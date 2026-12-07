@@ -182,6 +182,8 @@ impl ImageCache {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let (tx, mut rx) = mpsc::unbounded::<Response>();
         let workers = std::thread::available_parallelism().map(|n| (n.get() / 4).clamp(2, 4)).unwrap_or(2);
+        // video thumbnails from our own engine (rf-win does not know it; see video_thumb.rs)
+        crate::video_thumb::register();
         let pool = ThumbPool::new(workers, move |r| {
             let _ = tx.unbounded_send(r);
         });

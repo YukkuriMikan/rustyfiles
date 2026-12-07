@@ -459,6 +459,14 @@ fn open_window(pipe: File, req: Request, cx: &mut App) {
                         s.set_selected_range(0..stem, cx);
                     });
                 });
+            } else {
+                // Open / pick a folder: the list has the keyboard, as in Windows' own dialog: the arrows move in it, Enter opens a
+                // folder, and Enter on nothing is the OK button (issue 1237: with nothing focused, Enter went nowhere and "Select
+                // Folder" needed the mouse)
+                let view = ws.active_view();
+                cx.on_next_frame(window, move |_, window, cx| {
+                    view.read(cx).focus_handle(cx).focus(window, cx);
+                });
             }
             crate::preview_trace::mark("picker: workspace built");
             ws
@@ -681,9 +689,13 @@ pub(crate) fn answer_cancel(ws: &mut Workspace) {
     }
 }
 
-/// Files opened in the window (double click, Enter on the list).
+/// Files opened in the window (double click, Enter on the list). None: Enter on the list with nothing selected, which is the OK
+/// button (issue 1237).
 pub(crate) fn picked(ws: &mut Workspace, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Workspace>) {
     let Some(s) = ws.picker() else { return };
+    if paths.is_empty() {
+        return accept(ws, window, cx);
+    }
     match s.req.mode {
         Mode::Folder => {}
         Mode::Open => {

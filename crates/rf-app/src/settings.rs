@@ -34,6 +34,18 @@ pub enum IconThemePref {
     Legacy,
 }
 
+/// Which pane goes when dual pane is switched off (discussion 970: "the right column is always closed").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum DualPaneClose {
+    /// The right (or lower) pane, as always.
+    #[default]
+    Right,
+    Left,
+    /// The pane that is not in use: the one with the focus stays.
+    Inactive,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum DefaultView {
@@ -210,15 +222,24 @@ pub enum DockAppsWhere {
     /// The pins are on every dock; a running app that is not pinned is only on the dock of the monitor its window is on, and a pinned
     /// app's running mark only there.
     Window,
+    /// The main screen's dock shows every running app, the other screens' docks only the apps whose windows are on them (pins on
+    /// every dock), as Windows' taskbar can do (issue 907).
+    Main,
 }
 
 impl DockAppsWhere {
-    /// The rule `rf_win::dock::monitors` works with.
-    pub fn rule(self) -> rf_win::dock::monitors::AppsWhere {
+    /// The rule `rf_win::dock::monitors` works with, on the main screen's dock (`home`) or another's.
+    pub fn rule_on(self, home: bool) -> rf_win::dock::monitors::AppsWhere {
         match self {
             DockAppsWhere::All => rf_win::dock::monitors::AppsWhere::Everywhere,
-            DockAppsWhere::Window => rf_win::dock::monitors::AppsWhere::WindowMonitor,
+            DockAppsWhere::Main if home => rf_win::dock::monitors::AppsWhere::Everywhere,
+            DockAppsWhere::Window | DockAppsWhere::Main => rf_win::dock::monitors::AppsWhere::WindowMonitor,
         }
+    }
+
+    /// The rule on a screen that is not the main one.
+    pub fn rule(self) -> rf_win::dock::monitors::AppsWhere {
+        self.rule_on(false)
     }
 }
 
@@ -715,6 +736,9 @@ pub struct Settings {
     /// Thinner sidebar rows (32 → 24, 36 → 28 in the Windows File Explorer look), for more places without scrolling (issue 266).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub sidebar_compact: bool,
+    /// The sidebar's rows halfway between the normal and the compact ones (off; discussion 879). `sidebar_compact` wins when both
+    /// are on.
+    pub sidebar_medium: bool,
     /// Folders of the user's own listed in the sidebar's Drives section after the drives (issue 408: a folder a phone is synced to,
     /// a share used every day).
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -811,6 +835,8 @@ pub struct Settings {
     pub show_perf_info: bool,
     /// A notification when a long operation finishes while rustyfiles is not in front.
     pub notify_long_ops: bool,
+    /// A sound when a copy, move or other long operation ends (off; discussion 929, "like in TeraCopy"): Windows' own sounds.
+    pub sound_long_ops: bool,
     /// Check official releases in the background and notify when a newer version is available.
     pub auto_update: bool,
     /// Include GitHub pre-releases in notifications. Beta builds always check for subsequent betas.
@@ -826,6 +852,16 @@ pub struct Settings {
     pub donate_next_ms: i64,
     pub donate_never: bool,
     pub donate_seen: u32,
+    /// Quick setup on Home (`suggest`): closed with its ✕ (it is opened again from Settings › Genel), and the items that cannot
+    /// be read back and were clicked (the archives' default app is Windows' own choice).
+    pub quick_setup_closed: bool,
+    pub quick_setup_clicked: Vec<String>,
+    /// The tips' strip (`suggest`): all off, the tips answered either way, the ones something on screen asked for, and when the last
+    /// was answered (Unix ms; the next waits a day).
+    pub tips_off: bool,
+    pub tips_done: Vec<String>,
+    pub tips_waiting: Vec<String>,
+    pub tip_answered_ms: i64,
     /// The one-time move from "details" to "adaptive" (0.3.3) has been made.
     pub adaptive_offered: bool,
     pub show_extensions: bool,
@@ -889,6 +925,11 @@ pub struct Settings {
     pub sessions_in_this_window: bool,
     /// New tabs start split in two panes.
     pub dual_pane_new_tabs: bool,
+    /// With `dual_pane_new_tabs` on: a file another program asks to be shown in its folder ("Show in folder" in a browser's
+    /// downloads) opens in a single pane, where its selection is easy to see (off). Discussion 1244.
+    pub reveal_single_pane: bool,
+    /// Which pane closes when dual pane is switched off (the right one by default).
+    pub dual_pane_close: DualPaneClose,
     /// Dual pane side by side (true) or stacked (false).
     pub dual_pane_vertical: bool,
     /// In dual pane, each pane shows its own folder's path above it (on): the address bar shows only the active pane's, and to see
@@ -931,6 +972,13 @@ pub struct Settings {
     /// With the Windows File Explorer look, the command bar stands over the list only, as without that look, instead of across the
     /// window over the sidebar too (issue 693).
     pub commandbar_over_list: bool,
+    /// The command bar stays on Home too, greyed out, in every look (the Windows look always keeps it, issue 229): with Home in one
+    /// pane and a folder in the other, focusing one or the other no longer moves both lists up and down (off; discussion 1234).
+    pub commandbar_on_home: bool,
+    /// The search of an Open/Save dialog starts over every indexed drive (the globe as it was last left in a dialog; discussion
+    /// 1231). Not a choice of Settings: where the user left the globe.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub picker_search_everywhere: bool,
     /// The command bar's height in pixels: 0 the look's own (58 with the Windows look, 44 without, 38 in a compact window), or 48,
     /// 44 or 36 (its buttons 28 high then) (issue 693).
     pub command_bar_height: u8,
@@ -944,8 +992,14 @@ pub struct Settings {
     pub alternating_rows: bool,
     /// Lines of a name under a tile in the grid (2 to 4; issue 452: two cut long names short). The row grows by a line each.
     pub tile_name_lines: u8,
+    /// A line with the size under each tile's name in the grid (off; discussion 529: Cards show it, the grid did not). A folder's
+    /// size when it is known (Calculate folder sizes, or measured by hand).
+    pub tile_size_line: bool,
     /// A small play mark on a video's thumbnail in the grid, so that it is told from a picture (issue 452).
     pub video_badge: bool,
+    /// The play mark small, in the bottom-left corner of the video's picture instead of large in its middle (off). Discussion 928:
+    /// the mark in the middle "obscures a significant portion of the thumbnail".
+    pub video_badge_corner: bool,
     pub backdrop: BackdropPref,
     /// "ClearType text" with the Solid material: its windows are opaque, and so are solid menus' windows, so that GPUI draws their
     /// text with ClearType (it does only in an opaque window). Off: Mica under the palette's opaque colour, as Solid always had.
@@ -1039,7 +1093,8 @@ pub struct Settings {
     pub recent_arrivals: bool,
     /// A folder's tab shows its whole path (smaller, cut at the end) instead of its name (issue 162).
     pub tab_shows_path: bool,
-    /// Explorer windows that other programs open are closed and their place opened here (issue 37). Off by default.
+    /// Explorer windows that other programs open are closed and their place opened here (issue 37). Off by default; a new install's
+    /// first start turns it on with the default file manager (`installer::first_start_defaults`).
     pub catch_explorer_windows: bool,
     /// A theme folder's name in `<settings folder>\themes` (colours and icons, issues 93 and 94); empty: none.
     pub theme_folder: String,
@@ -1061,6 +1116,9 @@ pub struct Settings {
     /// With binary sizes: KiB, MiB, GiB instead of Explorer's KB, MB, GB (a request on Discord, 2026-11-23).
     pub binary_prefixes: bool,
     pub calculate_folder_sizes: bool,
+    /// The preview pane measures a selected folder's size only when its "Calculate size" button is pressed (off: at once). Discussion
+    /// 1127: selecting a big folder or a network one walked all of it.
+    pub preview_folder_size_on_request: bool,
     /// Folder sizes also on network drives and shares (a discussion of 2026-11-30: off keeps the network quiet while local folders
     /// are measured). Only counts while `calculate_folder_sizes` is on.
     pub folder_sizes_on_network: bool,
@@ -1094,11 +1152,25 @@ pub struct Settings {
     pub status_clear_hours: u32,
     /// The thumbnail cache's limit in MB (the cache is in memory); `None` = the default, 64 MB, and no key in the file.
     pub thumb_cache_mb: Option<u32>,
+    /// Thumbnails are also kept in files of our own under the data folder, so that a folder opened a second time (or after a restart)
+    /// reads them instead of making them again (`rf_win::thumb_disk`). On by default: it changes nothing that can be seen but speed,
+    /// and the files are bounded (`thumb_disk_mb`) and can be cleared from Settings.
+    pub thumb_disk_cache: bool,
+    /// The limit of those files in MB; `None` = the default, 512 MB, and no key in the file.
+    pub thumb_disk_mb: Option<u32>,
     pub show_libraries: bool,
     /// HyperDownload's row stands with the pinned folders, at the top of the sidebar, instead of above the Recycle Bin.
     pub hd_pinned_top: bool,
     /// Each drive in the sidebar says how much of it is used, in numbers ("238 GB / 500 GB"), under its bar. Issue 167.
     pub sidebar_drive_space: bool,
+    /// Each drive in the sidebar has its capacity bar under its name (on; discussion 830 asked for a switch to hide them).
+    pub sidebar_drive_bars: bool,
+    /// With the numbers on: they say the free space of the total ("120 GB boş / 500 GB", as Home's drive cards and File Explorer do)
+    /// instead of the used one (off; discussion 1215).
+    pub sidebar_drive_free: bool,
+    /// Network (mapped) drives are listed in the sidebar's Network section instead of under Drives (off; discussion 1174). Only while
+    /// the Network section is shown: hidden, they stay with the other drives.
+    pub sidebar_network_drives_apart: bool,
     /// A "Klasörler" section in the sidebar: the folder tree (drives and the profile folder as roots). Off by default.
     pub sidebar_tree: bool,
     /// The tree opens the branch to the open folder, marks it and scrolls it into view after every navigation.
@@ -1226,6 +1298,19 @@ pub struct Settings {
     /// With auto-hide on: the dock hides only while a window lies where it stands, and comes back up when that window is minimised,
     /// closed or moved away (off: it hides whenever the pointer leaves it). A user on Discord, 2026-11-20.
     pub dock_autohide_windows: bool,
+    /// With auto-hide on: how long the pointer may be away before the dock goes down, in tenths of a second (9 = 0.9 s, as before;
+    /// 0 = at once). Pa.One1 on Discord, 2026-12-05: "remove the 1 sec wait after moving cursor away from the taskbar".
+    pub dock_autohide_delay: u8,
+    /// With auto-hide on: the dock slides down over the screen's edge and back up instead of vanishing and appearing at once (off).
+    /// Pa.One1 on Discord, 2026-12-05: "Transitions (slide down) in autohide".
+    pub dock_autohide_slide: bool,
+    /// With a dock on every monitor: the Start button is on the main screen's dock only, and Start (its button, the Windows key, the
+    /// corner, a search) always opens there (off; issue 907, as Windows' taskbar can be set).
+    pub dock_start_main_only: bool,
+    /// A published calendar's address (iCal: Google Calendar's "secret address in iCal format", Outlook's or Apple's published link):
+    /// its events are shown in the Dock's calendar, read-only (empty: none, and nothing is fetched). A secret: never logged.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub dock_calendar_url: String,
     /// The dock's islands on a solid fill instead of the glass (off; issue 113).
     pub dock_opaque: bool,
     /// The glass's tone follows what is behind it (on): light glass with dark text over a bright page. Off: the theme alone decides,
@@ -1415,6 +1500,7 @@ impl Default for Settings {
             sidebar_width: DEFAULT_SIDEBAR_WIDTH,
             sidebar_text_percent: 0,
             sidebar_compact: false,
+            sidebar_medium: false,
             explorer_sidebar_width: None,
             sidebar_hidden: Vec::new(),
             drive_places: Vec::new(),
@@ -1451,6 +1537,7 @@ impl Default for Settings {
             run_in_background: false,
             show_perf_info: false,
             notify_long_ops: true,
+            sound_long_ops: false,
             auto_update: true,
             beta_updates: false,
             first_start_ms: 0,
@@ -1459,6 +1546,12 @@ impl Default for Settings {
             donate_next_ms: 0,
             donate_never: false,
             donate_seen: 0,
+            quick_setup_closed: false,
+            quick_setup_clicked: Vec::new(),
+            tips_off: false,
+            tips_done: Vec::new(),
+            tips_waiting: Vec::new(),
+            tip_answered_ms: 0,
             adaptive_offered: false,
             show_extensions: true,
             keybindings: Default::default(),
@@ -1486,6 +1579,8 @@ impl Default for Settings {
             launch_in_new_window: false,
             sessions_in_this_window: false,
             dual_pane_new_tabs: false,
+            reveal_single_pane: false,
+            dual_pane_close: DualPaneClose::Right,
             dual_pane_vertical: true,
             dual_pane_paths: true,
             dual_pane_tab_titles: false,
@@ -1503,11 +1598,15 @@ impl Default for Settings {
             explorer_metrics: false,
             compact_menus: false,
             commandbar_over_list: false,
+            commandbar_on_home: false,
+            picker_search_everywhere: false,
             command_bar_height: 0,
             compact_items: false,
             alternating_rows: false,
             tile_name_lines: 2,
+            tile_size_line: false,
             video_badge: true,
+            video_badge_corner: false,
             props_size: None,
             app_icon: None,
             backdrop: BackdropPref::Mica,
@@ -1569,6 +1668,7 @@ impl Default for Settings {
             decimal_sizes: false,
             binary_prefixes: false,
             calculate_folder_sizes: false,
+            preview_folder_size_on_request: false,
             folder_sizes_on_network: true,
             folder_sizes_everything: false,
             folder_size_on_disk: false,
@@ -1581,9 +1681,14 @@ impl Default for Settings {
             status_clear_hours: 0,
             transfer_progress: TransferProgress::StatusBar,
             thumb_cache_mb: None,
+            thumb_disk_cache: true,
+            thumb_disk_mb: None,
             show_libraries: false,
             hd_pinned_top: false,
             sidebar_drive_space: false,
+            sidebar_drive_bars: true,
+            sidebar_drive_free: false,
+            sidebar_network_drives_apart: false,
             sidebar_tree: false,
             sidebar_tree_follow: true,
             address_commands: true,
@@ -1631,6 +1736,10 @@ impl Default for Settings {
             dock_side_tall: false,
             dock_autohide: false,
             dock_autohide_windows: false,
+            dock_autohide_delay: 9,
+            dock_autohide_slide: false,
+            dock_start_main_only: false,
+            dock_calendar_url: String::new(),
             dock_opaque: false,
             dock_adaptive_tone: true,
             dock_performance: false,
@@ -1842,6 +1951,13 @@ pub fn compact_window() -> bool {
 pub fn tile_name_lines() -> u8 {
     TILE_NAME_LINES.load(std::sync::atomic::Ordering::Relaxed)
 }
+
+/// A grid tile has a line with the item's size under its name (`Settings::tile_size_line`).
+pub fn tile_size_line() -> bool {
+    TILE_SIZE_LINE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+static TILE_SIZE_LINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 static TILE_NAME_LINES: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
 
@@ -2100,6 +2216,7 @@ impl Settings {
         sync_name_index(self.name_index, &self.index_excluded, self.index_hard_drives, &self.index_drives, &self.index_clouds);
         crate::i18n::set(self.language);
         crate::aliases::set(self.folder_aliases.clone());
+        crate::quick_search::set_include_hidden(self.show_hidden);
         rf_win::openrules::set(self.open_rules.clone());
         rf_win::shell::set_terminal(&self.terminal_path);
         rf_win::git_program::set(&self.git_path);
@@ -2109,6 +2226,11 @@ impl Settings {
         crate::background::sync_tray(self.run_in_background);
         crate::background::sync_explorer_catch(self.catch_explorer_windows);
         crate::themes::set(&self.theme_folder);
+        rf_win::thumb_disk::configure(
+            local_data_dir().map(|d| d.join("thumbcache")),
+            self.thumb_disk_cache,
+            rf_core::thumbcache::disk_limit_mb(self.thumb_disk_mb) as u64,
+        );
         crate::quick_search::sync(self);
         // (the system's own short date and time for the "System" style and older dates, issue 59; set once)
         rf_core::format::set_system_format(rf_win::datefmt::short_date_time);
@@ -2141,6 +2263,7 @@ impl Settings {
         COMPACT_WINDOW.store(self.compact_window, Ordering::Relaxed);
         COMPACT_ITEMS.store(self.compact_items, Ordering::Relaxed);
         TILE_NAME_LINES.store(self.tile_name_lines.clamp(2, 4), Ordering::Relaxed);
+        TILE_SIZE_LINE.store(self.tile_size_line, Ordering::Relaxed);
         crate::places::RECENT_ARRIVALS.store(self.recent_arrivals, Ordering::Relaxed);
         rf_win::dnd::set_plain_drag(match self.plain_drag {
             PlainDrag::Auto => 0,

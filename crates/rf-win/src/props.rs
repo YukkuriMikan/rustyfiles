@@ -36,6 +36,8 @@ fn wanted() -> Vec<(&'static str, PROPERTYKEY)> {
         ("Başlık", PKEY_Title),
         ("Sayfa", PKEY_Document_PageCount),
         ("Yazar", PKEY_Author),
+        // a picture's (or document's) comment, as Explorer's Details show it (discussion 926)
+        ("Yorumlar", PKEY_Comment),
     ]
 }
 

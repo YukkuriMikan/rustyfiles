@@ -41,6 +41,7 @@ pub mod actions;
 mod app_menu;
 mod backdrop;
 mod bin_feed;
+mod cal_feed;
 mod cal_view;
 mod cc_model;
 pub mod control;

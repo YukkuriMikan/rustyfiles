@@ -73,7 +73,8 @@ pub struct DiskUsageView {
 impl DiskUsageView {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
         let mut this = Self {
-            scan: Some(DiskScan::start(root.clone())),
+            // on a spinning NTFS disk with the administrator switch on, the file table comes first (#1155); the walk is the fallback
+            scan: Some(DiskScan::start_with(root.clone(), crate::admin_helper::fast_tree)),
             root,
             progress: (0, 0),
             tree: None,
@@ -468,16 +469,29 @@ impl Render for DiskUsageView {
             // clicks, which is the same folder either way
             let label_color = if is_dir { p.text } else { gpui::white() };
             if head {
-                cell = cell.px_1p5().flex().items_center().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(label_color).whitespace_nowrap().child(div().overflow_hidden().text_ellipsis().child(format!("{}  {}", t.name(id), format::size(t.weight(id, metric)))));
+                cell = cell.px_1p5().flex().items_center().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(label_color).whitespace_nowrap().child(div().min_w_0().overflow_hidden().text_ellipsis().child(t.name(id).to_string()))
+                    // (the size keeps its room: in a narrow column it was the part cut off, issue 1217)
+                    .child(div().flex_shrink_0().ml_1p5().child(format::size(t.weight(id, metric))));
             } else if !is_dir && r.w > 44. && r.h > 20. {
-                let big = r.w > 80. && r.h > 36.;
-                cell = cell.p_1().text_xs().text_color(label_color).child(div().overflow_hidden().text_ellipsis().whitespace_nowrap().child(t.name(id).to_string())).when(big, |d| {
-                    d.child(div().overflow_hidden().whitespace_nowrap().opacity(0.8).child(format::size(t.weight(id, metric))))
-                });
+                // the size first and the name under it when there is room: a small tile showed a cut name and no size (issue 1217)
+                let two = r.h > 36.;
+                cell = cell
+                    .p_1()
+                    .text_xs()
+                    .text_color(label_color)
+                    .child(div().overflow_hidden().whitespace_nowrap().child(format::size(t.weight(id, metric))))
+                    .when(two, |d| d.child(div().overflow_hidden().text_ellipsis().whitespace_nowrap().opacity(0.85).child(t.name(id).to_string())));
             } else if is_dir && !head && !cells.iter().any(|&(i2, _, h2, _)| h2 && i2 == id) && r.w > 44. && r.h > 20. {
                 // a folder without room for its children (or one inside another folder): just its name
                 cell = cell.p_1().text_xs().text_color(label_color).child(div().overflow_hidden().text_ellipsis().whitespace_nowrap().child(t.name(id).to_string()));
             }
+            // every tile tells its name, size and share of its folder under the pointer, however small it is (issue 1217)
+            let weight = t.weight(id, metric);
+            let tip = match t.parent(id).map(|up| t.weight(up, metric)).and_then(|whole| share_text(weight, whole)) {
+                Some(share) => format!("{}\n{}  ·  {share}", t.name(id), format::size(weight)),
+                None => format!("{}\n{}", t.name(id), format::size(weight)),
+            };
+            cell = cell.tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx));
             map = map.child(cell);
         }
         let this = cx.entity();
@@ -554,5 +568,30 @@ impl DiskUsageView {
             .child(div().text_color(p.text).child(t!("Disk kullanımı hesaplanıyor…")))
             .child(div().text_sm().text_color(p.text_secondary).child(format!("{} {} · {} · {} s", count(entries), t!("öğe"), format::size(bytes), secs)))
             .child(div().text_xs().text_color(p.text_tertiary).child(t!("Sekmeyi kapatmak taramayı durdurur")))
+    }
+}
+
+/// The share `part` has of `whole`, for a tile's tooltip: whole percents written as the list beside writes them (`i18n::pct`), and
+/// "<1%" for a sliver that would read 0%.
+fn share_text(part: u64, whole: u64) -> Option<String> {
+    if whole == 0 {
+        return None;
+    }
+    let pct = part as f64 * 100.0 / whole as f64;
+    Some(if part > 0 && pct < 1.0 { format!("<{}", crate::i18n::pct(1.0)) } else { crate::i18n::pct(pct.round() as f32) })
+}
+
+#[cfg(test)]
+mod share_tests {
+    #[test]
+    fn a_tile_share_is_in_whole_percents_and_a_sliver_is_not_zero() {
+        use super::share_text;
+        use crate::i18n::pct;
+        assert_eq!(share_text(9, 100), Some(pct(9.0)));
+        assert_eq!(share_text(1, 1000), Some(format!("<{}", pct(1.0))));
+        assert_eq!(share_text(0, 1000), Some(pct(0.0)));
+        assert_eq!(share_text(5, 5), Some(pct(100.0)));
+        assert_eq!(share_text(994, 1000), Some(pct(99.0)), "rounded, not cut");
+        assert_eq!(share_text(5, 0), None);
     }
 }

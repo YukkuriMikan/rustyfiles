@@ -254,6 +254,8 @@ struct Session {
     hmenu: windows::Win32::UI::WindowsAndMessaging::HMENU,
     /// The submenus left unfilled, in [`ShellItem::deferred`]'s order: their position in the top level and their menu.
     deferred: Vec<(u32, windows::Win32::UI::WindowsAndMessaging::HMENU)>,
+    /// The file type "Open with" lists apps for (see [`open_with_ext`]).
+    ext: Option<String>,
 }
 
 impl Drop for Session {
@@ -303,6 +305,94 @@ fn working_dir(target: &ShellTarget) -> Option<PathBuf> {
     }
 }
 
+/// The extension (".jpg") the shell's "Open with" lists apps for: the items' own, when they all have the same one.
+fn open_with_ext(target: &ShellTarget) -> Option<String> {
+    let ext = |p: &Path| p.extension().map(|e| format!(".{}", e.to_string_lossy().to_lowercase()));
+    match target {
+        ShellTarget::Items(items) => {
+            let first = ext(items.first()?)?;
+            items.iter().all(|p| ext(p).as_ref() == Some(&first)).then_some(first)
+        }
+        ShellTarget::One(item) => ext(item),
+        ShellTarget::Background(_) => None,
+    }
+}
+
+/// Whether a menu icon has no transparent pixel at all: what the shell's "Open with" gives for a packaged app, its logo on the
+/// app's coloured plate (issue 1198).
+fn is_opaque(icon: &ShellIcon) -> bool {
+    !icon.monochrome && icon.bgra.chunks_exact(4).all(|p| p[3] == 255)
+}
+
+/// The package family and the logo file of an icon location as `IAssocHandler` gives it for a packaged app:
+/// `@{Microsoft.Paint_11.2609.441.0_x64__8wekyb3d8bbwe?ms-resource://Microsoft.Paint/Files/Assets/PaintAppList.png}` gives
+/// (`Microsoft.Paint_8wekyb3d8bbwe`, `Assets/PaintAppList.png`). `None` for a program's (`C:\...\krita.exe`).
+fn package_icon_file(location: &str) -> Option<(String, String)> {
+    let inner = location.strip_prefix("@{")?.strip_suffix('}')?;
+    let (full_name, resource) = inner.split_once('?')?;
+    // (a full name is Name_Version_Architecture_ResourceId_PublisherId, and a package name has no "_")
+    let parts: Vec<&str> = full_name.split('_').collect();
+    let [name, _, _, _, publisher] = parts[..] else { return None };
+    let path = resource.strip_prefix("ms-resource://")?;
+    let at = path.to_ascii_lowercase().find("/files/")?;
+    let file = &path[at + "/files/".len()..];
+    (!name.is_empty() && !publisher.is_empty() && !file.is_empty()).then(|| (format!("{name}_{publisher}"), file.to_string()))
+}
+
+/// The apps "Open with" lists for `ext`, by the name the menu shows: their icon location.
+fn open_with_icon_locations(ext: &str) -> std::collections::HashMap<String, String> {
+    use windows::Win32::UI::Shell::{ASSOC_FILTER_NONE, IAssocHandler, SHAssocEnumHandlers};
+    let take = |p: windows::core::PWSTR| -> String {
+        if p.is_null() {
+            return String::new();
+        }
+        let s = unsafe { p.to_string() }.unwrap_or_default();
+        unsafe { CoTaskMemFree(Some(p.0 as _)) };
+        s
+    };
+    let mut out = std::collections::HashMap::new();
+    let Ok(en) = (unsafe { SHAssocEnumHandlers(&windows::core::HSTRING::from(ext), ASSOC_FILTER_NONE) }) else {
+        return out;
+    };
+    loop {
+        let mut h: [Option<IAssocHandler>; 1] = [None];
+        let mut n = 0u32;
+        if unsafe { en.Next(&mut h, Some(&mut n)) }.is_err() || n == 0 {
+            break;
+        }
+        let Some(h) = h[0].take() else { break };
+        let name = unsafe { h.GetUIName() }.map(take).unwrap_or_default();
+        let mut location = windows::core::PWSTR::null();
+        let mut index = 0i32;
+        if !name.is_empty() && unsafe { h.GetIconLocation(&mut location, &mut index) }.is_ok() {
+            out.insert(name, take(location));
+        }
+    }
+    out
+}
+
+/// Gives the packaged apps of "Open with" their transparent logo in place of the one on a coloured plate the shell draws
+/// (issue 1198). "Open with" is the list that holds the shell's "openas" ("Choose another app"); in it, only an icon with no
+/// transparent pixel is replaced, and only by the unplated file of the app of that name: a program's icon, or a package without
+/// such a file, stays as the shell gave it. The apps are asked for (some 40 ms) only when there is such an icon.
+fn unplate_app_icons(items: &mut [ShellItem], ext: &str) {
+    if items.iter().any(|it| it.verb.eq_ignore_ascii_case("openas")) && items.iter().any(|it| it.icon.as_ref().is_some_and(is_opaque)) {
+        let locations = open_with_icon_locations(ext);
+        // (the menu draws its icons 16 px big: the file for the system's scale, so that it is not blown up from 16 px)
+        let px = (16 * unsafe { windows::Win32::UI::HiDpi::GetDpiForSystem() }.max(96)).div_ceil(96);
+        for it in items.iter_mut().filter(|it| it.icon.as_ref().is_some_and(is_opaque)) {
+            let Some((family, file)) = locations.get(&it.label).and_then(|l| package_icon_file(l)) else { continue };
+            // (straight alpha, as the PNG has it: what the menu's renderer blends)
+            if let Some(b) = crate::dock::iconload::package_unplated_file(&family, &file, px) {
+                it.icon = Some(ShellIcon { width: b.width, height: b.height, bgra: b.data, monochrome: false });
+            }
+        }
+    }
+    for it in items.iter_mut() {
+        unplate_app_icons(&mut it.children, ext);
+    }
+}
+
 fn context_menu_for(owner: HWND, target: &ShellTarget) -> anyhow::Result<(IContextMenu, bool)> {
     Ok(match target {
         ShellTarget::Items(items) => (menu_for_items(owner, items)?, true),
@@ -338,6 +428,9 @@ pub fn fill_deferred(session: u64) -> anyhow::Result<Vec<(u8, Vec<ShellItem>)>> 
                 init_submenu(cm3.as_ref(), cm2.as_ref(), sub, pos);
                 let mut children = read_menu(&s.cm, cm3.as_ref(), cm2.as_ref(), sub, 1, None);
                 trim_separators(&mut children);
+                if let Some(ext) = &s.ext {
+                    unplate_app_icons(&mut children, ext);
+                }
                 out.push((k as u8, children));
             }
         }
@@ -392,11 +485,15 @@ fn build_ex(owner: HWND, target: &ShellTarget, extended: bool, defer: bool) -> a
         let cm3: Option<IContextMenu3> = cm.cast().ok();
         let cm2: Option<IContextMenu2> = cm.cast().ok();
         let mut deferred = Vec::new();
-        let items = read_menu(&cm, cm3.as_ref(), cm2.as_ref(), hmenu, 0, defer.then_some(&mut deferred));
+        let mut items = read_menu(&cm, cm3.as_ref(), cm2.as_ref(), hmenu, 0, defer.then_some(&mut deferred));
+        let ext = open_with_ext(target);
+        if let Some(ext) = &ext {
+            unplate_app_icons(&mut items, ext);
+        }
         // the handlers are loaded now: keep them loaded (a handler unloaded under its own objects ends the process, issue 605)
         crate::extpin::pin_loaded();
         let id = NEXT_SESSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        keep_session(Session { id, cm, dir: working_dir(target), hmenu, deferred });
+        keep_session(Session { id, cm, dir: working_dir(target), hmenu, deferred, ext });
         Ok((id, items))
     }
 }
@@ -1073,6 +1170,46 @@ mod tests {
         dump(&item.unwrap(), 0);
         println!("== background menu ({t2:?} total)");
         dump(&bg.unwrap(), 0);
+    }
+
+    /// Issue 1198: the icon location a packaged app's "Open with" entry has names its package and its logo file; a program's does not.
+    #[test]
+    fn a_packaged_apps_icon_location_names_its_family_and_logo_file() {
+        use super::package_icon_file;
+        let paint = "@{Microsoft.Paint_11.2609.441.0_x64__8wekyb3d8bbwe?ms-resource://Microsoft.Paint/Files/Assets/PaintAppList.png}";
+        assert_eq!(package_icon_file(paint), Some(("Microsoft.Paint_8wekyb3d8bbwe".into(), "Assets/PaintAppList.png".into())));
+        let photos = "@{Microsoft.Windows.Photos_2608.1401.21.0_x64__8wekyb3d8bbwe?ms-resource://Microsoft.Windows.Photos/Files/Assets/Retail/PhotosAppList.png}";
+        assert_eq!(package_icon_file(photos).map(|(_, f)| f), Some("Assets/Retail/PhotosAppList.png".into()));
+        assert_eq!(package_icon_file(r"C:\Program Files\Krita (x64)\bin\krita.exe"), None);
+        assert_eq!(package_icon_file("@{Broken?ms-resource://X/Files/a.png}"), None, "not a package full name");
+        assert_eq!(package_icon_file("@{A_1.0.0.0_x64__p?ms-resource://A/Strings/Name}"), None, "a text, not a file");
+    }
+
+    #[test]
+    fn open_with_is_for_the_items_one_extension() {
+        use super::{ShellTarget, open_with_ext};
+        use std::path::PathBuf;
+        let items = |v: &[&str]| ShellTarget::Items(v.iter().map(PathBuf::from).collect());
+        assert_eq!(open_with_ext(&items(&[r"C:\a\x.JPG", r"C:\a\y.jpg"])), Some(".jpg".into()));
+        assert_eq!(open_with_ext(&items(&[r"C:\a\x.jpg", r"C:\a\y.png"])), None);
+        assert_eq!(open_with_ext(&items(&[r"C:\a\folder"])), None);
+        assert_eq!(open_with_ext(&ShellTarget::Background(PathBuf::from(r"C:\a"))), None);
+    }
+
+    /// Issue 1198: only a picture without one transparent pixel is taken for a plated logo.
+    #[test]
+    fn only_an_icon_without_transparency_counts_as_plated() {
+        use super::{ShellIcon, is_opaque};
+        let icon = |alpha: &[u8], monochrome| ShellIcon {
+            width: alpha.len() as u32,
+            height: 1,
+            bgra: alpha.iter().flat_map(|&a| [1, 2, 3, a]).collect(),
+            monochrome,
+        };
+        assert!(is_opaque(&icon(&[255, 255], false)));
+        assert!(!is_opaque(&icon(&[255, 0], false)));
+        assert!(!is_opaque(&icon(&[255, 128], false)));
+        assert!(!is_opaque(&icon(&[255, 255], true)), "a check-mark mask is tinted, not replaced");
     }
 }
 

@@ -387,7 +387,105 @@ fn bin_icon(images: &Entity<ImageCache>, it: &RecycleItem, cx: &mut Context<Recy
     images.update(cx, |c, cx| c.icon(dir, &entry, cx))
 }
 
+/// The side of a row's picture or icon slot: a little larger than an icon, so that a deleted photo's thumbnail can be told (discussion
+/// 1249: "a small thumbnail so they can see how the graphic looks before restoring"), and the same for every row, so the names line up.
+const ROW_PICTURE: f32 = 24.;
+
+/// A deleted picture's or video's own small thumbnail for its row, from its stored copy (`$R...`) through the shared cache; `None` for
+/// other items, while it is being made, and with thumbnails switched off.
+fn bin_thumb(images: &Entity<ImageCache>, it: &RecycleItem, cx: &mut Context<RecycleView>) -> Option<std::sync::Arc<RenderImage>> {
+    use crate::icons::Category;
+    if it.is_dir || !matches!(row_category(it), Category::Image | Category::Video) || !cx.global::<crate::settings::Settings>().show_thumbnails {
+        return None;
+    }
+    let path = std::path::Path::new(&it.parsing_path);
+    let (dir, name) = (path.parent()?, path.file_name()?.to_str()?);
+    let entry = rf_core::Entry::new(name, rf_core::EntryKind::File, 0, 0, 0, 0);
+    // (twice the slot: sharp on a high-DPI screen)
+    images.update(cx, |c, cx| c.thumbnail(dir, &entry, (ROW_PICTURE * 2.) as u32, cx))
+}
+
+/// The picture of a deleted picture or video, under the pointer on its row (discussion 1235: a name alone does not tell which photo it
+/// was). Made from the item's stored copy in the bin (`$R...`) by the shared cache; the tip draws again when the picture arrives.
+struct BinPictureTip {
+    images: Entity<ImageCache>,
+    dir: std::path::PathBuf,
+    entry: rf_core::Entry,
+    name: SharedString,
+}
+
+/// The picture's longest side in the tip.
+const TIP_PICTURE: u32 = 192;
+
+impl Render for BinPictureTip {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = Palette::for_window(window);
+        let (dir, entry) = (self.dir.clone(), self.entry.clone());
+        let picture = self.images.update(cx, |c, cx| c.thumbnail(&dir, &entry, TIP_PICTURE, cx));
+        v_flex()
+            .p_2()
+            .gap_1()
+            .max_w(px(TIP_PICTURE as f32 + 16.))
+            .rounded(theme::RADIUS_SM)
+            .border_1()
+            .border_color(p.border)
+            // (solid: the rows showed through the window's see-through fill)
+            .bg({
+                let mut fill = theme::popup_fill(&p).unwrap_or(p.content_bg);
+                fill.a = 1.0;
+                fill
+            })
+            .text_xs()
+            .text_color(p.text_secondary)
+            .child(match picture {
+                Some(im) => img(im).max_w(px(TIP_PICTURE as f32)).max_h(px(TIP_PICTURE as f32)).object_fit(ObjectFit::Contain).into_any_element(),
+                None => div().size(px(TIP_PICTURE as f32 / 2.)).into_any_element(),
+            })
+            .child(div().overflow_hidden().text_ellipsis().whitespace_nowrap().child(self.name.clone()))
+    }
+}
+
+/// The tip for a row, when its item is a picture or a video with a stored copy and thumbnails are on.
+fn picture_tip(images: &Entity<ImageCache>, it: &RecycleItem, cx: &App) -> Option<impl Fn(&mut Window, &mut App) -> AnyView + 'static> {
+    use crate::icons::Category;
+    if it.is_dir || !matches!(row_category(it), Category::Image | Category::Video) || !cx.global::<crate::settings::Settings>().show_thumbnails {
+        return None;
+    }
+    let path = std::path::PathBuf::from(&it.parsing_path);
+    let (dir, name) = (path.parent()?.to_path_buf(), path.file_name()?.to_str()?.to_string());
+    let entry = rf_core::Entry::new(&name, rf_core::EntryKind::File, 0, 0, 0, 0);
+    let (images, label) = (images.clone(), SharedString::from(it.name.clone()));
+    Some(move |_: &mut Window, cx: &mut App| -> AnyView {
+        let (images, dir, entry, name) = (images.clone(), dir.clone(), entry.clone(), label.clone());
+        cx.new(|cx| {
+            cx.observe(&images, |_, _, cx| cx.notify()).detach();
+            BinPictureTip { images, dir, entry, name }
+        })
+        .into()
+    })
+}
+
 impl RecycleView {
+    /// Opens DirectLook on the one selected item's stored copy (`$R...`), or closes the DirectLook that is open. False when there was
+    /// nothing to do (no single item, a folder, DirectLook switched off).
+    fn look_selected(&mut self, cx: &mut Context<Self>) -> bool {
+        use std::sync::atomic::Ordering;
+        if !cx.global::<crate::settings::Settings>().directlook_enabled {
+            return false;
+        }
+        if crate::folder_view::QUICK_LOOK_OPEN.load(Ordering::Relaxed) {
+            crate::look::ipc::send(crate::look::ipc::Msg::Close, false);
+            crate::folder_view::QUICK_LOOK_OPEN.store(false, Ordering::Relaxed);
+            return true;
+        }
+        let mut sel = self.selected.iter().copied();
+        let (Some(i), None) = (sel.next(), sel.next()) else { return false };
+        let Some(it) = self.items.get(i).filter(|it| !it.is_dir && !it.parsing_path.is_empty()) else { return false };
+        crate::archive_view::look_send(std::path::PathBuf::from(&it.parsing_path), it.size, false);
+        crate::folder_view::QUICK_LOOK_OPEN.store(true, Ordering::Relaxed);
+        true
+    }
+
     /// Window position -> the list's content coordinates (the rows scroll under it).
     fn content_point(&self, pos: Point<Pixels>) -> Point<Pixels> {
         let st = self.scroll.0.borrow();
@@ -575,8 +673,11 @@ impl Render for RecycleView {
                             let it = &this.items[i];
                             let sel = this.selected.contains(&i);
                             let shell_icon = bin_icon(&images, it, cx);
+                            let thumb = bin_thumb(&images, it, cx);
+                            let tip = picture_tip(&images, it, cx);
                             h_flex()
                                 .id(("rb", i))
+                                .when_some(tip, |d, tip| d.tooltip(tip))
                                 .w_full()
                                 .h(theme::ROW_H)
                                 .px_3()
@@ -586,10 +687,20 @@ impl Render for RecycleView {
                                 .text_sm()
                                 .when(sel, |d| d.bg(p.selection))
                                 .when(!sel, |d| d.hover(|s| s.bg(p.hover)))
-                                .child(match shell_icon {
-                                    Some(im) => img(im).size(px(16.)).flex_shrink_0().into_any_element(),
-                                    None => Icon::new(row_icon(it)).size(px(16.)).text_color(theme::kind_color(row_category(it), p.dark)).into_any_element(),
-                                })
+                                .child(
+                                    div().size(px(ROW_PICTURE)).flex_shrink_0().flex().items_center().justify_center().child(match (thumb, shell_icon) {
+                                        (Some(im), _) => img(im)
+                                            .max_w(px(ROW_PICTURE))
+                                            .max_h(px(ROW_PICTURE))
+                                            .object_fit(ObjectFit::Contain)
+                                            .rounded(px(3.))
+                                            .into_any_element(),
+                                        (None, Some(im)) => img(im).size(px(16.)).flex_shrink_0().into_any_element(),
+                                        (None, None) => {
+                                            Icon::new(row_icon(it)).size(px(16.)).text_color(theme::kind_color(row_category(it), p.dark)).into_any_element()
+                                        }
+                                    }),
+                                )
                                 .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(it.name.clone()))
                                 .child(
                                     div()
@@ -687,6 +798,17 @@ impl Render for RecycleView {
             .relative()
             .size_full()
             .track_focus(&self.focus)
+            // Space: DirectLook on the selected item's stored copy, as in a folder (a request in issue 1192's thread: "I have to restore
+            // files back to see what they are"); Space again closes it. The file list's own Space does not see the bin's selection.
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                let m = &ev.keystroke.modifiers;
+                if ev.keystroke.key != "space" || m.control || m.alt || m.shift || m.platform || ev.is_held {
+                    return;
+                }
+                if this.look_selected(cx) {
+                    cx.stop_propagation();
+                }
+            }))
             // the folder list's own Delete / Shift+Delete bindings reach here first, because the view has the focus
             .on_action(cx.listener(|this, _: &DeleteItems, window, cx| this.delete_key(window, cx)))
             .on_action(cx.listener(|this, _: &CutItems, _, cx| this.cut_selected(cx)))

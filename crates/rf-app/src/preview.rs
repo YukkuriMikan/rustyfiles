@@ -780,7 +780,9 @@ impl Preview {
 
     /// The lines of the property block, in order (label, value): the same for the pane at the right and at the bottom.
     fn property_rows(&self, path: &Path, e: &Entry, cx: &App) -> Vec<(&'static str, String)> {
-        let folder_size = if e.is_dir() && !crate::archive_view::is_browsable_path(path) {
+        // (on request and not asked for yet: no size line, the button below asks for it)
+        let waits = cx.global::<crate::settings::Settings>().preview_folder_size_on_request && self.folder_size.as_ref().is_none_or(|(fp, _)| fp != path);
+        let folder_size = if e.is_dir() && !crate::archive_view::is_browsable_path(path) && !waits {
             let on_disk = cx.global::<crate::settings::Settings>().folder_size_on_disk;
             Some(match &self.folder_size {
                 Some((fp, Some(fs))) if fp == path => {
@@ -898,29 +900,11 @@ impl Preview {
         self.size_cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         self.folder_size = None;
         if let Some((path, e)) = &self.target {
-            // a folder inside an archive has no size on disk to walk
-            if e.is_dir() && !crate::archive_view::is_browsable_path(path) {
-                let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-                self.size_cancel = cancel.clone();
-                let p = path.clone();
-                self.folder_size = Some((p.clone(), None));
-                let work = cx.background_spawn(async move {
-                    let cache = size_cache();
-                    cache.get_or_compute(&p, &|| cancel.load(std::sync::atomic::Ordering::Relaxed), &mut |_| {}).ok()
-                });
-                let p2 = path.clone();
-                cx.spawn(async move |this, cx| {
-                    let r = work.await;
-                    let _ = this.update(cx, |v, cx| {
-                        if let (Some((cur, slot)), Some(r)) = (v.folder_size.as_mut(), r) {
-                            if *cur == p2 {
-                                *slot = Some(r);
-                                cx.notify();
-                            }
-                        }
-                    });
-                })
-                .detach();
+            // a folder inside an archive has no size on disk to walk; with "on request" set, it waits for the pane's button
+            // (discussion 1127: a big folder or a share was walked just by being selected)
+            let on_request = cx.global::<crate::settings::Settings>().preview_folder_size_on_request;
+            if e.is_dir() && !crate::archive_view::is_browsable_path(path) && !on_request {
+                self.start_folder_size(path.clone(), cx);
             }
         }
         if let Some((path, e)) = self.target.clone() {
@@ -956,6 +940,33 @@ impl Preview {
                 }));
             }
         }
+        cx.notify();
+    }
+}
+
+impl Preview {
+    /// Walks `path` for the pane's folder size, on a background thread (the shared size cache); a newer target stops it.
+    fn start_folder_size(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.size_cancel = cancel.clone();
+        self.folder_size = Some((path.clone(), None));
+        let p = path.clone();
+        let work = cx.background_spawn(async move {
+            let cache = size_cache();
+            cache.get_or_compute(&p, &|| cancel.load(std::sync::atomic::Ordering::Relaxed), &mut |_| {}).ok()
+        });
+        cx.spawn(async move |this, cx| {
+            let r = work.await;
+            let _ = this.update(cx, |v, cx| {
+                if let (Some((cur, slot)), Some(r)) = (v.folder_size.as_mut(), r) {
+                    if *cur == path {
+                        *slot = Some(r);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
         cx.notify();
     }
 }
@@ -1226,7 +1237,23 @@ impl Render for Preview {
             props = props.child(prop_row(&p, k, v));
         }
         let hash_section: Option<AnyElement> = if e.is_dir() {
-            None
+            // a folder's size on request (discussion 1127): the button until it is asked for
+            let asked = self.folder_size.as_ref().is_some_and(|(fp, _)| *fp == path);
+            (cx.global::<crate::settings::Settings>().preview_folder_size_on_request && !asked && !crate::archive_view::is_browsable_path(&path)).then(|| {
+                let path2 = path.clone();
+                div()
+                    .id("folder-size-btn")
+                    .px_3()
+                    .py_1p5()
+                    .rounded(theme::RADIUS_SM)
+                    .bg(p.hover)
+                    .hover(|s| s.bg(p.pressed))
+                    .cursor_pointer()
+                    .text_sm()
+                    .child(t!("Boyutu hesapla"))
+                    .on_click(cx.listener(move |this, _, _, cx| this.start_folder_size(path2.clone(), cx)))
+                    .into_any_element()
+            })
         } else {
             let path2 = path.clone();
             Some(

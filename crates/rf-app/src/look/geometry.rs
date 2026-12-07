@@ -34,6 +34,15 @@ pub fn first_rect(size: (f32, f32), work: Rect) -> Rect {
 /// picture): a tall picture is fitted to 80% of the screen and opened in the middle, which leaves a gap of 10% above and below, just
 /// at the snapping distance. A pixel less (the frame, the rounding) and the centred window counted as "at the top edge" and stuck to
 /// it with the next picture. A window as far from both edges is in the middle, not at an edge.
+/// The outer size a window needs for a client area of `client`, given its outer rectangle `old_outer` and its client size `old_client`
+/// now: the frame around the client area (the invisible resize borders) stays as it is. Issue 1262: the picture's size was given as
+/// the OUTER size when DirectLook moved to the next file, the client area came out 16 px narrower and 8 px lower than the picture,
+/// and bars stood beside it (a freshly opened window is made by its client size, so the first picture fitted).
+pub fn outer_for_client(client: (f32, f32), old_outer: Rect, old_client: (f32, f32)) -> (f32, f32) {
+    let frame = ((old_outer.w - old_client.0).clamp(0.0, 64.0), (old_outer.h - old_client.1).clamp(0.0, 64.0));
+    (client.0 + frame.0, client.1 + frame.1)
+}
+
 pub fn relocate(old: Rect, new_size: (f32, f32), work: Rect) -> Rect {
     let (w, h) = new_size;
     let (cx, cy) = (old.x + old.w / 2.0, old.y + old.h / 2.0);
@@ -65,6 +74,15 @@ fn clamp(mut r: Rect, work: Rect) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_next_picture_gets_its_client_size_and_the_frame_stays() {
+        // a window of 2064 x 307 outside with a 2048 x 299 client area: the next picture's 1000 x 700 is the client area's size
+        let old = Rect { x: 100.0, y: 100.0, w: 2064.0, h: 307.0 };
+        assert_eq!(outer_for_client((1000.0, 700.0), old, (2048.0, 299.0)), (1016.0, 708.0));
+        // a nonsense frame (a client size larger than the window) adds nothing
+        assert_eq!(outer_for_client((1000.0, 700.0), old, (2100.0, 320.0)), (1000.0, 700.0));
+    }
 
     fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
         Rect { x, y, w, h }

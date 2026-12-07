@@ -106,6 +106,24 @@ impl Touched {
         t
     }
 
+    /// What work done in `dirs` may change, when what it did is not known item by item: an archive made there, what an archive held,
+    /// pictures converted beside their originals, a command of Windows' own context menu (a deletion, a new item). Each folder's own
+    /// list, and everything under it (an extraction fills a folder it made there). `remote` as in [`Self::by_transfer`], asked once
+    /// for each folder.
+    pub fn within(dirs: &[PathBuf], mapped: Mapped, mut remote: impl FnMut(&Path) -> bool) -> Self {
+        let mut t = Self { mapped, ..Self::default() };
+        for d in dirs {
+            let key = t.mapped.key(d);
+            if t.dirs.contains_key(&key) {
+                continue;
+            }
+            let remote = remote(d);
+            t.dirs.insert(key.clone(), remote);
+            t.trees.insert(key, remote);
+        }
+        t
+    }
+
     /// Whether the list of `dir` may have changed: `Some(true)` on a drive whose change notices can't be relied on, `Some(false)` on
     /// any other, `None` when the transfer had nothing to do with it.
     pub fn changed(&self, dir: &Path) -> Option<bool> {
@@ -192,6 +210,22 @@ mod tests {
         let m = Touched::by_transfer(false, &paths(&[r"D:\a.txt"]), Path::new(r"C:\top\in"), Mapped::default(), unc);
         assert!(m.inside(Path::new(r"C:\top")), "a paste into a folder inside it");
         assert!(!m.inside(Path::new(r"D:\")), "a copy changes nothing where it takes from");
+    }
+
+    #[test]
+    fn work_in_a_folder_changes_its_list_and_what_is_under_it() {
+        let mut asked = 0;
+        let dirs = paths(&[r"\\wsl.localhost\Ubuntu\home\me", r"\\WSL.LOCALHOST\ubuntu\home\me\", r"C:\pics"]);
+        let t = Touched::within(&dirs, Mapped::default(), |p| {
+            asked += 1;
+            unc(p)
+        });
+        assert_eq!(asked, 2, "one question for each folder, whatever its spelling");
+        assert_eq!(t.changed(Path::new(r"\\wsl.localhost\Ubuntu\home\me")), Some(true), "an archive made there");
+        assert_eq!(t.changed(Path::new(r"\\wsl$\Ubuntu\home\me\archive")), Some(true), "the folder an extraction made there");
+        assert_eq!(t.changed(Path::new(r"C:\pics")), Some(false), "a local folder has its watcher");
+        assert_eq!(t.changed(Path::new(r"\\wsl.localhost\Ubuntu\home")), None, "the folder above is not changed");
+        assert!(t.inside(Path::new(r"\\wsl.localhost\Ubuntu\home")), "but its size is");
     }
 
     #[test]

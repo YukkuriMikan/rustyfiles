@@ -15,7 +15,9 @@ path = "src/bin/directlook.rs"
 
 [dependencies]
 # the speed test asks rustyfiles.com for a short result link (already in the tree through velopack)
-ureq = "3.5"
+# socks-proxy: a SOCKS5 proxy in ALL_PROXY is used, not refused (issue 1243: the update check failed with "Connection refused"). The
+# feature has no dependencies of its own, and it reaches Velopack's downloads too (one ureq in the tree).
+ureq = { version = "3.5", features = ["socks-proxy"] }
 sha2.workspace = true
 rf-core.workspace = true
 rf-win.workspace = true

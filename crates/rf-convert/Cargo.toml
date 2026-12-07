@@ -10,6 +10,8 @@ publish.workspace = true
 anyhow.workspace = true
 image = { workspace = true, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff", "qoi"] }
 rf-jxl = { path = "../rf-jxl" }
+# (Markdown as GitHub writes it, for the text conversions; already in the tree through gpui-component)
+markdown = "1.0.0"
 
 [dev-dependencies]
 # (the reference decoder for our own JPEG XL files, as in rf-jxl's tests)

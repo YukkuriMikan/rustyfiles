@@ -203,6 +203,18 @@ impl FolderView {
         // the new names among themselves, and against the folder's other items
         let lower = |s: &str| s.to_lowercase();
         let olds: std::collections::HashSet<String> = pairs.iter().map(|(o, _)| lower(o)).collect();
+        // one name for all of them: numbered as File Explorer numbers them, "name (1)", "name (2)"... (discussion 1214); a number that
+        // another item of the folder (not one of these) already has is skipped
+        let news: Vec<String> = pairs.iter().map(|(_, n)| n.clone()).collect();
+        if let Some(numbered) = rename::number_same_names(&news, |n| !olds.contains(&lower(n)) && dir.join(n).exists()) {
+            problems.clear();
+            for ((old, new), n) in pairs.iter_mut().zip(numbered) {
+                *new = n;
+                if let Err(err) = rename::validate(new) {
+                    problems.push(format!("{old} → {new}: {}", crate::i18n::td(&err.to_string())));
+                }
+            }
+        }
         let mut seen = std::collections::HashSet::new();
         for (old, new) in &pairs {
             if new.is_empty() {
@@ -235,7 +247,7 @@ impl FolderView {
         let names: Vec<String> = pairs.iter().map(|(_, n)| n.clone()).collect();
         self.select_when_listed(names, cx);
         let sources: Vec<_> = pairs.iter().map(|(name, _)| dir.join(name)).collect();
-        let ready = crate::workspace::release_paths::prepare(&sources, cx);
+        let ready = crate::workspace::release_paths(&sources, cx);
         let work = cx.background_spawn(async move {
             let _released = ready.await;
             crate::bulk_rename::run_plan(&dir, &pairs)

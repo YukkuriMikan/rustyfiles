@@ -114,6 +114,15 @@ impl Part {
     }
 }
 
+/// A dock the guard started as the Windows shell IS the shell (the desktop, Start, the tray, the keys): it runs with the Dock's switch
+/// on whatever the file says. Issue 1085: with `dock_enabled = false` the shell's host ran with its parts off, and turning the switch
+/// off stopped the host, which the guard started again at once. Applied to this process's copy of the settings where it reads them.
+pub fn hold_on_as_shell(s: &mut Settings) {
+    if std::env::var_os(rf_win::shellhost::ready::VAR).is_some() {
+        s.dock_enabled = true;
+    }
+}
+
 /// Whether the part runs with these settings: the one switch is on and the part is not held off by its own value.
 pub fn runs(s: &Settings, part: Part) -> bool {
     s.dock_enabled && part.own_value(s)

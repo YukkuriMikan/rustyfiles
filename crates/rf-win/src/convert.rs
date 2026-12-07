@@ -14,7 +14,12 @@ use rf_convert::{Picture, PictureFormat, PictureOptions};
 /// One picture: `source` decoded, written as `format` into the folder it is in. Gives the new file.
 pub fn picture(source: &Path, format: PictureFormat, options: &PictureOptions) -> anyhow::Result<PathBuf> {
     crate::shell::ensure_com();
-    let decoded = crate::look::decode::decode_whole(source)?;
+    // a camera RAW file whole, through Windows' codec, never from the preview inside it
+    let decoded = if rf_convert::is_camera_raw(&rf_convert::ext_of(source)) {
+        crate::look::decode::decode_raw_whole(source)?
+    } else {
+        crate::look::decode::decode_whole(source)?
+    };
     let (frame, _) = decoded.frames.into_iter().next().ok_or_else(|| anyhow::anyhow!("the picture has no frame"))?;
     let mut rgba = frame.data;
     // (the decoders here give BGRA)

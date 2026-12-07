@@ -3,10 +3,10 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, HANDLE, HLOCAL, LocalFree};
+use windows::Win32::Foundation::{CloseHandle, ERROR_BROKEN_PIPE, ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, HANDLE, HLOCAL, LocalFree};
 use windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
@@ -15,14 +15,15 @@ use windows::Win32::Security::{
 };
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAGS_AND_ATTRIBUTES, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_NONE,
-    MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
+    GetDriveTypeW, GetVolumeInformationW, MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
     WriteFile,
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
 use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeServerProcessId, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeServerProcessId, PIPE_READMODE_BYTE, PeekNamedPipe, PIPE_REJECT_REMOTE_CLIENTS,
     PIPE_TYPE_BYTE, PIPE_WAIT, WaitNamedPipeW,
 };
+use windows::Win32::System::IO::CancelIoEx;
 use windows::Win32::System::TaskScheduler::{ITaskFolder, ITaskService, TASK_CREATE_OR_UPDATE, TASK_LOGON_INTERACTIVE_TOKEN, TaskScheduler};
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetExitCodeProcess, INFINITE, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -33,7 +34,7 @@ use windows::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELL
 use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 use windows::core::{BSTR, HSTRING, PWSTR, w};
 
-use crate::{EXE_NAME, INSTALL_DIR_NAME, Request, exit};
+use crate::{EXE_NAME, INSTALL_DIR_NAME, Request, exit, wire};
 
 /// The string SID of the user this process runs as.
 pub fn user_sid() -> Option<String> {
@@ -250,6 +251,105 @@ fn write_line(h: HANDLE, s: &str) -> bool {
     unsafe { WriteFile(h, Some(&data), Some(&mut n), None) }.is_ok() && n as usize == data.len()
 }
 
+/// A pipe handle as `Read` and `Write` (the framed answers of [`wire`] go through it). `stop` makes a read fail at once: the other
+/// thread that sets it also calls `CancelIoEx`, which ends a read that is waiting.
+struct PipeIo {
+    h: HANDLE,
+    stop: Option<Arc<AtomicBool>>,
+}
+
+impl std::io::Read for PipeIo {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.stop.as_ref().is_some_and(|s| s.load(Ordering::Relaxed)) {
+            // (not ErrorKind::Interrupted: read_exact would try again)
+            return Err(std::io::Error::other("stopped"));
+        }
+        let mut n = 0u32;
+        match unsafe { ReadFile(self.h, Some(buf), Some(&mut n), None) } {
+            Ok(()) => Ok(n as usize),
+            // the other end closed: the end of the stream
+            Err(e) if e.code() == ERROR_BROKEN_PIPE.to_hresult() => Ok(0),
+            Err(e) => Err(e.into()),
+        }
+    }
+}
+
+impl std::io::Write for PipeIo {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let mut n = 0u32;
+        unsafe { WriteFile(self.h, Some(buf), Some(&mut n), None) }.map_err(std::io::Error::from)?;
+        Ok(n as usize)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// How long the helper reads a file table at the longest (the same drive took 38 s for 4.3 million entries on a hard disk; a
+/// damaged or very slow one must not keep the helper busy for ever).
+const MFT_TIME_LIMIT: Duration = Duration::from_secs(15 * 60);
+
+/// Whether `letter:` is a fixed local drive with NTFS on it (the only thing `mft` reads: a network or removable drive, another
+/// file system is refused here, whatever the app asked).
+fn is_fixed_ntfs(letter: char) -> bool {
+    if !letter.is_ascii_uppercase() {
+        return false;
+    }
+    let root = HSTRING::from(format!("{letter}:\\"));
+    // DRIVE_FIXED
+    if unsafe { GetDriveTypeW(&root) } != 3 {
+        return false;
+    }
+    let mut fs = [0u16; 32];
+    unsafe { GetVolumeInformationW(&root, None, None, None, None, Some(&mut fs)) }.is_ok()
+        && String::from_utf16_lossy(&fs[..fs.iter().position(|&c| c == 0).unwrap_or(0)]) == "NTFS"
+}
+
+/// Answers `mft <letter>`: reads the volume's file table and streams the names back ([`wire`]). Never writes anything to disk.
+/// While it reads, a watcher notices that the app closed its end of the pipe (or that the time limit passed) and stops the read.
+/// A panic inside the reader is caught: it ends this answer, not the helper.
+fn serve_mft(pipe: HANDLE, letter: char) {
+    let out = PipeIo { h: pipe, stop: None };
+    if !is_fixed_ntfs(letter) {
+        let _ = wire::write_error(out, wire::code::NOT_NTFS);
+        return;
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    let done = Arc::new(AtomicBool::new(false));
+    let addr = pipe.0 as usize;
+    let watcher = {
+        let (cancel, done) = (cancel.clone(), done.clone());
+        std::thread::spawn(move || {
+            let started = Instant::now();
+            while !done.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(200));
+                // a pipe whose client has gone fails a peek with a broken pipe
+                let gone = unsafe { PeekNamedPipe(HANDLE(addr as *mut _), None, 0, None, None, None) }.is_err();
+                if gone || started.elapsed() > MFT_TIME_LIMIT {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            }
+        })
+    };
+    let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::mft::read_volume(&format!("{letter}:"), &cancel)));
+    done.store(true, Ordering::Relaxed);
+    let _ = watcher.join();
+    match read {
+        Ok(Ok(table)) => {
+            // (a write that fails: the app went away; nothing left to do)
+            let _ = crate::send_table(&table, letter, out);
+        }
+        Ok(Err(_)) => {
+            let code = if cancel.load(Ordering::Relaxed) { wire::code::CANCELLED } else { wire::code::READ_FAILED };
+            let _ = wire::write_error(out, code);
+        }
+        Err(_) => {
+            let _ = wire::write_error(out, wire::code::READ_FAILED);
+        }
+    }
+}
+
 /// `serve`: what the task runs. Listens on the user's pipe, answers one request per connection, exits after a minute without one.
 /// The pipe is made as the first and only instance of its name: if another program holds the name already, the helper does not
 /// serve (and the app, which checks the other end, does not believe that program either).
@@ -273,14 +373,16 @@ pub fn serve() -> u32 {
         return exit::FAILED;
     }
     let last = Arc::new(AtomicU64::new(0));
+    // set while a long request (a file table) is being answered: that is not idleness
+    let busy = Arc::new(AtomicBool::new(false));
     let started = Instant::now();
     {
-        let last = last.clone();
+        let (last, busy) = (last.clone(), busy.clone());
         std::thread::spawn(move || {
             loop {
                 std::thread::sleep(Duration::from_secs(5));
                 let idle = started.elapsed().as_millis() as u64 - last.load(Ordering::Relaxed);
-                if idle > crate::IDLE_EXIT_MS {
+                if idle > crate::IDLE_EXIT_MS && !busy.load(Ordering::Relaxed) {
                     std::process::exit(exit::OK as i32);
                 }
             }
@@ -296,11 +398,19 @@ pub fn serve() -> u32 {
             continue;
         }
         last.store(started.elapsed().as_millis() as u64, Ordering::Relaxed);
-        let answer = match read_line(pipe).as_deref().and_then(Request::parse) {
-            Some(Request::Version) => crate::version_answer(elevated),
-            None => "refused".to_string(),
-        };
-        write_line(pipe, &answer);
+        match read_line(pipe).as_deref().and_then(Request::parse) {
+            Some(Request::Version) => {
+                write_line(pipe, &crate::version_answer(elevated));
+            }
+            Some(Request::Mft(letter)) => {
+                busy.store(true, Ordering::Relaxed);
+                serve_mft(pipe, letter);
+                busy.store(false, Ordering::Relaxed);
+            }
+            None => {
+                write_line(pipe, "refused");
+            }
+        }
         let _ = unsafe { DisconnectNamedPipe(pipe) };
         last.store(started.elapsed().as_millis() as u64, Ordering::Relaxed);
     }
@@ -334,8 +444,17 @@ fn server_image(pipe: HANDLE) -> Option<PathBuf> {
     }
 }
 
-/// Sends one request to the helper and returns its answer line, starting the task when the helper is not running.
-pub fn call(req: &Request) -> Result<String, CallError> {
+/// A connection to the helper whose other end is the Program Files copy; closed when dropped.
+struct Conn(HANDLE);
+
+impl Drop for Conn {
+    fn drop(&mut self) {
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// Connects to the helper, starting the task when the helper is not running, and checks who is at the other end.
+fn connect() -> Result<Conn, CallError> {
     let sid = user_sid().ok_or(CallError::NoTask)?;
     let name = HSTRING::from(crate::pipe_name(&sid));
     let deadline = Instant::now() + Duration::from_secs(8);
@@ -354,7 +473,7 @@ pub fn call(req: &Request) -> Result<String, CallError> {
             )
         };
         match h {
-            Ok(h) => break h,
+            Ok(h) => break Conn(h),
             Err(e) if e.code() == ERROR_PIPE_BUSY.to_hresult() => {
                 let _ = unsafe { WaitNamedPipeW(&name, 2000) };
             }
@@ -373,13 +492,74 @@ pub fn call(req: &Request) -> Result<String, CallError> {
             return Err(CallError::NotReached);
         }
     };
-    let trusted = server_image(pipe).is_some_and(|img| same_file(&img, &installed_exe()));
-    let answer = if trusted && write_line(pipe, req.line()) { read_line(pipe) } else { None };
-    let _ = unsafe { CloseHandle(pipe) };
-    if !trusted {
-        return Err(CallError::WrongServer);
-    }
+    if server_image(pipe.0).is_some_and(|img| same_file(&img, &installed_exe())) { Ok(pipe) } else { Err(CallError::WrongServer) }
+}
+
+/// Sends one request to the helper and returns its answer line, starting the task when the helper is not running. For the
+/// requests that answer one line (not `mft`: see [`call_mft`]).
+pub fn call(req: &Request) -> Result<String, CallError> {
+    let pipe = connect()?;
+    let answer = if write_line(pipe.0, &req.line()) { read_line(pipe.0) } else { None };
     answer.filter(|a| !a.is_empty()).ok_or(CallError::NoAnswer)
+}
+
+/// Why asking the helper for a file table gave nothing (the app then walks the folders instead).
+#[derive(Debug)]
+pub enum MftError {
+    /// The helper could not be reached or is not the Program Files copy.
+    Call(CallError),
+    /// What came back was not a good stream. [`wire::WireError::BadMagic`] means an old helper that does not know the request.
+    Wire(wire::WireError),
+    /// The caller cancelled.
+    Cancelled,
+    /// [`MFT_CLIENT_TIME_LIMIT`] passed.
+    TimedOut,
+}
+
+/// How long the app waits for a whole file table (the helper's own limit is shorter: this one is for a helper that hangs).
+pub const MFT_CLIENT_TIME_LIMIT: Duration = Duration::from_secs(20 * 60);
+
+/// Asks the helper for the file table of `letter:` and hands every name to `on_link` as it arrives; `progress` gets the number of
+/// links so far. Blocks (never on the interface's thread). `cancel` set: the read stops and the pipe is closed, which stops the helper
+/// too. The caller drops what `on_link` collected when this is `Err`.
+pub fn call_mft(
+    letter: char,
+    cancel: &AtomicBool,
+    on_link: impl FnMut(&wire::WireLink<'_>),
+    progress: impl FnMut(u64),
+) -> Result<u64, MftError> {
+    let pipe = connect().map_err(MftError::Call)?;
+    if !write_line(pipe.0, &Request::Mft(letter).line()) {
+        return Err(MftError::Call(CallError::NoAnswer));
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let timed_out = AtomicBool::new(false);
+    let done = AtomicBool::new(false);
+    let addr = pipe.0.0 as usize;
+    let result = std::thread::scope(|sc| {
+        // a read that waits cannot see the flag: this one ends it
+        sc.spawn(|| {
+            let deadline = Instant::now() + MFT_CLIENT_TIME_LIMIT;
+            while !done.load(Ordering::Relaxed) {
+                if cancel.load(Ordering::Relaxed) || Instant::now() > deadline {
+                    timed_out.store(!cancel.load(Ordering::Relaxed), Ordering::Relaxed);
+                    stop.store(true, Ordering::Relaxed);
+                    let _ = unsafe { CancelIoEx(HANDLE(addr as *mut _), None) };
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let mut io = PipeIo { h: pipe.0, stop: Some(stop.clone()) };
+        let r = wire::read_stream(&mut io, on_link, progress);
+        done.store(true, Ordering::Relaxed);
+        r
+    });
+    match result {
+        Ok((_, n)) => Ok(n),
+        Err(_) if cancel.load(Ordering::Relaxed) => Err(MftError::Cancelled),
+        Err(_) if timed_out.load(Ordering::Relaxed) => Err(MftError::TimedOut),
+        Err(e) => Err(MftError::Wire(e)),
+    }
 }
 
 /// What came of asking Windows for administrator rights.

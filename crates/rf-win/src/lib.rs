@@ -5,8 +5,10 @@
 pub mod accent;
 pub mod activate;
 pub mod appvolume;
+pub mod tr;
 pub mod apppkg;
 pub mod apps;
+pub mod autoplay;
 pub mod datefmt;
 pub mod folder_procs;
 pub mod share;
@@ -25,6 +27,7 @@ pub mod default_fm;
 pub mod desktop;
 pub mod design;
 pub mod psd_thumb;
+pub mod dc_thumb;
 pub mod embedded_thumb;
 pub mod dialog_reg;
 pub mod dialogs;
@@ -124,6 +127,7 @@ pub mod holders;
 pub mod removal;
 pub mod pane_picture;
 pub mod rotate;
+pub mod thumb_disk;
 pub mod thumbs;
 pub mod tray;
 pub mod tray_wire;
@@ -153,7 +157,7 @@ pub(crate) static TEST_QUIET: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub use drives::{Drive, DriveKind, list_drives};
 pub use known::{KnownFolder, known_folders};
-pub use listing::{ListError, list_dir, stat_entry};
+pub use listing::{ListError, has_subfolder, list_dir, stat_entry};
 
 /// Milliseconds since Explorer's process was created (the one whose taskbar it is). `None` without an Explorer taskbar. For the
 /// start-up timing at sign-in: Explorer is the first thing of the desktop Windows starts, so this is "how long after the sign-in".

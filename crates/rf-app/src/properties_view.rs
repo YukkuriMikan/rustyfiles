@@ -845,7 +845,7 @@ impl PropsView {
         let cancel = self.cancel.clone();
         self.busy = true;
         self.error = None;
-        let ready = new_name.as_ref().map(|_| crate::workspace::release_paths::prepare(&paths[..1], cx));
+        let ready = new_name.as_ref().map(|_| crate::workspace::release_paths(&paths[..1], cx));
         let task = cx.background_spawn(async move {
             let mut paths = paths;
             let named = |p: &Path, e: &dyn std::fmt::Display| format!("{}: {e}", file_name(p));

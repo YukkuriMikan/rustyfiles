@@ -273,7 +273,7 @@ fn remember_network(servers: &mut Vec<OpenedServer>, path: &Path) -> bool {
 }
 
 fn share_item(name: String) -> DirItem {
-    DirItem { name, label: None, hidden: false, system: false, own_icon: false }
+    DirItem { name, label: None, hidden: false, system: false, own_icon: false, leaf: false }
 }
 
 impl Holder {
@@ -286,7 +286,12 @@ impl Holder {
     }
 }
 
-/// The folders of a folder, on a worker thread.
+/// How many of a folder's folders are looked into for folders of their own (`DirItem::leaf`); the rest keep their arrow.
+const LEAF_PROBES: usize = 512;
+
+/// The folders of a folder, on a worker thread. Each one on a local disk is looked into, up to [`LEAF_PROBES`], so that one with no
+/// folder inside shows no arrow (discussion 1232). Not looked into: a network folder (a look per folder costs a round trip), a cloud
+/// placeholder (looking may fetch it), a link or a junction (it leads elsewhere).
 fn list_folders(path: &Path) -> Result<Vec<DirItem>, ListFailure> {
     if let Some(server) = rf_win::network::server_root(path) {
         return rf_win::network::shares(&server)
@@ -294,9 +299,21 @@ fn list_folders(path: &Path) -> Result<Vec<DirItem>, ListFailure> {
             .map_err(|e| ListFailure::Other(e.to_string()));
     }
     let mut out = Vec::new();
+    let mut leaves = Vec::new();
+    let probe = !rf_win::drives::is_network_path(path);
     let r = rf_win::list_dir(path, 4096, &|| false, &mut |batch| {
-        out.extend(batch.iter().filter(|e| e.is_dir()).map(dir_item));
+        for e in batch.iter().filter(|e| e.is_dir()) {
+            leaves.push(probe && !e.is_symlink() && !e.is_cloud_placeholder());
+            out.push(dir_item(e));
+        }
     });
+    let mut probed = 0;
+    for (item, may) in out.iter_mut().zip(leaves) {
+        if may && probed < LEAF_PROBES {
+            probed += 1;
+            item.leaf = rf_win::has_subfolder(&path.join(&item.name)) == Some(false);
+        }
+    }
     match r {
         Ok(_) => Ok(out),
         Err(ListError::NotFound) => Err(ListFailure::NotFound),
@@ -325,6 +342,7 @@ fn dir_item(e: &rf_core::Entry) -> DirItem {
         hidden: e.is_hidden(),
         system: e.is_system(),
         own_icon: rf_win::thumbs::folder_has_own_icon(e.attrs),
+        leaf: false,
     }
 }
 
@@ -525,16 +543,6 @@ impl SidebarTree {
         }
     }
 
-    pub(super) fn release_for_operation(&mut self, sources: &HashSet<String>, cx: &mut Context<Self>) -> Vec<futures::channel::oneshot::Receiver<()>> {
-        if !self.model.collapse_for_operation(sources, self.now()) {
-            return Vec::new();
-        }
-        let stopped = self.watchers.extract_if(|key, _| rf_core::navtree::within_sources(Path::new(key), sources))
-            .map(|(_, watch)| watch.stopped).collect();
-        self.after_change(cx);
-        stopped
-    }
-
     /// One watcher per open folder (never more than the model allows), none for closed ones.
     fn sync_watchers(&mut self, cx: &mut Context<Self>) {
         let want: HashMap<String, PathBuf> = self.model.watch_set().into_iter().map(|p| (norm(&p), p)).collect();
@@ -616,6 +624,25 @@ impl SidebarTree {
         if self.model.collapse_all(self.now()) {
             self.after_change(cx);
         }
+    }
+
+    /// Closes the tree's open folders on drive `letter` before it is ejected; their watchers go with them (issue 1212).
+    pub fn release_drive(&mut self, letter: char, cx: &mut Context<Self>) {
+        if self.model.collapse_drive(letter, self.now()) {
+            self.after_change(cx);
+        }
+    }
+
+    /// Lets go of the open folders at or under `paths`, which are about to be deleted, moved or renamed (issue 1236; see
+    /// `NavTree::collapse_under`).
+    pub(super) fn release_paths(&mut self, paths: &[PathBuf], sources: &HashSet<String>, cx: &mut Context<Self>) -> Vec<futures::channel::oneshot::Receiver<()>> {
+        if !self.model.collapse_under(paths, self.now()) {
+            return Vec::new();
+        }
+        let stopped = self.watchers.extract_if(|key, _| rf_core::navtree::within_sources(Path::new(key), sources))
+            .map(|(_, watch)| watch.stopped).collect();
+        self.after_change(cx);
+        stopped
     }
 
     /// Whether any folder of the tree is open.

@@ -1072,9 +1072,10 @@ impl FolderView {
                         let _ = this.update(cx, |v, cx| v.rename_failed(cx));
                         return;
                     }
+                    // a folder that is renamed: nothing of ours may hold one under it (issue 1236; see `workspace::release_paths`)
                     let ftp = rf_win::ftp::is_ftp(&f2);
                     let _released = if ftp { None } else {
-                        Some(cx.update(|cx| crate::workspace::release_paths::prepare(std::slice::from_ref(&f2), cx)).await)
+                        Some(cx.update(|cx| crate::workspace::release_paths(std::slice::from_ref(&f2), cx)).await)
                     };
                     let result = loop {
                         let (tx, rx) = oneshot::channel::<anyhow::Result<bool>>();
@@ -1130,7 +1131,7 @@ impl FolderView {
         self.current_dir().or_else(|| items.first().and_then(|p| p.parent()).map(|p| p.to_path_buf()))
     }
 
-    pub fn show_native_menu(&mut self, background: bool, cx: &mut Context<Self>) {
+    pub fn show_native_menu(&mut self, background: bool, window: &mut Window, cx: &mut Context<Self>) {
         let items = if background { Vec::new() } else { self.selection_paths() };
         let Some(dir) = self.menu_dir(&items) else { return };
         let background = background || items.is_empty();
@@ -1208,7 +1209,8 @@ impl FolderView {
         }
         let tag_items = items.clone();
         let paste_dir_ui = dir.clone();
-        let (tx, rx) = oneshot::channel::<(MenuOutcome, Option<(Vec<PathBuf>, Transfer)>)>();
+        let (tx, rx) = oneshot::channel::<(MenuOutcome, Option<(Vec<PathBuf>, Transfer)>, Option<rf_core::touched::Touched>)>();
+        let shell_dir = dir.clone();
         // (until the menu is answered: see `native_menu`)
         self.native_menu = true;
         cx.notify();
@@ -1234,14 +1236,30 @@ impl FolderView {
             } else {
                 None
             };
-            let _ = tx.send((r, clip));
+            // A command of Windows' own (a deletion, a new item) changes the folder behind our back: where no change notice comes (a
+            // WSL distribution's folder, many network drives) the panes showing it are read again (asked here, off the UI thread).
+            let touched = matches!(r, MenuOutcome::Invoked(_)).then(|| crate::status_center::within(&[shell_dir]));
+            let _ = tx.send((r, clip, touched));
         });
+        let handle = window.window_handle();
         cx.spawn(async move |this, cx| {
-            let (outcome, clip) = rx.await.unwrap_or((MenuOutcome::Dismissed, None));
+            let (outcome, clip, touched) = rx.await.unwrap_or((MenuOutcome::Dismissed, None, None));
+            if let Some(t) = &touched {
+                cx.update(|cx| crate::workspace::reread_touched(t, cx));
+            }
             let _ = this.update(cx, |v, cx| {
                 v.native_menu = false;
                 cx.notify();
             });
+            // The menu is shown for the shell thread's own window, brought to the front for it, and that window stays in front after
+            // the menu closes. The rename box would then open in an inactive window, with no selection and no caret.
+            if outcome == MenuOutcome::Rename {
+                let _ = handle.update(cx, |_, window, _| {
+                    if !window.is_window_active() {
+                        window.activate_window();
+                    }
+                });
+            }
             let _ = this.update(cx, |v, cx| match outcome {
                 MenuOutcome::Custom(MENU_PASTE) => {
                     if let Some((paths, kind)) = clip {
@@ -1816,8 +1834,8 @@ pub(crate) fn drop_on_program(program: PathBuf, files: Vec<PathBuf>, window: &mu
     let (tx, rx) = futures::channel::oneshot::channel();
     // COM work must not queue behind the shell STA's own modal drag.
     std::thread::spawn(move || {
-        let args = files.iter().map(|p| p.as_os_str().to_owned()).collect();
-        let result = crate::program_launch::launch(program, args, true, None);
+        let args = files.iter().map(|p| crate::program_launch::Arg::Path(p.as_os_str().to_owned())).collect();
+        let result = crate::program_launch::launch(program, args, None);
         let _ = tx.send((files, result));
     });
     cx.spawn(async move |cx| {

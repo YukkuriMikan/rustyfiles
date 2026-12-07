@@ -123,7 +123,7 @@ fn undo_op(op: UndoOp, cx: &mut App) {
     match op {
         UndoOp::Renamed { from, to } => {
             let name = from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let ready = crate::workspace::release_paths::prepare(std::slice::from_ref(&to), cx);
+            let ready = crate::workspace::release_paths(std::slice::from_ref(&to), cx);
             crate::status_center::start(cx, format!("{} {name}", t!("Geri alınıyor: yeniden adlandırma →")), move |_| {
                 let _released = futures::executor::block_on(ready);
                 rf_win::fileops::rename(&to, &name)
@@ -183,7 +183,7 @@ pub fn redo(cx: &mut App) {
     match op {
         UndoOp::Renamed { from, to } => {
             let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let ready = crate::workspace::release_paths::prepare(std::slice::from_ref(&from), cx);
+            let ready = crate::workspace::release_paths(std::slice::from_ref(&from), cx);
             crate::status_center::start(cx, format!("{} {name}", t!("Yineleniyor: yeniden adlandırma →")), move |_| {
                 let _released = futures::executor::block_on(ready);
                 rf_win::fileops::rename(&from, &name)

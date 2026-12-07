@@ -139,7 +139,7 @@ impl ConflictView {
     }
 
     fn pick_big(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        match BIG[ix].0 {
+        match BIG[ix].0.clone() {
             Some(r) => self.all(r, window, cx),
             None => {
                 self.each = true;
@@ -181,9 +181,10 @@ impl Drop for ConflictView {
     }
 }
 
-fn label(r: Resolve) -> &'static str {
+fn label(r: &Resolve) -> &'static str {
     match r {
-        Resolve::KeepBoth => t!("İkisini de tut"),
+        // (given on the strip only, for one item; it is not one of this list's choices)
+        Resolve::KeepBoth | Resolve::As(_) => t!("İkisini de tut"),
         Resolve::Replace => t!("Değiştir"),
         Resolve::Skip => t!("Atla"),
     }
@@ -225,8 +226,8 @@ impl ConflictView {
                 (Some(Resolve::Replace), false) => (t!("Dosyaları değiştir"), t!("Gelenler, hedeftekilerin yerine geçer")),
                 (Some(Resolve::Skip), true) => (t!("Bu dosyayı atla"), t!("Hedefteki olduğu gibi kalır")),
                 (Some(Resolve::Skip), false) => (t!("Bu dosyaları atla"), t!("Hedeftekiler olduğu gibi kalır")),
-                (Some(Resolve::KeepBoth), true) => (t!("İkisini de tut"), t!("Gelen dosya \"(2)\" gibi yeni bir adla eklenir")),
-                (Some(Resolve::KeepBoth), false) => (t!("İkisini de tut"), t!("Gelenler \"(2)\" gibi yeni adlarla eklenir")),
+                (Some(Resolve::KeepBoth | Resolve::As(_)), true) => (t!("İkisini de tut"), t!("Gelen dosya \"(2)\" gibi yeni bir adla eklenir")),
+                (Some(Resolve::KeepBoth | Resolve::As(_)), false) => (t!("İkisini de tut"), t!("Gelenler \"(2)\" gibi yeni adlarla eklenir")),
                 (None, _) => (t!("Her dosya için seç…"), t!("Boyutları ve tarihleri karşılaştırarak")),
             }
         };
@@ -236,7 +237,7 @@ impl ConflictView {
             if r.is_none() && one {
                 continue;
             }
-            let (title, desc) = text(*r);
+            let (title, desc) = text(r.clone());
             let on = ix == self.hl;
             col = col.child(
                 h_flex()
@@ -282,7 +283,7 @@ impl ConflictView {
             let name = c.src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let (src_newer, dst_newer) = newer_flags(c);
             let options: Vec<Resolve> = if c.mismatched() { vec![Resolve::KeepBoth, Resolve::Skip] } else { vec![Resolve::KeepBoth, Resolve::Replace, Resolve::Skip] };
-            let current = self.choice[i];
+            let current = self.choice[i].clone();
             let me2 = me.clone();
             rows = rows.child(
                 h_flex()
@@ -302,14 +303,15 @@ impl ConflictView {
                             .child(side(p, t!("Gelen"), c.src_size, c.src_dir, c.src_time, src_newer))
                             .child(side(p, t!("Hedefte"), c.dst_size, c.dst_dir, c.dst_time, dst_newer)),
                     )
-                    .child(div().w(px(170.)).flex_shrink_0().child(select_box(SharedString::from(format!("conflict-{i}")), p, label(current), move |_| {
+                    .child(div().w(px(170.)).flex_shrink_0().child(select_box(SharedString::from(format!("conflict-{i}")), p, label(&current), move |_| {
                         options
                             .iter()
-                            .map(|&r| {
+                            .map(|r| {
                                 let me3 = me2.clone();
-                                Choice::new(label(r), r == current, move |_, cx| {
+                                let r = r.clone();
+                                Choice::new(label(&r), r == current, move |_, cx| {
                                     me3.update(cx, |v, cx| {
-                                        v.choice[i] = r;
+                                        v.choice[i] = r.clone();
                                         cx.notify();
                                     })
                                 })

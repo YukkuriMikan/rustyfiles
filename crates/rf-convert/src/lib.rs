@@ -7,11 +7,15 @@
 //! as 8-bit RGBA.
 //!
 //! Step 1 is pictures. What it does not do yet, on purpose and said in the interface where it matters:
-//! * camera RAW files are not taken (their full picture needs the system's raw codec; the preview inside may be small);
+//! * camera RAW files are read whole by the system's RAW codec only, and fail without it (never from the small preview inside);
 //! * an animated GIF or WebP gives its first frame;
 //! * 8 bits a channel: a 16-bit or HDR picture loses depth, and colour profiles and EXIF are not carried over (the platform hands
 //!   the picture upright, so nothing ends up turned);
 //! * WebP is written without loss only: there is no lossy WebP encoder in pure Rust.
+
+pub mod text;
+
+pub use text::{TextFormat, convert_text_file, text_targets};
 
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
@@ -105,13 +109,22 @@ impl PictureFormat {
     }
 }
 
-/// The extensions (lower case, no dot) of pictures the converter takes, beside the targets' own. Camera RAW files are not among
-/// them yet (see the top of this file).
+/// The extensions (lower case, no dot) of pictures the converter takes, beside the targets' own and the camera RAW files.
 const OTHER_PICTURES: &[&str] = &["heic", "heif", "avif", "tga", "dds", "exr", "hdr", "pnm", "pbm", "pgm", "ppm", "svg", "psd"];
+
+/// Camera RAW files: taken as sources, read whole by the platform's RAW codec only (on Windows its "Raw Image Extension"), never from
+/// the small preview inside them, which would make a small picture and call it a conversion. The same list as the viewer's.
+const CAMERA_RAW: &[&str] =
+    &["arw", "cr2", "cr3", "crw", "dng", "erf", "kdc", "mef", "mos", "mrw", "nef", "nrw", "orf", "pef", "raf", "raw", "rw2", "rwl", "sr2", "srf", "srw", "x3f"];
 
 /// Whether a file with this extension (lower case, no dot) is a picture the converter takes.
 pub fn is_picture(ext: &str) -> bool {
-    PictureFormat::of_ext(ext).is_some() || OTHER_PICTURES.contains(&ext)
+    PictureFormat::of_ext(ext).is_some() || OTHER_PICTURES.contains(&ext) || is_camera_raw(ext)
+}
+
+/// Whether a file with this extension is a camera's RAW file (see [`CAMERA_RAW`]).
+pub fn is_camera_raw(ext: &str) -> bool {
+    CAMERA_RAW.contains(&ext)
 }
 
 /// The extension of `path` as the functions here want it: lower case, no dot; empty when there is none.
@@ -322,7 +335,9 @@ mod tests {
     fn a_selection_gets_targets_only_when_every_file_is_a_picture() {
         assert!(picture_targets([]).is_empty());
         assert!(picture_targets(["png", "txt"]).is_empty(), "one file that is no picture: no entry");
-        assert!(picture_targets(["arw"]).is_empty(), "camera RAW is not taken yet");
+        // camera RAW: every target, as from any other source (read whole by the system's codec: see `CAMERA_RAW`)
+        assert_eq!(picture_targets(["arw", "nef"]), PictureFormat::ALL.to_vec());
+        assert!(is_camera_raw("cr3") && !is_camera_raw("jpg") && is_picture("dng"));
         let mixed = picture_targets(["png", "jpg", "heic"]);
         assert_eq!(mixed, PictureFormat::ALL);
     }

@@ -32,6 +32,7 @@ pub mod regnotify;
 pub mod registry;
 pub mod render;
 pub mod showdesktop;
+pub mod themewall;
 pub mod wallcache;
 pub mod wallpaper;
 pub mod wallwatch;

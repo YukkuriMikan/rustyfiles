@@ -55,6 +55,9 @@ pub struct DirItem {
     pub system: bool,
     /// Windows marks the folder as customised (read-only or system): it may have an icon of its own, which the tree shows (issue 65).
     pub own_icon: bool,
+    /// Known to hold no folder (a look inside when its parent was listed): no arrow before it is opened, as in Explorer
+    /// (discussion 1232). False when it was not looked at (a network drive, a cloud placeholder, a link, too many siblings).
+    pub leaf: bool,
 }
 
 /// The same visibility rules as the file list ([`crate::entry::Filter`]), for folders.
@@ -131,6 +134,8 @@ struct Node {
     system: bool,
     own_icon: bool,
     root: Option<RootKind>,
+    /// [`DirItem::leaf`]: no arrow while it has not been listed.
+    leaf: bool,
     ver: u32,
     /// When the user closed it by hand (the follow rule leaves it closed for a while).
     user_collapsed_ms: Option<u64>,
@@ -351,6 +356,7 @@ impl NavTree {
             system: false,
             own_icon: false,
             root: None,
+            leaf: false,
             ver,
             user_collapsed_ms: None,
             seq: 0,
@@ -452,7 +458,7 @@ impl NavTree {
         if parent.root != Some(RootKind::Server) || self.index.contains_key(&child_key(&parent.key, share)) {
             return;
         }
-        let item = DirItem { name: share.to_owned(), label: None, hidden: false, system: false, own_icon: false };
+        let item = DirItem { name: share.to_owned(), label: None, hidden: false, system: false, own_icon: false, leaf: false };
         let child = self.add_child(id, &item);
         let parent = &mut self.nodes[id as usize];
         parent.children.push(child);
@@ -577,6 +583,7 @@ impl NavTree {
         let n = &self.nodes[id as usize];
         match n.load {
             Load::Loaded => n.children.iter().any(|&c| self.visible(c)),
+            Load::Unloaded if n.leaf => false,
             _ => true,
         }
     }
@@ -702,11 +709,50 @@ impl NavTree {
         true
     }
 
-    /// Close the branches whose watches would keep a source or one of its children open.
-    pub fn collapse_for_operation(&mut self, sources: &HashSet<String>, now_ms: u64) -> bool {
-        let open: Vec<_> = self.nodes.iter().enumerate()
-            .filter(|(_, n)| n.live && n.expanded && within_sources(&n.path, sources))
-            .map(|(id, _)| id as NodeId).collect();
+    /// Closes every open folder on drive `letter` (its root too), as for "Collapse all folders" but only there: a drive that is to
+    /// be ejected must not be held by the watchers of its open folders. Whether anything was open there.
+    ///
+    /// WHY (issue 1212, found by the reporter): with the folder tree following the open folder, a card's DCIM branch stayed open
+    /// in the tree after the tab went Home, and its folder watchers kept the card "in use", so Eject failed until the branch was
+    /// closed by hand. Closed "by the user", so that the follow rule does not open it again at once if the eject fails.
+    pub fn collapse_drive(&mut self, letter: char, now_ms: u64) -> bool {
+        let on_drive = |p: &Path| {
+            let s = p.to_string_lossy();
+            let s = s.strip_prefix(r"\\?\").unwrap_or(&s);
+            let mut c = s.chars();
+            c.next().is_some_and(|l| l.eq_ignore_ascii_case(&letter)) && c.next() == Some(':')
+        };
+        let open: Vec<NodeId> = (0..self.nodes.len() as NodeId)
+            .filter(|&id| self.live(id) && self.nodes[id as usize].expanded && on_drive(&self.nodes[id as usize].path))
+            .collect();
+        if open.is_empty() {
+            return false;
+        }
+        for id in open {
+            self.collapse_node(id, now_ms, true);
+        }
+        self.trim();
+        self.rebuild();
+        true
+    }
+
+    /// Closes every open folder that is one of `roots` or lies under one: those folders are about to be deleted, moved or renamed.
+    /// Whether anything was open there.
+    ///
+    /// WHY (issue 1236): Windows refuses to move or rename a folder (the Recycle Bin is a move) while a handle is open on anything
+    /// beneath it, and an open folder of the tree holds one: its watcher. With the tree following the open folder, a chain of
+    /// nested new folders stayed open in it after the tab went back up, so deleting the top one ended in "Folder Access Denied",
+    /// which offered administrator rights and then failed anyway. Closed "by the user", like `collapse_drive`, so that the follow
+    /// rule does not open them again while the operation runs.
+    pub fn collapse_under(&mut self, roots: &[PathBuf], now_ms: u64) -> bool {
+        let roots: Vec<_> = roots.iter().map(|p| norm(p)).filter(|r| !r.is_empty()).collect();
+        let under = |p: &Path| {
+            let key = norm(p);
+            roots.iter().any(|root| is_under(root, &key))
+        };
+        let open: Vec<NodeId> = (0..self.nodes.len() as NodeId)
+            .filter(|&id| self.live(id) && self.nodes[id as usize].expanded && under(&self.nodes[id as usize].path))
+            .collect();
         if open.is_empty() {
             return false;
         }
@@ -795,6 +841,7 @@ impl NavTree {
         n.hidden = it.hidden;
         n.system = it.system;
         n.own_icon = it.own_icon;
+        n.leaf = it.leaf;
     }
 
     /// A folder's name changed its spelling: the paths of everything below it follow (the keys are lower case and stay).
@@ -1321,7 +1368,7 @@ mod tests {
     use super::*;
 
     fn item(name: &str) -> DirItem {
-        DirItem { name: name.into(), label: None, hidden: false, system: false, own_icon: false }
+        DirItem { name: name.into(), label: None, hidden: false, system: false, own_icon: false, leaf: false }
     }
 
     fn items(names: &[&str]) -> Vec<DirItem> {
@@ -1435,6 +1482,66 @@ mod tests {
         assert_eq!(labels(&t).iter().map(|(d, _)| *d).collect::<Vec<_>>(), [0, 0, 0], "only the three roots");
         assert!(!t.any_open());
         assert!(!t.collapse_all(6), "nothing left to close");
+    }
+
+    #[test]
+    fn a_drive_to_be_ejected_has_its_open_folders_closed_and_no_watch_left() {
+        let mut t = tree();
+        let c = id_of(&t, r"C:\");
+        let r = t.toggle(c, 0).remove(0);
+        t.apply_listing(&r, Ok(items(&["a"])), 0);
+        let d = id_of(&t, r"D:\");
+        let r = t.toggle(d, 0).remove(0);
+        t.apply_listing(&r, Ok(items(&["DCIM"])), 0);
+        let dcim = id_of(&t, r"D:\DCIM");
+        let r = t.toggle(dcim, 0).remove(0);
+        t.apply_listing(&r, Ok(items(&["100CANON"])), 0);
+        assert!(t.watch_set().iter().any(|p| p.starts_with(r"D:\")));
+        assert!(t.collapse_drive('d', 5));
+        assert!(!t.watch_set().iter().any(|p| p.starts_with(r"D:\")), "nothing on D: is watched");
+        assert!(t.watch_set().iter().any(|p| p.starts_with(r"C:\")), "C: is left as it was");
+        assert!(!t.collapse_drive('D', 6), "nothing left open on D:");
+    }
+
+    #[test]
+    fn a_folder_known_to_hold_no_folder_has_no_arrow_until_it_is_listed() {
+        let mut t = tree();
+        let c = id_of(&t, r"C:\");
+        let r = t.toggle(c, 0).remove(0);
+        let mut leaf = item("Libros normales");
+        leaf.leaf = true;
+        t.apply_listing(&r, Ok(vec![leaf, item("dunno")]), 0);
+        let (l, d) = (id_of(&t, r"C:\Libros normales"), id_of(&t, r"C:\dunno"));
+        assert!(!t.can_expand(l), "known to hold no folder: no arrow");
+        assert!(t.can_expand(d), "not looked into: an arrow, as before");
+        // opened anyway (Enter, a double click): it is listed, and what it holds by then decides
+        let r = t.toggle(l, 0).remove(0);
+        t.apply_listing(&r, Ok(items(&["new"])), 0);
+        assert!(t.can_expand(l), "a folder made in it since");
+    }
+
+    #[test]
+    fn folders_to_be_deleted_have_their_open_branches_closed_and_no_watch_left() {
+        let mut t = tree();
+        let c = id_of(&t, r"C:\");
+        let r = t.toggle(c, 0).remove(0);
+        t.apply_listing(&r, Ok(items(&["New folder", "New folder2", "keep"])), 0);
+        for p in [r"C:\New folder", r"C:\keep", r"C:\New folder2"] {
+            let id = id_of(&t, p);
+            let r = t.toggle(id, 0).remove(0);
+            t.apply_listing(&r, Ok(items(&["New folder"])), 0);
+        }
+        let inner = id_of(&t, r"C:\New folder\New folder");
+        let r = t.toggle(inner, 0).remove(0);
+        t.apply_listing(&r, Ok(items(&["deep"])), 0);
+        assert!(t.watch_set().iter().any(|p| p.starts_with(r"C:\New folder\")));
+        // another case, a \\?\ prefix and a trailing backslash: still the same folder
+        assert!(t.collapse_under(&[PathBuf::from(r"\\?\c:\new FOLDER\")], 5));
+        let watched = t.watch_set();
+        assert!(!watched.iter().any(|p| p.to_string_lossy().to_lowercase().starts_with(r"c:\new folder\") || p.as_os_str() == r"C:\New folder"), "{watched:?}");
+        assert!(watched.iter().any(|p| p.as_os_str() == r"C:\New folder2"), "a folder whose name only begins the same stays open");
+        assert!(watched.iter().any(|p| p.as_os_str() == r"C:\keep"), "{watched:?}");
+        assert!(!t.collapse_under(&[PathBuf::from(r"C:\New folder")], 6), "nothing left open there");
     }
 
     #[test]
@@ -1683,10 +1790,10 @@ mod tests {
         follow_all(&mut t, r"C:\Users\ali\Documents\a", 0);
         let docs = Path::new(r"C:\Users\ali\Documents");
         assert!(t.watch_set().contains(&docs.to_owned()));
-        let sources = [norm(docs)].into_iter().collect();
-        assert!(t.collapse_for_operation(&sources, 5));
+        let sources = [docs.to_owned()];
+        assert!(t.collapse_under(&sources, 5));
         assert_eq!(t.watch_set(), [PathBuf::from(r"C:\Users\ali")]);
-        assert!(!t.collapse_for_operation(&sources, 6));
+        assert!(!t.collapse_under(&sources, 6));
     }
 
     #[test]

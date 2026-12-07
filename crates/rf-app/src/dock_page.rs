@@ -33,6 +33,17 @@ pub(crate) enum Section {
 }
 
 impl Section {
+    /// The Settings sub-page a section's settings are on (each island its own, `settings_nav`).
+    pub(crate) fn sub(self) -> crate::settings_nav::Sub {
+        use crate::settings_nav::Sub;
+        match self {
+            Section::General => Sub::DockGeneral,
+            Section::Left => Sub::DockLeft,
+            Section::Middle => Sub::DockMiddle,
+            Section::Right => Sub::DockRight,
+        }
+    }
+
     pub(crate) const ALL: [Section; 4] = [Section::General, Section::Left, Section::Middle, Section::Right];
 
     pub(crate) fn title(self) -> &'static str {
@@ -82,6 +93,13 @@ impl Needs {
     }
 }
 
+/// "rustyfiles as the Windows shell" was turned on: the Dock is the shell from the next sign-in, so its switch goes on too (issue 1085:
+/// the shell's host ran with the switch off, its parts off). The shell's own dock holds it on whatever the file says
+/// (`dock::parts::hold_on_as_shell`); this keeps the page saying the same.
+pub fn switch_on_for_shell(cx: &mut App) {
+    crate::settings::update(cx, |s| s.dock_enabled = true);
+}
+
 /// The control of an entry, with how it reads and writes its own field (the tests check that it touches that field and no other).
 #[derive(Clone, Copy)]
 pub(crate) enum Control {
@@ -98,6 +116,9 @@ pub(crate) enum Control {
     /// The apps the dock leaves out ("chrome.exe, Spotify"): a text asked for in a window of its own, like the city, but with
     /// nothing of the weather in it.
     Apps(fn(&Settings) -> &str, fn(&mut Settings, String)),
+    /// A published calendar's address: a text asked for in a window of its own, shown on the page only as set or not (it is a
+    /// secret: a screenshot of Settings must not give the calendar away).
+    Calendar(fn(&Settings) -> &str, fn(&mut Settings, String)),
     /// A number from a short list (a dropdown): the islands' corner radius, the previews' size (issue 463).
     Pick(fn(&Settings) -> u8, fn(&mut Settings, u8), fn() -> Vec<(u8, String)>),
 }
@@ -234,6 +255,26 @@ pub(crate) fn entries() -> Vec<Entry> {
             t!("Yalnızca bir pencere Dock'un üstüne gelince gizle"),
             Some(t!("Otomatik gizleme açıkken Dock yalnızca bir pencere onun durduğu yere uzanınca saklanır; pencere küçültülünce, kapanınca ya da çekilince kendiliğinden geri gelir.")),
             Control::Switch(|s| s.dock_autohide_windows, |s, v| s.dock_autohide_windows = v),
+        ),
+        e(
+            "dock-autohide-delay",
+            "dock_autohide_delay",
+            General,
+            dock,
+            L::Timer,
+            t!("Gizlenmeden önce bekleme"),
+            Some(t!("Otomatik gizleme açıkken imleç Dock'tan ayrıldıktan sonra ne kadar beklenip saklanacağı.")),
+            Control::Pick(|s| s.dock_autohide_delay, |s, v| s.dock_autohide_delay = v, autohide_delay_choices),
+        ),
+        e(
+            "dock-autohide-slide",
+            "dock_autohide_slide",
+            General,
+            dock,
+            L::MoveVertical,
+            t!("Kayarak gizlen"),
+            Some(t!("Otomatik gizleme açıkken Dock bir anda kaybolmak yerine ekranın kenarından aşağı kayar ve yukarı kayarak geri gelir.")),
+            Control::Switch(|s| s.dock_autohide_slide, |s, v| s.dock_autohide_slide = v),
         ),
         e(
             "dock-opaque",
@@ -408,6 +449,16 @@ pub(crate) fn entries() -> Vec<Entry> {
             Control::Switch(|s| s.dock_own_start, |s, v| s.dock_own_start = v),
         ),
         e(
+            "dock-start-main-only",
+            "dock_start_main_only",
+            Left,
+            dock,
+            L::Monitor,
+            t!("Başlat yalnızca ana ekranda"),
+            Some(t!("Her ekranda bir Dock varken Başlat düğmesi yalnızca ana ekranın Dock'unda durur ve Başlat her zaman orada açılır.")),
+            Control::Switch(|s| s.dock_start_main_only, |s, v| s.dock_start_main_only = v),
+        ),
+        e(
             "dock-start-recommended",
             "dock_start_recommended",
             Left,
@@ -543,6 +594,16 @@ pub(crate) fn entries() -> Vec<Entry> {
             Control::Switch(|s| s.dock_own_calendar, |s, v| s.dock_own_calendar = v),
         ),
         e(
+            "dock-calendar-url",
+            "dock_calendar_url",
+            Right,
+            dock,
+            L::CalendarDays,
+            t!("Takvim adresi (iCal)"),
+            None,
+            Control::Calendar(|s| s.dock_calendar_url.as_str(), |s, v| s.dock_calendar_url = v),
+        ),
+        e(
             "dock-own-notif",
             "dock_own_notifications",
             Right,
@@ -599,6 +660,7 @@ pub(crate) fn page(p: &Palette, s: &Settings, size_slider: Option<AnyElement>) -
     let mut out: Vec<AnyElement> = vec![div().pb_1().text_sm().text_color(p.text_secondary).child(intro()).into_any_element()];
     let mut size_slider = size_slider;
     for (sec, rows) in grouped(&entries()) {
+        crate::settings_view::part_at(out.len(), sec.sub());
         out.push(section(p, sec.title_at(s.dock_position)));
         for e in rows {
             let slider = if matches!(e.control, Control::Size(..)) { size_slider.take() } else { None };
@@ -634,6 +696,7 @@ fn row(p: &Palette, s: &Settings, e: &Entry, slider: Option<AnyElement>) -> AnyE
     let desc: Option<String> = match e.control {
         Control::City(get, _) => Some(city_line(get(s))),
         Control::Apps(get, _) => Some(get(s).trim().to_string()).filter(|v| !v.is_empty()),
+        Control::Calendar(get, _) => Some(if get(s).trim().is_empty() { t!("Ayarlanmadı: takvimde etkinlik gösterilmez") } else { t!("Ayarlandı: etkinlikleri saatin panelinde") }.to_string()),
         _ => e.desc.map(str::to_string),
     };
     let is_size = matches!(e.control, Control::Size(..));
@@ -649,6 +712,8 @@ fn row(p: &Palette, s: &Settings, e: &Entry, slider: Option<AnyElement>) -> AnyE
     let body = if state == RowState::Inert { body.opacity(0.55) } else { body };
     shell(p)
         .child(body)
+        // (tokume_, Discord 2026-12-07: switched on to make a 4K screen's dock bigger, which is the size slider's job)
+        .when(e.id == "dock-side-tall", |d| d.child(note_line(p, t!("Dock'un tamamını büyütmek için Dock boyutu'nu kullanın."), false)))
         .when(state == RowState::Inert, |d| d.child(note_line(p, e.needs.reason(), false)))
         // under the one switch: what the risky parts do and how they end, then a part that could not start (the others go on)
         // (the two long notes wait behind "How it works": always open, they made the first card three paragraphs long, the user,
@@ -707,12 +772,17 @@ fn note_line(p: &Palette, text: impl Into<SharedString>, warning: bool) -> Div {
 }
 
 fn apps_where_choices() -> Vec<(DockAppsWhere, String)> {
-    vec![(DockAppsWhere::All, t!("Her ekranda hepsi").into()), (DockAppsWhere::Window, t!("Pencerenin olduğu ekranda").into())]
+    vec![(DockAppsWhere::All, t!("Her ekranda hepsi").into()), (DockAppsWhere::Window, t!("Pencerenin olduğu ekranda").into()), (DockAppsWhere::Main, t!("Ana ekranda hepsi, diğerlerinde pencereninki").into())]
 }
 
 fn search_choices() -> Vec<(crate::settings::DockSearch, String)> {
     use crate::settings::DockSearch;
     vec![(DockSearch::Field, t!("Arama kutusu").into()), (DockSearch::Icon, t!("Yalnızca simge").into()), (DockSearch::Hidden, t!("Gizle").into())]
+}
+
+/// In tenths of a second (`Settings::dock_autohide_delay`).
+fn autohide_delay_choices() -> Vec<(u8, String)> {
+    vec![(0, t!("Hemen").into()), (3, "300 ms".into()), (6, "600 ms".into()), (9, "900 ms".into()), (15, "1500 ms".into())]
 }
 
 fn preview_choices() -> Vec<(u8, String)> {
@@ -749,6 +819,16 @@ fn live_control(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
         ),
         // (the window is titled with the row's own title, which holds the example: the list needs no text of its own)
         Control::Apps(get, set) => text_editor(e.id, p, get(s), set, "dock-ignored-apps-clear", e.title, None, "chrome.exe, Spotify".to_string()),
+        Control::Calendar(get, set) => text_editor(
+            e.id,
+            p,
+            get(s),
+            set,
+            "dock-calendar-clear",
+            e.title,
+            Some(t!("Google Takvim'de: takvimin ayarları › \"iCal biçimindeki gizli adres\". Outlook ve Apple takvimlerinin yayımlanmış bağlantıları da olur. Etkinlikler yalnızca okunur, oturum açılmaz; adres bu bilgisayarda kalır.").to_string()),
+            "https://calendar.google.com/calendar/ical/…/basic.ics".to_string(),
+        ),
     }
 }
 
@@ -816,7 +896,7 @@ fn inert_control(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
         Control::Pick(get, _, choices) => label(choices().into_iter().find(|(v, _)| *v == get(s)).map(|(_, l)| l).unwrap_or_else(|| get(s).to_string())),
         Control::AppsWhere(get, _) => label(apps_where_choices().into_iter().find(|(v, _)| *v == get(s)).map(|(_, l)| l).unwrap_or_default()),
         Control::Search(get, _) => label(search_choices().into_iter().find(|(v, _)| *v == get(s)).map(|(_, l)| l).unwrap_or_default()),
-        Control::City(..) | Control::Apps(..) => v_flex().into_any_element(),
+        Control::City(..) | Control::Apps(..) | Control::Calendar(..) => v_flex().into_any_element(),
     }
 }
 
@@ -945,10 +1025,10 @@ mod tests {
         assert_eq!(secs, Section::ALL.to_vec(), "an empty section would be a heading with nothing under it");
         // the sections hold what the page promises
         let ids = |sec: Section| g.iter().find(|(s, _)| *s == sec).map(|(_, v)| v.iter().map(|e| e.field).collect::<Vec<_>>()).unwrap();
-        assert_eq!(ids(Section::General), ["dock_enabled", "dock_reserve", "dock_position", "dock_size", "dock_side_tall", "dock_autohide", "dock_autohide_windows", "dock_opaque", "dock_adaptive_tone", "dock_performance", "dock_show_desktop", "dock_tray_compact", "dock_pins_left", "dock_labels", "dock_tray_two_rows", "dock_all_monitors", "dock_magnify", "dock_lively", "dock_lock_icons", "dock_corner_radius", "dock_preview_size", "dock_scroll_volume", "dock_start_grow"]);
-        assert_eq!(ids(Section::Left), ["dock_own_start", "dock_start_recommended", "dock_search", "dock_search_hypersearch", "dock_weather_city"]);
+        assert_eq!(ids(Section::General), ["dock_enabled", "dock_reserve", "dock_position", "dock_size", "dock_side_tall", "dock_autohide", "dock_autohide_windows", "dock_autohide_delay", "dock_autohide_slide", "dock_opaque", "dock_adaptive_tone", "dock_performance", "dock_show_desktop", "dock_tray_compact", "dock_pins_left", "dock_labels", "dock_tray_two_rows", "dock_all_monitors", "dock_magnify", "dock_lively", "dock_lock_icons", "dock_corner_radius", "dock_preview_size", "dock_scroll_volume", "dock_start_grow"]);
+        assert_eq!(ids(Section::Left), ["dock_own_start", "dock_start_main_only", "dock_start_recommended", "dock_search", "dock_search_hypersearch", "dock_weather_city"]);
         assert_eq!(ids(Section::Middle), ["dock_hover_previews", "dock_app_menu", "dock_thin_when_maximized", "dock_apps_where", "dock_hide_places", "dock_running_divider", "dock_app_badges", "dock_ignored_apps"]);
-        assert_eq!(ids(Section::Right), ["dock_own_control_centre", "dock_own_calendar", "dock_own_notifications", "dock_battery_level", "dock_clock_seconds"]);
+        assert_eq!(ids(Section::Right), ["dock_own_control_centre", "dock_own_calendar", "dock_calendar_url", "dock_own_notifications", "dock_battery_level", "dock_clock_seconds"]);
     }
 
     #[test]
@@ -1025,6 +1105,10 @@ mod tests {
             Control::Apps(get, set) => {
                 assert_ne!(get(s), "chrome.exe");
                 set(s, "chrome.exe".to_string());
+            }
+            Control::Calendar(get, set) => {
+                assert_ne!(get(s), "https://example.com/c.ics");
+                set(s, "https://example.com/c.ics".to_string());
             }
         }
     }
@@ -1103,7 +1187,7 @@ mod tests {
         while_turkish(|| {
             for e in entries() {
                 assert!(!e.title.is_empty(), "{}", e.field);
-                assert!(e.desc.is_some_and(|d| !d.is_empty()) || matches!(e.control, Control::City(..) | Control::Apps(..)), "{} has no description", e.field);
+                assert!(e.desc.is_some_and(|d| !d.is_empty()) || matches!(e.control, Control::City(..) | Control::Apps(..) | Control::Calendar(..)), "{} has no description", e.field);
                 assert!(!e.id.is_empty());
             }
             assert!(!intro().is_empty());

@@ -420,6 +420,8 @@ pub fn start_system_menu_on(mon: MonId, cx: &mut App) {
 /// The island button's click on this monitor's dock: opens the Start panel there, closes it when it is the open one there (open on
 /// another monitor's dock, it moves).
 pub fn toggle_start_on(mon: MonId, cx: &mut App) {
+    // "Start only on the main screen" (issue 907): wherever it was asked for, it opens on the main screen's dock
+    let mon = if super::plan::start_main_only() { MonId::HOME } else { mon };
     more::toggle_made(PanelId::START, mon, cx);
 }
 
