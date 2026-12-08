@@ -3203,7 +3203,7 @@ impl Workspace {
                     .when_some(tab_dir, |d, dir| {
                         d.drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_bg))
                             .on_drag_move::<ExternalPaths>(crate::folder_view::drop_effect_over(dir.clone()))
-                            .on_drop(move |paths: &ExternalPaths, _, cx| drop_files(paths, dir.clone(), cx))
+                            .on_drop(move |paths: &ExternalPaths, window, cx| drop_files(paths, dir.clone(), window, cx))
                     });
             let item: AnyElement = match anim {
                 // grows from a compact width to its full size, contents fading in
@@ -4888,7 +4888,7 @@ impl Workspace {
                     .when_some(target.path().map(Path::to_path_buf), |d, dir| {
                         d.drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_bg))
                             .on_drag_move::<ExternalPaths>(crate::folder_view::drop_effect_over(dir.clone()))
-                            .on_drop(move |paths: &ExternalPaths, _, cx| drop_files(paths, dir.clone(), cx))
+                            .on_drop(move |paths: &ExternalPaths, window, cx| drop_files(paths, dir.clone(), window, cx))
                     })
                     // a folder of the path is a place like the sidebar's: the middle button opens it in a tab of its own and the
                     // right one shows the same menu (issue 331)
@@ -5303,9 +5303,9 @@ impl Workspace {
                     .when(pin_row, |d| {
                         d.on_drag_move::<ExternalPaths>(cx.listener(move |this, ev: &DragMoveEvent<ExternalPaths>, _, cx| this.pin_insert_over(&row, ev, cx)))
                     })
-                    .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| match this.pin_insert.take() {
+                    .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| match this.pin_insert.take() {
                         Some((at, after)) if at == dir => this.pin_dropped_at(paths, &at, after, cx),
-                        _ => drop_files(paths, dir.clone(), cx),
+                        _ => drop_files(paths, dir.clone(), window, cx),
                     }))
             })
             .when_some(insert_here, |d, after| {
@@ -6539,12 +6539,12 @@ pub fn open_in_ide(dir: PathBuf, ide: String) {
 /// all it lights up (issue 835: the home button and the chevrons were shorter than the folders).
 const CRUMB_H: f32 = 24.0;
 
-pub(crate) fn drop_files(paths: &ExternalPaths, dest: PathBuf, cx: &mut App) {
-    drop_files_then(paths, dest, cx, |_| {});
+pub(crate) fn drop_files(paths: &ExternalPaths, dest: PathBuf, window: &mut Window, cx: &mut App) {
+    drop_files_then(paths, dest, window, cx, |_| {});
 }
 
 /// [`drop_files`], then `after` once the transfer is over (a phone's folder is read again: nothing watches it).
-pub(crate) fn drop_files_then(paths: &ExternalPaths, dest: PathBuf, cx: &mut App, after: impl FnOnce(&mut App) + 'static) {
+pub(crate) fn drop_files_then(paths: &ExternalPaths, dest: PathBuf, window: &mut Window, cx: &mut App, after: impl FnOnce(&mut App) + 'static) {
     let sources: Vec<PathBuf> = paths.paths().to_vec();
     if sources.is_empty() {
         return;
@@ -6558,7 +6558,7 @@ pub(crate) fn drop_files_then(paths: &ExternalPaths, dest: PathBuf, cx: &mut App
         if dest.is_absolute() && (classic || gpui_windows::dnd_hint::allowed() & gpui_windows::dnd_hint::COPY == 0) {
             shell_right_drop(paths, dest, cx, after);
         } else if !rf_win::dnd::is_invalid_drop_as(&sources, &dest, rf_win::fileops::Transfer::Copy) {
-            ask_drop(sources, dest, Box::new(after), cx);
+            ask_drop(sources, dest, Box::new(after), window, cx);
         }
         return;
     }
@@ -6594,10 +6594,11 @@ pub(crate) fn shell_right_drop(paths: &ExternalPaths, dest: PathBuf, cx: &mut Ap
 
 /// What a right-button drop asks for, File Explorer's choices: Copy here, Move here, Create shortcuts here, Cancel. The menu opens
 /// where the items were let go; the source's allowed effects are kept for the choice (a copy-only source cannot be moved).
-fn ask_drop(sources: Vec<PathBuf>, dest: PathBuf, after: Box<dyn FnOnce(&mut App)>, cx: &mut App) {
+fn ask_drop(sources: Vec<PathBuf>, dest: PathBuf, after: Box<dyn FnOnce(&mut App)>, window: &mut Window, cx: &mut App) {
     use crate::fluent_menu::{self, MenuIcon};
     let allowed = gpui_windows::dnd_hint::allowed();
-    let Some((handle, at)) = window_under_cursor(cx) else { return };
+    // During a drop GPUI has lent this window to the handler; looking it up again can only find other windows.
+    let (handle, at) = (window.window_handle(), window.mouse_position());
     let after = std::rc::Rc::new(std::cell::RefCell::new(Some(after)));
     let item = |label: &'static str, icon: L, keys: (bool, bool, bool)| {
         let (sources, dest, after) = (sources.clone(), dest.clone(), after.clone());
@@ -6622,24 +6623,6 @@ fn ask_drop(sources: Vec<PathBuf>, dest: PathBuf, after: Box<dyn FnOnce(&mut App
             fluent_menu::show(fluent_menu::Menu { quick: Vec::new(), items }, at, window, cx);
         });
     });
-}
-
-/// The window under the pointer and the pointer's place in it (window coordinates).
-fn window_under_cursor(cx: &mut App) -> Option<(AnyWindowHandle, Point<Pixels>)> {
-    let mut p = windows::Win32::Foundation::POINT::default();
-    unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p) }.ok()?;
-    cx.windows().into_iter().find_map(|h| {
-        let at = h
-            .update(cx, |_, window, _| {
-                let s = window.scale_factor().max(0.01);
-                let b = window.bounds();
-                let at = point(px(p.x as f32 / s) - b.origin.x, px(p.y as f32 / s) - b.origin.y);
-                (at.x >= px(0.) && at.y >= px(0.) && at.x < b.size.width && at.y < b.size.height).then_some(at)
-            })
-            .ok()
-            .flatten()?;
-        Some((h, at))
-    })
 }
 
 /// [`drop_files_then`] with the keys decided: Ctrl copies, Shift moves, Alt (or Ctrl+Shift) makes shortcuts, none: the usual rule.
