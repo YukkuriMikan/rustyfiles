@@ -56,6 +56,8 @@ pub enum Spot {
     Status(Status),
     Clock,
     Bell,
+    /// The Recycle Bin's icon on the middle island (discussion 1439: empty it from the Dock).
+    RecycleBin,
 }
 
 /// A page of Windows' Settings (or Windows Security) a row opens.
@@ -105,6 +107,10 @@ pub enum Row {
     Quit,
     Page(Page),
     Hide(Status),
+    /// The Recycle Bin's rows: open it, put back the item deleted last, empty it (Windows asks first).
+    OpenBin,
+    RestoreLastDeleted,
+    EmptyBin,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -157,6 +163,12 @@ pub fn items(spot: Spot, right: bool, home: bool, offered: &[Status], tray: bool
         }
         Spot::Clock => v.push(Item::Row(Row::Page(Page::DateTime))),
         Spot::Bell => v.push(Item::Row(Row::Page(Page::Notifications))),
+        Spot::RecycleBin => {
+            v.push(Item::Row(Row::OpenBin));
+            v.push(Item::Separator);
+            v.push(Item::Row(Row::RestoreLastDeleted));
+            v.push(Item::Row(Row::EmptyBin));
+        }
         Spot::Glass => {
             v.push(Item::Row(Row::TaskManager));
             v.push(Item::Row(Row::ShowDesktop));
@@ -551,6 +563,16 @@ impl MenuView {
                 super::actions::run_rustyfiles(vec!["--settings=dock".to_string()]);
             }
             Row::Page(p) => super::panel_parts::open_uri(p.uri()),
+            Row::OpenBin => {
+                rf_win::look::win::allow_any_foreground();
+                super::actions::open_place(rf_win::dock::Place::RecycleBin);
+            }
+            Row::RestoreLastDeleted => super::actions::restore_last_deleted(),
+            Row::EmptyBin => {
+                // (Windows' question comes to the front)
+                rf_win::look::win::allow_any_foreground();
+                super::actions::empty_bin();
+            }
             Row::Quit => {
                 // the main app ends everything (`background::quit_all`); with no main app running the dock ends itself
                 std::thread::spawn(|| {
@@ -636,6 +658,9 @@ fn label(row: Row) -> (Option<L>, String, Option<&'static str>) {
         Row::Page(Page::Notifications) => (Some(L::Bell), t!("Bildirim ayarları").to_string(), None),
         Row::Hide(_) => (Some(L::EyeOff), t!("Bu simgeyi gizle").to_string(), None),
         Row::Quit => (Some(L::LogOut), t!("Çıkış").to_string(), None),
+        Row::OpenBin => (Some(L::SquareArrowOutUpRight), t!("Aç").to_string(), None),
+        Row::RestoreLastDeleted => (Some(L::Undo2), t!("Son silineni geri yükle").to_string(), None),
+        Row::EmptyBin => (Some(L::Trash), t!("Geri Dönüşüm Kutusunu boşalt").to_string(), None),
     }
 }
 
@@ -742,6 +767,8 @@ mod tests {
         assert_eq!(rows(&items(Spot::Status(Status::Eject), true, true, &[], true)), [Row::Hide(Status::Eject), Row::DockSettings], "safe removal has no page");
         assert_eq!(rows(&items(Spot::Clock, true, false, &[], false)), [Row::Page(Page::DateTime), Row::DockSettings]);
         assert_eq!(rows(&items(Spot::Bell, true, false, &[], false)), [Row::Page(Page::Notifications), Row::DockSettings]);
+        // discussion 1439: the Recycle Bin's icon can empty it
+        assert_eq!(rows(&items(Spot::RecycleBin, false, true, &[], false)), [Row::OpenBin, Row::RestoreLastDeleted, Row::EmptyBin, Row::DockSettings]);
     }
 
     #[test]

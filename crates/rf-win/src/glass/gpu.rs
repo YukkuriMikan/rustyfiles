@@ -231,6 +231,13 @@ pub(super) struct Cb {
     /// Per lens i: [i] centre + half size, [MAX_LENSES + i] the clip rectangle as x0 y0 x1 y1, [2 * MAX_LENSES + i] radius + opacity.
     /// Device px.
     pub lens: [[f32; 4]; 3 * MAX_LENSES],
+    /// Per-edge rim intensity [left, top, right, bottom] in 0..1.
+    pub rim_edge: [f32; 4],
+    /// Optional window-local clip rect [x0, y0, x1, y1] device px; x < 0 disables.
+    pub clip: [f32; 4],
+    /// Overall shader effect controls: x: opacity (default 1.0), y: acrylic intensity (default 0.0),
+    /// z: blur-bar underlay blend in 0..1 (default 0.0), w: blur-bar underlay tone (1.0 = dark, 0.0 = light).
+    pub effect: [f32; 4],
 }
 
 /// One lens as the shader draws it. Device px relative to the glass.
@@ -347,6 +354,9 @@ fn make_cb(g: &Geometry, look: &Look, src: (u32, u32), region: &Region, check: b
         ext: [check as u8 as f32, 0.0, pad as f32, 0.0],
         sub: [sub[0], sub[1], 0.0, 0.0],
         opt: [(!(g.cut_corners || g.shape.is_some())) as u8 as f32, look.rim_frost, 0.0, 0.0],
+        rim_edge: [1.0; 4],
+        clip: [-1.0; 4],
+        effect: [1.0, 0.0, 0.0, 0.0],
         // the lenses go in with `Prepared::set_lenses`; none until then
         ..Cb::default()
     }
@@ -858,6 +868,13 @@ impl Prepared {
             cb.lens[MAX_LENSES + i] = [cx, cy, cx + cw, cy + ch];
             cb.lens[2 * MAX_LENSES + i] = [d.radius, d.opacity, 0.0, 0.0];
         }
+    }
+
+    /// Puts per-edge rim intensity, clip rect, opacity, acrylic, and blur-bar underlay controls into the constant buffer of the glass pass.
+    pub(super) fn set_effects(&mut self, effects: super::GlassEffects, _scale: f32) {
+        self.cb.rim_edge = effects.rim_edges;
+        self.cb.clip = effects.clip_rect.unwrap_or([-1.0; 4]);
+        self.cb.effect = [effects.opacity, effects.acrylic, effects.blur_under, effects.blur_under_dark];
     }
 }
 

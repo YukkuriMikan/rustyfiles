@@ -190,6 +190,8 @@ enum Ev {
     Ask(Vec<rf_win::fastcopy::Conflict>, crate::conflict_dialog::Reply),
     /// The work thread found items another program holds and waits for the "in use" window's answer (try again or not).
     InUse(Vec<std::path::PathBuf>, rf_win::fileops::Held, std::sync::mpsc::Sender<bool>),
+    /// The work is other than the card says (see `Tracker::retitle`).
+    Title(String),
     Done(Result<bool, String>),
 }
 
@@ -673,6 +675,10 @@ pub fn start_with_id(
             }
         }
     }));
+    let ttx = tx.clone();
+    tracker.retitle = Some(Box::new(move |title| {
+        let _ = ttx.unbounded_send(Ev::Title(title));
+    }));
     let tracker = Arc::new(tracker);
     std::thread::Builder::new()
         .name("rf-op".into())
@@ -706,6 +712,7 @@ pub fn start_with_id(
                                 op.question = Some(Question { count: list.len(), list: list.clone(), reply: reply.clone() });
                                 asks.push((list, reply));
                             }
+                            Ev::Title(title) => op.title = title,
                             Ev::InUse(items, held, reply) => {
                                 op.current = Some(t!("Kullanımda").to_string());
                                 helds.push((items, held, reply));
@@ -1699,6 +1706,8 @@ fn delete_prepared(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent: bool
     } else {
         format!("{} {}", t!("Geri dönüşüm kutusuna taşınıyor:"), named(&paths))
     };
+    // what the card says when Windows will not take something in the bin and asks to delete it permanently (issue 1442)
+    let refused = format!("{} {}", t!("Geri dönüşüm kutusu bunu almıyor:"), named(&paths));
     let fast = cx.global::<crate::settings::Settings>().fast_file_ops;
     let fast_bin = cx.global::<crate::settings::Settings>().fast_recycle;
     let mark = Arc::new(std::sync::Mutex::new(None::<std::path::PathBuf>));
@@ -1721,8 +1730,16 @@ fn delete_prepared(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent: bool
             // the Recycle Bin by renaming where that is sure (rf_win::fastrecycle: 20,000 files in a moment instead of ~47 s); the
             // rest, and every case it is not sure of, through Windows' engine as before
             let rest = rf_win::fastrecycle::recycle_measured(&paths, &t, &sizes);
-            if rest.is_empty() { Ok(true) } else { fileops::delete_tracked(&rest, false, t.clone()) }
+            if rest.is_empty() {
+                Ok(true)
+            } else {
+                retitle_if_refused(&rest, &t, refused);
+                fileops::delete_tracked(&rest, false, t.clone())
+            }
         } else {
+            if !permanent {
+                retitle_if_refused(&paths, &t, refused);
+            }
             fileops::delete_tracked(&paths, permanent, t.clone())
         };
         let pairs = t.results.lock().unwrap().clone();
@@ -1736,6 +1753,20 @@ fn delete_prepared(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent: bool
         set_extras(cx, id, None, None, Some(mark));
     }
     set_names(cx, id, &listed);
+}
+
+/// Retitles a recycle's card when Windows will not put some of `paths` in the bin and asks to delete them permanently: the card
+/// said "moving to the Recycle Bin" under Windows' question (issue 1442). Measured on its own thread (a folder's size takes a
+/// moment), beside Windows' work, so the delete does not wait for it.
+fn retitle_if_refused(paths: &[std::path::PathBuf], t: &Arc<Tracker>, title: String) {
+    let (paths, t) = (paths.to_vec(), t.clone());
+    let _ = std::thread::Builder::new().name("rf-bin-check".into()).spawn(move || {
+        if rf_win::fastrecycle::bin_refuses_any(&paths) {
+            if let Some(retitle) = &t.retitle {
+                retitle(title);
+            }
+        }
+    });
 }
 
 /// Title-bar button (top right, like Files): idle icon, a progress bar under it while work

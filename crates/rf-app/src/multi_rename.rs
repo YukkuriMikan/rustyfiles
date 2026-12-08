@@ -77,7 +77,10 @@ impl FolderView {
             return false;
         }
         let Some(dir) = self.parent_of(order[0]).map(|d| d.to_path_buf()) else { return false };
-        if order.iter().any(|&ei| self.parent_of(ei) != Some(dir.as_path())) || crate::archive_view::split_inside(&dir.join(&*self.entry(order[0]).name)).is_some() {
+        if rf_win::ftp::is_ftp(&dir)
+            || order.iter().any(|&ei| self.parent_of(ei) != Some(dir.as_path()))
+            || crate::archive_view::split_inside(&dir.join(&*self.entry(order[0]).name)).is_some()
+        {
             return false;
         }
         let lead = self.cursor_entry().filter(|ei| order.contains(ei)).unwrap_or(order[0]);
@@ -275,5 +278,65 @@ impl FolderView {
     /// Escape: the names stay as they were.
     pub(crate) fn cancel_multi_rename(&mut self) {
         self.multi = None;
+    }
+
+    /// Re-resolves `self.multi` entry indices after `swap_in`, or cancels multi-rename if any item disappeared.
+    pub(crate) fn rebind_multi_after_swap(&mut self) {
+        let Some(m) = self.multi.as_mut() else { return };
+        if !rebind_multi_indices(m, &self.entries) {
+            self.multi = None;
+            self.set_renaming(None, None);
+        }
+    }
+}
+
+fn rebind_multi_indices(m: &mut Multi, entries: &[rf_core::Entry]) -> bool {
+    let lead_old = m.items.iter().find(|i| i.ei == m.lead).map(|i| i.old.as_str());
+    let Some(lead_idx) = lead_old.and_then(|n| entries.iter().position(|e| e.name.as_ref() == n)) else {
+        return false;
+    };
+    let mut new_eis = Vec::with_capacity(m.items.len());
+    for it in &m.items {
+        let Some(idx) = entries.iter().position(|e| e.name.as_ref() == it.old.as_str()) else {
+            return false;
+        };
+        new_eis.push(idx as u32);
+    }
+    for (it, ei) in m.items.iter_mut().zip(new_eis) {
+        it.ei = ei;
+    }
+    m.lead = lead_idx as u32;
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use rf_core::{Entry, EntryKind};
+
+    use super::{Item, Multi, rebind_multi_indices};
+
+    fn entry(name: &str) -> Entry {
+        Entry::new(name, EntryKind::File, 0, 0, 0, 0)
+    }
+
+    #[test]
+    fn rebind_multi_indices_updates_on_reorder_and_cancels_on_delete() {
+        let mut m = Multi {
+            lead: 0,
+            items: vec![
+                Item { ei: 0, old: "a.txt".into(), text: "x".into(), hidden_ext: None },
+                Item { ei: 1, old: "b.txt".into(), text: "y".into(), hidden_ext: None },
+            ],
+            before: "x".into(),
+            tokens: false,
+        };
+        let reordered = vec![entry("other.txt"), entry("b.txt"), entry("a.txt")];
+        assert!(rebind_multi_indices(&mut m, &reordered));
+        assert_eq!(m.lead, 2);
+        assert_eq!(m.items[0].ei, 2);
+        assert_eq!(m.items[1].ei, 1);
+
+        let deleted = vec![entry("other.txt"), entry("a.txt")];
+        assert!(!rebind_multi_indices(&mut m, &deleted));
     }
 }

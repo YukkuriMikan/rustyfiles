@@ -18,8 +18,8 @@ use gpui_kit::*;
 
 use crate::dock::{parts, parts_status};
 use crate::dock::size_pref::DockSizePref;
-use crate::settings::{self, DockAppsWhere, DockMagnify, Settings};
-use crate::settings_view::{button, card_body, dropdown, section, shell, sw, switch};
+use crate::settings::{self, DockAppsWhere, DockMagnify, DockMaximizedBackdrop, Settings};
+use crate::settings_view::{button, card_body, dropdown, dropdown_with_disabled, section, shell, sub, sw, switch};
 use crate::t;
 use crate::theme::Palette;
 
@@ -108,6 +108,8 @@ pub(crate) enum Control {
     /// The size slider (`dock::size_slider`, which writes the field itself): the setter is what ties the entry to its field in the tests.
     Size(fn(&Settings) -> DockSizePref, #[cfg_attr(not(test), allow(dead_code))] fn(&mut Settings, DockSizePref)),
     Magnify(fn(&Settings) -> DockMagnify, fn(&mut Settings, DockMagnify)),
+    /// Backdrop behind the Dock when a window is maximised and space is reserved (a dropdown); the setter ties the entry to its field in the tests while the live control uses [`Settings::set_dock_maximized_backdrop`].
+    MaximizedBackdrop(fn(&Settings) -> DockMaximizedBackdrop, #[cfg_attr(not(test), allow(dead_code))] fn(&mut Settings, DockMaximizedBackdrop)),
     /// Which dock shows which running app (a dropdown).
     AppsWhere(fn(&Settings) -> DockAppsWhere, fn(&mut Settings, DockAppsWhere)),
     /// The left island's search (a dropdown).
@@ -205,6 +207,36 @@ pub(crate) fn entries() -> Vec<Entry> {
             t!("Pencereler dock'un altına girmesin"),
             Some(t!("Büyütülmüş pencereler dock'un üstünde durur. Kapalıyken dock yalnızca pencerelerin üstünde yüzer.")),
             Control::Switch(|s| s.dock_reserve, |s, v| s.dock_reserve = v),
+        ),
+        e(
+            "dock-maximized-backdrop",
+            "dock_maximized_backdrop",
+            General,
+            dock,
+            L::Layers,
+            t!("Büyütülmüş pencerede dock arka planı"),
+            Some(t!("Pencereler dock'un altına girmediğinde büyütülmüş bir pencere varken dock adalarının arkasına tam genişlikte bir şerit koyar.")),
+            Control::MaximizedBackdrop(|s| s.dock_maximized_backdrop, |s, v| s.dock_maximized_backdrop = v),
+        ),
+        e(
+            "dock-backdrop-always",
+            "dock_backdrop_always",
+            General,
+            dock,
+            L::Layers,
+            t!("Her zaman tek çubuk"),
+            Some(t!("Bir arka plan biçimi seçiliyken büyütülmüş pencere olmasa bile dock'un arkasında tam genişlikte çubuk hep kalır (tam ekranda ve otomatik gizlenince yine gizlenir).")),
+            Control::Switch(|s| s.dock_backdrop_always, |s, v| s.dock_backdrop_always = v),
+        ),
+        e(
+            "dock-taskbar-fully-hidden",
+            "shell_taskbar_fully_hidden",
+            General,
+            dock,
+            L::PanelBottom,
+            t!("Windows görev çubuğu tamamen gizli kalsın"),
+            Some(t!("İmleç ekranın kenarına gelince Windows görev çubuğu çıkmaz. Kapalıyken Windows'un otomatik gizlemesi açılır ve görev çubuğu kenarda belirebilir.")),
+            Control::Switch(|s| s.shell_taskbar_fully_hidden, |s, v| s.shell_taskbar_fully_hidden = v),
         ),
         e(
             "dock-position",
@@ -426,6 +458,16 @@ pub(crate) fn entries() -> Vec<Entry> {
             Some(t!("Çalışan bir uygulamanın Dock simgesi üzerinde fare tekerleğini çevirmek yalnızca o uygulamanın sesini açar ya da kısar; düzey simgenin üzerinde kısa süre gösterilir. Henüz ses çalmamış bir uygulamada değişen bir şey olmaz.")),
             Control::Switch(|s| s.dock_scroll_volume, |s, v| s.dock_scroll_volume = v),
         ),
+        e(
+            "dock-switcher-hover-selects",
+            "dock_switcher_hover_selects",
+            General,
+            dock,
+            L::MousePointer,
+            t!("Alt+Tab'da fare kartı seçsin"),
+            Some(t!("Alt+Tab açıkken fareyle üzerine gelinen kart seçilir ve Alt bırakılınca o pencereye geçilir. Kapalıyken fare kartı yalnızca aydınlatır, seçim tuşlarda kalır.")),
+            Control::Switch(|s| s.dock_switcher_hover_selects, |s, v| s.dock_switcher_hover_selects = v),
+        ),
         // (the name of the setting is still `dock_start_grow`: it was the Start panel's, and now every panel's)
         e(
             "dock-start-grow",
@@ -499,6 +541,16 @@ pub(crate) fn entries() -> Vec<Entry> {
             t!("Simge üzerinde pencere önizlemesi"),
             Some(t!("Dock'taki çalışan bir uygulamanın simgesinde fareyi bir an bekletince, o uygulamanın pencereleri canlı küçük resimlerle üstte görünür: pencereye tıklayınca öne gelir, x pencereyi kapatmasını ister.")),
             Control::Switch(|s| s.dock_hover_previews, |s, v| s.dock_hover_previews = v),
+        ),
+        e(
+            "dock-preview-middle-close",
+            "dock_preview_middle_close",
+            Middle,
+            dock,
+            L::X,
+            t!("Önizlemede orta tıkla pencereyi kapat"),
+            Some(t!("Pencere önizlemesinde bir pencerenin üzerine farenin orta tuşuyla (tekerlek) tıklamak, Windows görev çubuğundaki gibi o pencereyi kapatmasını ister.")),
+            Control::Switch(|s| s.dock_preview_middle_close, |s, v| s.dock_preview_middle_close = v),
         ),
         e(
             "dock-app-menu",
@@ -584,6 +636,16 @@ pub(crate) fn entries() -> Vec<Entry> {
             Control::Switch(|s| s.dock_own_control_centre, |s, v| s.dock_own_control_centre = v),
         ),
         e(
+            "dock-volume-preview-sound",
+            "dock_volume_preview_sound",
+            Right,
+            dock,
+            L::Volume1,
+            t!("Ses değişince örnek ses çal"),
+            Some(t!("Denetim merkezinde ses düzeyi değiştirilince Windows'un varsayılan uyarı sesi yeni düzeyde bir kez çalar.")),
+            Control::Switch(|s| s.dock_volume_preview_sound, |s, v| s.dock_volume_preview_sound = v),
+        ),
+        e(
             "dock-own-cal",
             "dock_own_calendar",
             Right,
@@ -662,7 +724,14 @@ pub(crate) fn page(p: &Palette, s: &Settings, size_slider: Option<AnyElement>) -
     for (sec, rows) in grouped(&entries()) {
         crate::settings_view::part_at(out.len(), sec.sub());
         out.push(section(p, sec.title_at(s.dock_position)));
-        for e in rows {
+        let mut rows = rows.into_iter().peekable();
+        while let Some(e) = rows.next() {
+            // the backdrop mode and "always one bar" are coupled (issue 984): draw them together inside one card
+            if e.field == "dock_maximized_backdrop" && rows.peek().is_some_and(|next| next.field == "dock_backdrop_always") {
+                let always = rows.next().unwrap();
+                out.push(backdrop_card(p, s, &e, &always));
+                continue;
+            }
             let slider = if matches!(e.control, Control::Size(..)) { size_slider.take() } else { None };
             out.push(row(p, s, &e, slider));
             // the parts the file holds off, in one line with its button, right under the one switch
@@ -689,6 +758,21 @@ pub(crate) fn page(p: &Palette, s: &Settings, size_slider: Option<AnyElement>) -
         }
     }
     out
+}
+
+/// The maximized-backdrop dropdown and its "always one bar" switch inside one card so the two coupled settings stay visually paired;
+/// both `card_body` and `sub` note their texts for Settings search.
+fn backdrop_card(p: &Palette, s: &Settings, backdrop: &Entry, always: &Entry) -> AnyElement {
+    let live = backdrop.state(s) == RowState::Live && always.state(s) == RowState::Live;
+    let backdrop_ctrl = if live { live_control(p, s, backdrop) } else { inert_control(p, s, backdrop) };
+    let always_ctrl = if live { sw(always.id, p, s.dock_backdrop_always, Settings::set_dock_backdrop_always) } else { inert_control(p, s, always) };
+    let top = card_body(p, backdrop.icon, backdrop.title.into(), backdrop.desc.map(Into::into), Some(backdrop_ctrl));
+    let bottom = sub(p, always.title, always.desc, always_ctrl);
+    let inner = v_flex().child(top).child(div().h(px(1.)).bg(p.divider)).child(bottom);
+    shell(p)
+        .child(if live { inner } else { inner.opacity(0.55) })
+        .when(!live, |d| d.child(note_line(p, backdrop.needs.reason(), false)))
+        .into_any_element()
 }
 
 fn row(p: &Palette, s: &Settings, e: &Entry, slider: Option<AnyElement>) -> AnyElement {
@@ -797,13 +881,36 @@ fn magnify_choices() -> Vec<(DockMagnify, String)> {
     vec![(DockMagnify::Off, t!("Kapalı").into()), (DockMagnify::Subtle, t!("Hafif").into()), (DockMagnify::Full, t!("Tam").into())]
 }
 
+fn maximized_backdrop_choices() -> Vec<(DockMaximizedBackdrop, String)> {
+    vec![
+        (DockMaximizedBackdrop::Off, t!("Kapalı").into()),
+        (DockMaximizedBackdrop::MergeBar, t!("Birleşik cam çubuk").into()),
+        (DockMaximizedBackdrop::Blur, t!("Bulanık (Acrylic)").into()),
+        (DockMaximizedBackdrop::Solid, t!("Düz şerit").into()),
+    ]
+}
+
 /// The working control of an entry.
 fn live_control(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
     match e.control {
-        Control::Switch(get, set) => sw(e.id, p, get(s), set),
+        Control::Switch(get, set) => {
+            let set: fn(&mut Settings, bool) = if e.field == "dock_backdrop_always" { Settings::set_dock_backdrop_always } else { set };
+            sw(e.id, p, get(s), set)
+        }
         // (the slider is built by `dock::size_slider` and handed to `page`; with none the row shows the value)
         Control::Size(..) => inert_control(p, s, e),
         Control::Magnify(get, set) => dropdown(e.id, p, get(s), magnify_choices(), set),
+        Control::MaximizedBackdrop(get, _) => {
+            let always = s.dock_backdrop_always;
+            dropdown_with_disabled(
+                e.id,
+                p,
+                get(s),
+                maximized_backdrop_choices(),
+                move |v| !v.allowed_when_always(always),
+                Settings::set_dock_maximized_backdrop,
+            )
+        }
         Control::Pick(get, set, choices) => dropdown(e.id, p, get(s), choices(), set),
         Control::AppsWhere(get, set) => dropdown(e.id, p, get(s), apps_where_choices(), set),
         Control::Search(get, set) => dropdown(e.id, p, get(s), search_choices(), set),
@@ -893,6 +1000,7 @@ fn inert_control(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
         }
         Control::Size(get, _) => label(get(s).percent_text(crate::i18n::is_tr())),
         Control::Magnify(get, _) => label(magnify_choices().into_iter().find(|(v, _)| *v == get(s)).map(|(_, l)| l).unwrap_or_default()),
+        Control::MaximizedBackdrop(get, _) => label(maximized_backdrop_choices().into_iter().find(|(v, _)| *v == get(s)).map(|(_, l)| l).unwrap_or_default()),
         Control::Pick(get, _, choices) => label(choices().into_iter().find(|(v, _)| *v == get(s)).map(|(_, l)| l).unwrap_or_else(|| get(s).to_string())),
         Control::AppsWhere(get, _) => label(apps_where_choices().into_iter().find(|(v, _)| *v == get(s)).map(|(_, l)| l).unwrap_or_default()),
         Control::Search(get, _) => label(search_choices().into_iter().find(|(v, _)| *v == get(s)).map(|(_, l)| l).unwrap_or_default()),
@@ -925,10 +1033,11 @@ mod tests {
     use std::collections::HashSet;
 
     // (not `super::*`: the glob of gpui_kit up there brings a `test` of its own that would shadow `#[test]`)
-    use super::{Control, Entry, Needs, RowState, Section, apps_where_choices, city_line, entries, grouped, intro, magnify_choices, search_choices, while_turkish};
+    use super::{Control, Entry, Needs, RowState, Section, apps_where_choices, city_line, entries, grouped, intro, magnify_choices, maximized_backdrop_choices, page, search_choices, while_turkish};
     use crate::dock::parts::{self, Part};
     use crate::dock::size_pref::DockSizePref;
     use crate::settings::Settings;
+    use crate::theme::Palette;
 
     #[test]
     fn ids_and_fields_are_unique() {
@@ -1025,10 +1134,10 @@ mod tests {
         assert_eq!(secs, Section::ALL.to_vec(), "an empty section would be a heading with nothing under it");
         // the sections hold what the page promises
         let ids = |sec: Section| g.iter().find(|(s, _)| *s == sec).map(|(_, v)| v.iter().map(|e| e.field).collect::<Vec<_>>()).unwrap();
-        assert_eq!(ids(Section::General), ["dock_enabled", "dock_reserve", "dock_position", "dock_size", "dock_side_tall", "dock_autohide", "dock_autohide_windows", "dock_autohide_delay", "dock_autohide_slide", "dock_opaque", "dock_adaptive_tone", "dock_performance", "dock_show_desktop", "dock_tray_compact", "dock_pins_left", "dock_labels", "dock_tray_two_rows", "dock_all_monitors", "dock_magnify", "dock_lively", "dock_lock_icons", "dock_corner_radius", "dock_preview_size", "dock_scroll_volume", "dock_start_grow"]);
+        assert_eq!(ids(Section::General), ["dock_enabled", "dock_reserve", "dock_maximized_backdrop", "dock_backdrop_always", "shell_taskbar_fully_hidden", "dock_position", "dock_size", "dock_side_tall", "dock_autohide", "dock_autohide_windows", "dock_autohide_delay", "dock_autohide_slide", "dock_opaque", "dock_adaptive_tone", "dock_performance", "dock_show_desktop", "dock_tray_compact", "dock_pins_left", "dock_labels", "dock_tray_two_rows", "dock_all_monitors", "dock_magnify", "dock_lively", "dock_lock_icons", "dock_corner_radius", "dock_preview_size", "dock_scroll_volume", "dock_switcher_hover_selects", "dock_start_grow"]);
         assert_eq!(ids(Section::Left), ["dock_own_start", "dock_start_main_only", "dock_start_recommended", "dock_search", "dock_search_hypersearch", "dock_weather_city"]);
-        assert_eq!(ids(Section::Middle), ["dock_hover_previews", "dock_app_menu", "dock_thin_when_maximized", "dock_apps_where", "dock_hide_places", "dock_running_divider", "dock_app_badges", "dock_ignored_apps"]);
-        assert_eq!(ids(Section::Right), ["dock_own_control_centre", "dock_own_calendar", "dock_calendar_url", "dock_own_notifications", "dock_battery_level", "dock_clock_seconds"]);
+        assert_eq!(ids(Section::Middle), ["dock_hover_previews", "dock_preview_middle_close", "dock_app_menu", "dock_thin_when_maximized", "dock_apps_where", "dock_hide_places", "dock_running_divider", "dock_app_badges", "dock_ignored_apps"]);
+        assert_eq!(ids(Section::Right), ["dock_own_control_centre", "dock_volume_preview_sound", "dock_own_calendar", "dock_calendar_url", "dock_own_notifications", "dock_battery_level", "dock_clock_seconds"]);
     }
 
     #[test]
@@ -1093,8 +1202,9 @@ mod tests {
     fn change_once(e: &Entry, s: &mut Settings) {
         match e.control {
             Control::Switch(get, set) => set(s, !get(s)),
-            Control::Size(get, set) => set(s, DockSizePref::at_position((get(s).position() + 1) % 16)),
+            Control::Size(get, set) => set(s, DockSizePref::at_position((get(s).position() + 1) % (rf_win::dock::size_live::POSITIONS + 1))),
             Control::Magnify(get, set) => set(s, magnify_choices().into_iter().map(|(v, _)| v).find(|v| *v != get(s)).unwrap()),
+            Control::MaximizedBackdrop(get, set) => set(s, maximized_backdrop_choices().into_iter().map(|(v, _)| v).find(|v| *v != get(s)).unwrap()),
             Control::Pick(get, set, choices) => set(s, choices().into_iter().map(|(v, _)| v).find(|v| *v != get(s)).unwrap()),
             Control::AppsWhere(get, set) => set(s, apps_where_choices().into_iter().map(|(v, _)| v).find(|v| *v != get(s)).unwrap()),
             Control::Search(get, set) => set(s, search_choices().into_iter().map(|(v, _)| v).find(|v| *v != get(s)).unwrap()),
@@ -1154,6 +1264,9 @@ mod tests {
             for (_, l) in magnify_choices() {
                 assert!(has(&l), "{l}");
             }
+            for (_, l) in maximized_backdrop_choices() {
+                assert!(has(&l), "{l}");
+            }
             for (_, l) in apps_where_choices() {
                 assert!(has(&l), "{l}");
             }
@@ -1194,5 +1307,23 @@ mod tests {
             assert_eq!(city_line("  Erzincan "), "Erzincan");
             assert!(!city_line("   ").is_empty() && city_line("   ") != "   ");
         });
+    }
+
+    #[test]
+    fn backdrop_dropdown_and_always_switch_share_one_card() {
+        let all = entries();
+        let at = all.iter().position(|e| e.field == "dock_maximized_backdrop").expect("backdrop entry");
+        let next = all.get(at + 1).expect("entry after backdrop");
+        assert_eq!(next.field, "dock_backdrop_always", "always switch must follow backdrop dropdown");
+        assert_eq!(all[at].section, next.section, "paired entries must be in the same section");
+        let p = Palette::light();
+        let s = Settings { dock_enabled: true, ..Default::default() };
+        let sections = grouped(&all).len();
+        let extras = usize::from(parts::held_off_line(&s).is_some()) + crate::dock::weather_card::cards(&p, &s).len() + 2;
+        let ungrouped = 1 + sections + all.len() + extras;
+        assert_eq!(page(&p, &s, None).len(), ungrouped - 1, "dock_maximized_backdrop and dock_backdrop_always must share one card");
+        let off = Settings { dock_enabled: false, ..Default::default() };
+        let off_extras = usize::from(parts::held_off_line(&off).is_some()) + crate::dock::weather_card::cards(&p, &off).len() + 2;
+        assert_eq!(page(&p, &off, None).len(), 1 + sections + all.len() + off_extras - 1);
     }
 }

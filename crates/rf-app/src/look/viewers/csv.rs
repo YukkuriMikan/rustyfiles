@@ -7,7 +7,7 @@ use gpui_kit::*;
 
 use crate::look::viewer::{Prepared, Probe, Viewer};
 
-const EXTENSIONS: &[&str] = &["csv", "tsv"];
+const EXTENSIONS: &[&str] = &["csv", "tsv", "tab", "psv"];
 const ROWS_MAX: usize = 2000;
 const READ_MAX: u64 = 16 << 20;
 

@@ -83,6 +83,10 @@ impl MonId {
 pub struct Prefs {
     /// Keep other windows from going under the dock (the application desktop toolbar).
     pub reserve: bool,
+    /// Backdrop strip behind the Dock while a window is maximised and space is reserved.
+    pub maximized_backdrop: crate::settings::DockMaximizedBackdrop,
+    /// Keep the chosen backdrop strip active even without a maximised window (issue 984).
+    pub backdrop_always: bool,
     pub position: DockEdge,
     /// The weather city, trimmed. Empty: no weather from a city.
     pub city: String,
@@ -116,6 +120,8 @@ impl Prefs {
     pub fn of(s: &Settings) -> Prefs {
         Prefs {
             reserve: s.dock_reserve,
+            maximized_backdrop: s.dock_maximized_backdrop,
+            backdrop_always: s.dock_backdrop_always,
             position: s.dock_position.edge(),
             city: s.dock_weather_city.trim().to_string(),
             location: s.dock_weather_location,
@@ -707,8 +713,8 @@ pub fn frame_palette(glass: &RefCell<IslandGlass>, window: &mut Window) -> (Pale
     let now = backdrop::now_ms();
     let (pal, settled, fallback) = {
         let g = glass.borrow();
-        // (a solid island paints its own fill like one whose glass is not running)
-        (g.palette(now), g.tone_settled(now), g.fallback() || g.plain())
+        // (a solid island paints its own fill like one whose glass is not running, unless handed off to a unified merged bar)
+        (g.palette(now), g.tone_settled(now), !g.merged() && (g.fallback() || g.plain()))
     };
     if !settled {
         window.request_animation_frame();
@@ -899,6 +905,7 @@ pub fn request_layout(cx: &mut App) {
     super::thin::layout_applied(cx);
     // the corners follow the monitors, and the taskbar's hide
     super::corners::refresh(cx);
+    super::band_backdrop::refresh(cx);
 }
 
 /// A middle island's frame of the animation: where its glass is inside its window (device px) and which parts of the window take the
@@ -964,6 +971,191 @@ fn apply_visibility(mon: MonId, cx: &mut App) {
     }
     // (a full-screen program takes the screen's corners too)
     super::corners::refresh(cx);
+    super::band_backdrop::refresh(cx);
+}
+
+/// Per-monitor inputs for the maximised-dock backdrop animator (`band_backdrop.rs`).
+/// Returns `None` when the host is missing or the backdrop setting is `Off` so `refresh` can retract cleanly (issue 1065).
+pub(super) fn backdrop_inputs(cx: &App) -> Option<Vec<super::band_backdrop::MonInput>> {
+    let host = cx.try_global::<Host>()?;
+    let style = match host.prefs.maximized_backdrop {
+        crate::settings::DockMaximizedBackdrop::Off => return None,
+        crate::settings::DockMaximizedBackdrop::MergeBar => rf_win::dock::band_backdrop::Style::MergeBar,
+        crate::settings::DockMaximizedBackdrop::Blur => rf_win::dock::band_backdrop::Style::Blur,
+        crate::settings::DockMaximizedBackdrop::Solid => rf_win::dock::band_backdrop::Style::Solid,
+    };
+    let always = host.prefs.backdrop_always;
+    let read_pending = !always && super::thin::is_read_pending(cx);
+    let dark = cx.try_global::<Env>().is_none_or(|e| e.dark);
+    let edge = host.prefs.position;
+    let glass_avail = crate::settings::glass_available();
+    let use_glass = match style {
+        rf_win::dock::band_backdrop::Style::MergeBar => !host.prefs.opaque && glass_avail,
+        rf_win::dock::band_backdrop::Style::Blur => glass_avail,
+        rf_win::dock::band_backdrop::Style::Solid => false,
+    };
+    let mons = host.docks
+        .iter()
+        .filter_map(|d| {
+            let hwnds: Vec<isize> = d.placed.iter().map(|p| p.hwnd).collect();
+            let behind_hwnd = rf_win::dock::band_backdrop::lowest_island(&hwnds);
+            let middle_hwnd = d.placed_of(Kind::Middle).map_or(0, |p| p.hwnd);
+            let (mon, area) = host.area_of(d).unwrap_or((d.monitor, d.monitor.rect));
+            let (scale, size) = host.scale_size_of(d)?;
+            let unit = rf_win::dock::size::unit(scale, size);
+            let fallback = rf_win::dock::thin::reserved_thickness(unit, super::thin::band_is_thin_on(d.id, cx));
+            let band = rf_win::dock::band_backdrop::band_rect(area, mon.work, edge, fallback);
+            let maximized = !always && super::thin::is_maximized_on(d.id, cx);
+            let wanted = rf_win::dock::band_backdrop::wanted(host.prefs.reserve, host.prefs.autohide, d.fullscreen, d.tucked, maximized, always);
+            let rest_side = |kind: Kind| {
+                let g = d.geo?.glass(kind);
+                Some(layout::edge_axes(lowered_rect(layout::edge_axes(g, edge), d.side_drop), edge))
+            };
+            let left_glass = rest_side(Kind::Left);
+            let sq = super::thin::squeeze(d.id, cx);
+            let middle_glass = d.geo.map(|g| {
+                let raw = layout::edge_axes(g.glass(Kind::Middle), edge);
+                let cur_h = if sq.is_full() {
+                    raw.height()
+                } else {
+                    rf_win::dock::thin::glass_height_px(&sq, unit, raw.height() as f32).round() as i32
+                };
+                let drop = (raw.height() - cur_h).max(0);
+                layout::edge_axes(lowered_rect(raw, drop), edge)
+            });
+            let right_glass = rest_side(Kind::Right);
+            let left_win = d.geo.map(|g| g.placement(Kind::Left).window);
+            let middle_win = d.geo.map(|g| g.placement(Kind::Middle).window);
+            let right_win = d.geo.map(|g| g.placement(Kind::Right).window);
+            let radius_px = super::backdrop::radius_px(unit);
+            let effective_dark = if use_glass && style == rf_win::dock::band_backdrop::Style::MergeBar {
+                d.placed_of(Kind::Middle).map_or(dark, |p| p.glass.borrow().dark())
+            } else {
+                dark
+            };
+            Some(super::band_backdrop::MonInput {
+                mon: d.id,
+                wanted,
+                read_pending,
+                style,
+                dark: effective_dark,
+                use_glass,
+                edge,
+                band,
+                left_glass,
+                middle_glass,
+                right_glass,
+                left_win,
+                middle_win,
+                right_win,
+                radius_px,
+                behind_hwnd,
+                middle_hwnd,
+            })
+        })
+        .collect();
+    Some(mons)
+}
+
+/// Applies per-island HyperGlass shader effects (progressive pixel-by-pixel clip rects during `MergeBar`)
+/// and per-island backdrop tone locks (`[Left, Middle, Right]`).
+pub(super) fn sync_island_effects(
+    states: &[(
+        MonId,
+        rf_win::glass::GlassEffects,
+        rf_win::glass::GlassEffects,
+        rf_win::glass::GlassEffects,
+        [Option<bool>; 3],
+    )],
+    cx: &mut App,
+) {
+    let mut tone_changed = false;
+    if let Some(host) = cx.try_global::<Host>() {
+        let now = backdrop::now_ms();
+        for d in &host.docks {
+            let (l_fx, m_fx, r_fx, tone_locks) = states
+                .iter()
+                .find(|(id, ..)| *id == d.id)
+                .map_or(
+                    (Default::default(), Default::default(), Default::default(), [None; 3]),
+                    |&(_, l, m, r, locks)| (l, m, r, locks),
+                );
+            for p in &d.placed {
+                let (fx, lock) = match p.kind {
+                    Kind::Left => (l_fx, tone_locks[0]),
+                    Kind::Middle => (m_fx, tone_locks[1]),
+                    Kind::Right => (r_fx, tone_locks[2]),
+                };
+                let mut g = p.glass.borrow_mut();
+                g.set_effects(fx);
+                tone_changed |= g.set_backdrop_dark(lock, now);
+            }
+        }
+    }
+    if tone_changed {
+        crate::shell::cover::refresh_dock_windows(cx);
+    }
+}
+
+/// Opens the Dock's own right-click menu (same as Shift+Right-Click on an island) when the user right-clicks anywhere on the
+/// maximised backdrop strip (`Blur`, `Solid`, or `MergeBar`).
+pub(super) fn open_backdrop_menu(mon: MonId, screen_x: i32, screen_y: i32, cx: &mut App) {
+    let Some((kind, glass)) = cx.try_global::<Host>().and_then(|host| {
+        let d = host.dock(mon)?;
+        let p = d.placed_of(Kind::Middle).or_else(|| d.placed.first())?;
+        Some((p.kind, p.glass.clone()))
+    }) else {
+        return;
+    };
+    let anchor = if vertical(cx) { screen_y } else { screen_x };
+    super::island_menu::open(
+        super::island_menu::MenuRequest {
+            kind,
+            spot: super::island_menu::Spot::Glass,
+            mon,
+            offered: Vec::new(),
+            tray: false,
+            anchor_x: anchor as f32,
+            glass,
+        },
+        cx,
+    );
+}
+
+/// Applies per-island merged hand-off states (`(mon, left, middle, right)`) from `band_backdrop.rs` (used for solid-mode fallback).
+/// Any monitor not listed is released.
+pub(super) fn sync_merged_islands(states: &[(MonId, bool, bool, bool)], cx: &mut App) {
+    let mut changed = false;
+    if let Some(host) = cx.try_global::<Host>() {
+        for d in &host.docks {
+            let (hl, hm, hr) = states.iter().find(|(id, ..)| *id == d.id).map_or((false, false, false), |&(_, l, m, r)| (l, m, r));
+            for p in &d.placed {
+                let want = match p.kind {
+                    Kind::Left => hl,
+                    Kind::Middle => hm,
+                    Kind::Right => hr,
+                };
+                changed |= p.glass.borrow_mut().set_merged(want);
+            }
+        }
+    }
+    if changed {
+        cx.refresh_windows();
+    }
+}
+
+/// Immediately polls every island's adaptive tone (called when a Solid backdrop finishes retracting so the tint updates right away
+/// instead of waiting up to `TONE_EVERY`).
+pub(super) fn poll_tones_now(cx: &mut App) {
+    let Some(host) = cx.try_global::<Host>() else { return };
+    let now = backdrop::now_ms();
+    let mut changed = false;
+    for p in host.docks.iter().flat_map(|d| &d.placed) {
+        changed |= p.glass.borrow_mut().poll_tone(now);
+    }
+    if changed {
+        crate::shell::cover::refresh_dock_windows(cx);
+    }
 }
 
 /// The monitors whose bottom corners are ours now (see `rf_win::dock::corners`): each as `(dock id, monitor rect, DPI scale)`. An
@@ -1010,6 +1202,7 @@ fn publish_env(scale: f32, cx: &mut App) {
     }
     if changed {
         cx.refresh_windows();
+        super::band_backdrop::refresh(cx);
     }
 }
 
@@ -1209,6 +1402,7 @@ fn sync_docks(cx: &mut App) -> Vec<MonId> {
     // the middle islands show the apps their monitor's rule asks for: the set of docks changed
     refresh_apps(cx);
     super::corners::refresh(cx);
+    super::band_backdrop::refresh(cx);
     moved
 }
 
@@ -1678,18 +1872,54 @@ fn autohide_step(cx: &mut App) -> bool {
     true
 }
 
+fn wake_glass_poll(cx: &mut App) {
+    cx.spawn(async move |cx| {
+        for _ in 0..40 {
+            cx.background_executor().timer(Duration::from_millis(30)).await;
+            let keep_going = cx.update(|cx| {
+                let Some(host) = cx.try_global::<Host>() else { return false };
+                let now = host.now_ms();
+                let mut changed = false;
+                let mut all_settled = true;
+                for p in host.docks.iter().flat_map(|d| &d.placed) {
+                    let mut g = p.glass.borrow_mut();
+                    changed |= g.tick(now);
+                    all_settled &= g.settled();
+                }
+                if changed {
+                    crate::shell::cover::refresh_dock_windows(cx);
+                }
+                !all_settled
+            });
+            if !keep_going {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
 /// The "solid background" switch changed (issue 113): every island's glass goes away or comes back, and the islands paint again.
+/// The glass changes first and the windows are asked to paint after it, so `frame_palette` never paints the stale opposite state
+/// (PR 1423); both from a task of the message loop, as every glass call here is made (see the module docs: letting go of the glass
+/// engine and attaching it again restyle the window, and inside an update of the app GPUI could not take the messages that brings).
 fn apply_opaque(cx: &mut App) {
     let Some(host) = cx.try_global::<Host>() else { return };
     let on = host.prefs.opaque;
     super::look::set_plain(on);
     let glasses: Vec<Rc<RefCell<IslandGlass>>> = host.docks.iter().flat_map(|d| d.placed.iter().map(|p| p.glass.clone())).collect();
-    on_message_loop(cx, move || {
+    cx.spawn(async move |cx| {
         for g in glasses {
             g.borrow_mut().set_plain(on);
         }
-    });
-    cx.refresh_windows();
+        let _ = cx.update(|cx| {
+            crate::shell::cover::refresh_dock_windows(cx);
+            if !on {
+                wake_glass_poll(cx);
+            }
+        });
+    })
+    .detach();
 }
 
 fn hidden_for_fullscreen(told: bool, peek_until: Option<Instant>, now: Instant) -> bool {
@@ -1953,9 +2183,10 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
     }
     // the thin dock follows its switch (see thin.rs)
     super::thin::on_settings(cx);
-    cx.refresh_windows();
+    crate::shell::cover::refresh_dock_windows(cx);
     // (the taskbar's hide may just have been switched: the slow watch would see it too)
     super::corners::refresh(cx);
+    super::band_backdrop::on_settings(cx);
 }
 
 /// Does the pieces of work a [`Redo`] lists, in the order `Redo::steps` gives them (so what the dock does while a slider is dragged,
@@ -2035,6 +2266,7 @@ pub fn shutdown(cx: &mut App) {
     }
     super::corners::stop(cx);
     super::bin_feed::stop(cx);
+    super::band_backdrop::stop(cx);
     let mut host = cx.remove_global::<Host>();
     // the news the Settings page read about the parts goes with the dock
     super::parts_status::stop();
@@ -2078,6 +2310,8 @@ fn open_island<V: Render + 'static>(
     let (x, y, w, h) = plan::logical(rect, scale);
     let opts = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(x), px(y)), size(px(w), px(h))))),
+        // Allow compact/scaled islands (e.g. 50% side islands) to shrink below Windows' default SM_CXMINTRACK / SM_CYMINTRACK.
+        window_min_size: Some(size(px(1.0), px(1.0))),
         display_id: display,
         titlebar: None,
         focus: false,
@@ -2244,8 +2478,10 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
     super::corners::start(cx);
     // the Recycle Bin's icon follows the bin
     super::bin_feed::start(cx);
-    // the thin dock (the setting's switch; nothing runs when it is off)
+    // the thin dock first so `ThinHost` is ready before `band_backdrop::start` reads its state (issue 1065)
     super::thin::start(cx);
+    // the full-edge backdrop strip behind the Dock (nothing runs while the setting is off)
+    super::band_backdrop::start(cx);
     // The other programs' tray icons (nothing at all without a tray source: see tray_source.rs). After the setup job above has been queued:
     // the strip asks for a wider right island at once, and that placement must come after the first one, which was worked out for the
     // island without a strip and would otherwise be the last word.
@@ -2456,7 +2692,7 @@ mod tests {
     }
 
     fn prefs(reserve: bool, city: &str) -> Prefs {
-        Prefs { reserve, position: rf_win::dock::layout::DockEdge::Bottom, city: city.into(), location: false, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, pins_left: false, side_tall: false, status: Default::default(), search: Default::default(), start_main_only: false, autohide: false, opaque: false, radius: 24 }
+        Prefs { reserve, maximized_backdrop: Default::default(), backdrop_always: false, position: rf_win::dock::layout::DockEdge::Bottom, city: city.into(), location: false, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, pins_left: false, side_tall: false, status: Default::default(), search: Default::default(), start_main_only: false, autohide: false, opaque: false, radius: 24 }
     }
 
     #[test]

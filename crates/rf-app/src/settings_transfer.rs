@@ -136,6 +136,8 @@ pub fn apply_import(text: String, dialogs: Option<bool>, take_programs: bool, cx
                 s.git_path = old.git_path.clone();
                 s.ide_path = old.ide_path.clone();
                 s.terminal_path = old.terminal_path.clone();
+                // (the profile goes with its terminal)
+                s.terminal_profile = old.terminal_profile.clone();
                 s.text_editor_path = old.text_editor_path.clone();
                 s.open_rules = old.open_rules.clone();
                 s.toolbar_commands = old.toolbar_commands.clone();

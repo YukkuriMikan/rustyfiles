@@ -106,6 +106,50 @@ pub fn clear() {
     }
 }
 
+/// The largest part of the icon's side a badge may cover. On the taskbar a 16 px badge sits on a 24 px button icon (two thirds);
+/// a little more is allowed here so that a 16 px badge is drawn twice its size on a 44 px icon, the dock's at 100 %.
+pub const MAX_SHARE: f32 = 0.75;
+
+/// The part of the icon's side a badge is reduced to when its picture is larger than [`MAX_SHARE`] allows even at its own size.
+pub const REDUCED_SHARE: f32 = 2.0 / 3.0;
+
+/// The most a badge's pixels are repeated by. Twice reads well (a 16 px count on the 44 px icon); three and four times, on an icon
+/// grown under the pointer, the digits turned into blocks that could not be read (seen on the user's screen), so a grown icon keeps
+/// the badge at twice its pixels.
+pub const MAX_FACTOR: u32 = 2;
+
+/// How a badge whose picture is `src` px is drawn on an icon `icon_px` device px wide: `(factor, side)`. A program sends a small
+/// picture (16 px at 100 %, the taskbar's size), and a picture stretched by a part of a pixel is blurred all over by the sampling,
+/// the digits most of all; so its pixels are repeated a whole number of times, as many as fit into [`MAX_SHARE`] of the icon, and the
+/// badge is drawn at exactly that many device px: sharp at any dock size. `factor` 0: the picture is larger than the room at its own
+/// size and is reduced to `side` px (only a large badge on a small icon). `available` is the largest factor a picture was made for.
+pub fn drawn(src: u32, icon_px: f32, available: u32) -> (u32, f32) {
+    if src == 0 || !icon_px.is_finite() || icon_px <= 0.0 {
+        return (1, src as f32);
+    }
+    let fits = (icon_px * MAX_SHARE / src as f32).floor() as u32;
+    if fits == 0 {
+        return (0, (icon_px * REDUCED_SHARE).round().max(1.0));
+    }
+    let k = fits.min(available.max(1));
+    (k, (k * src) as f32)
+}
+
+/// The picture with every pixel repeated `k` times across and down (no new colours: the edges stay as sharp as the original's).
+/// `None` when that would be larger than a kept picture may be.
+pub fn repeated(p: &IconBitmap, k: u32) -> Option<IconBitmap> {
+    let (w, h) = (p.width.checked_mul(k)?, p.height.checked_mul(k)?);
+    let mut out = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        let row = ((y / k) * p.width * 4) as usize;
+        for x in 0..w {
+            let o = row + ((x / k) * 4) as usize;
+            out.extend_from_slice(p.bgra.get(o..o + 4)?);
+        }
+    }
+    IconBitmap::new(w, h, out)
+}
+
 /// The badge of the first of `windows` that has one.
 pub fn of(windows: &[isize]) -> Option<Badge> {
     let guard = BADGES.lock().unwrap_or_else(|e| e.into_inner());
@@ -145,6 +189,47 @@ mod tests {
         assert!(!apply(&mut b, 10, None, 4, all), "taken away again: nothing new");
         assert!(!apply(&mut b, 0, Some(pic()), 5, all), "no window, no badge");
         assert!(b.is_empty());
+    }
+
+    #[test]
+    fn a_badge_is_drawn_at_a_whole_multiple_of_its_pixels() {
+        // a 16 px badge: once on the small dock's 37 px icon, twice on 44 px (100 %), more on a grown icon
+        assert_eq!(drawn(16, 37.0, 4), (1, 16.0));
+        assert_eq!(drawn(16, 44.0, 4), (2, 32.0));
+        assert_eq!(drawn(16, 53.0, 4), (2, 32.0));
+        assert_eq!(drawn(16, 88.0, 4), (4, 64.0));
+        // never more than a picture was made for
+        assert_eq!(drawn(16, 200.0, 4), (4, 64.0));
+        assert_eq!(drawn(16, 88.0, 2), (2, 32.0));
+        // at 200 % a program sends 32 px: once on the 88 px icon
+        assert_eq!(drawn(32, 88.0, 2), (2, 64.0));
+        assert_eq!(drawn(32, 60.0, 2), (1, 32.0));
+        for icon in [37.0f32, 44.0, 61.6, 88.0, 123.0] {
+            let (k, side) = drawn(16, icon, 4);
+            assert!(k >= 1 && side == (16 * k) as f32 && side <= icon * MAX_SHARE + 0.001, "{icon}: {k} {side}");
+        }
+    }
+
+    #[test]
+    fn a_badge_larger_than_the_room_is_reduced() {
+        assert_eq!(drawn(32, 37.0, 1), (0, 25.0), "two thirds of the icon");
+        assert_eq!(drawn(16, 0.0, 4), (1, 16.0), "no icon size: as it is");
+        assert_eq!(drawn(0, 44.0, 4), (1, 0.0));
+    }
+
+    #[test]
+    fn repeating_pixels_keeps_their_colours_and_places() {
+        let (a, b, c, d) = ([1, 2, 3, 255], [4, 5, 6, 128], [7, 8, 9, 0], [10, 11, 12, 255]);
+        let p = IconBitmap::new(2, 2, [a, b, c, d].concat()).unwrap();
+        let r = repeated(&p, 2).unwrap();
+        assert_eq!((r.width, r.height), (4, 4));
+        let px = |x: usize, y: usize| r.bgra[(y * 4 + x) * 4..(y * 4 + x) * 4 + 4].to_vec();
+        assert_eq!((px(0, 0), px(1, 1), px(2, 0), px(3, 1)), (a.to_vec(), a.to_vec(), b.to_vec(), b.to_vec()));
+        assert_eq!((px(0, 2), px(1, 3), px(2, 2), px(3, 3)), (c.to_vec(), c.to_vec(), d.to_vec(), d.to_vec()));
+        assert_eq!(repeated(&p, 1).unwrap().bgra, p.bgra, "once: the same picture");
+        let big = IconBitmap::new(16, 16, vec![0; 16 * 16 * 4]).unwrap();
+        assert!(repeated(&big, 4).is_some(), "64 px is kept");
+        assert!(repeated(&big, 5).is_none(), "80 px is beyond what is kept");
     }
 
     #[test]

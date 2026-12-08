@@ -1,4 +1,13 @@
 {
+"Rename with a slow second click": "Riemërto me një klikim të dytë të ngadaltë",
+"A click on the name of the item already selected starts renaming it, as in Finder.": "Një klikim mbi emrin e artikullit të zgjedhur nis riemërtimin e tij, si në Finder.",
+"Torrents and magnet links are downloaded with HyperDownload": "Torrentët dhe lidhjet magnet shkarkohen me HyperDownload",
+"HyperDownload is a free add-on of rustyfiles. Install it in Settings › Add-ons, then open the link again.": "HyperDownload është një shtesë falas e rustyfiles. Instalojeni te Cilësimet › Shtesat, pastaj hapeni lidhjen sërish.",
+"Open Add-ons": "Hap shtesat",
+"“%@” can’t be moved to the Trash because its volume doesn’t have one.": "“%@” nuk mund të zhvendoset te Koshi, sepse volumi i tij nuk ka një të tillë.",
+"%lld items can’t be moved to the Trash because their volume doesn’t have one.": "%lld artikuj nuk mund të zhvendosen te Koshi, sepse volumi i tyre nuk ka një të tillë.",
+"Do you want to delete them immediately? This can’t be undone.": "Doni t’i fshini menjëherë? Kjo nuk mund të zhbëhet.",
+"Delete Immediately": "Fshi menjëherë",
 "Package Folder Extensions": "Prapashtesat e dosjeve-paketë",
 "Add Package Extension": "Shto prapashtesë pakete",
 "Edit Package Extension": "Ndrysho prapashtesën e paketës",

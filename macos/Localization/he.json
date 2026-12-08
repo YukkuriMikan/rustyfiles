@@ -1,4 +1,13 @@
 {
+"Rename with a slow second click": "שינוי שם בלחיצה שנייה איטית",
+"A click on the name of the item already selected starts renaming it, as in Finder.": "לחיצה על השם של פריט שכבר נבחר מתחילה לשנות את שמו, כמו ב־Finder.",
+"Torrents and magnet links are downloaded with HyperDownload": "טורנטים וקישורי magnet מורדים עם HyperDownload",
+"HyperDownload is a free add-on of rustyfiles. Install it in Settings › Add-ons, then open the link again.": "HyperDownload הוא תוסף חינמי של rustyfiles. התקינו אותו בהגדרות › תוספים ופתחו שוב את הקישור.",
+"Open Add-ons": "פתיחת התוספים",
+"“%@” can’t be moved to the Trash because its volume doesn’t have one.": "לא ניתן להעביר את ״%@״ לפח כי לאמצעי האחסון שלו אין פח.",
+"%lld items can’t be moved to the Trash because their volume doesn’t have one.": "לא ניתן להעביר %lld פריטים לפח כי לאמצעי האחסון שלהם אין פח.",
+"Do you want to delete them immediately? This can’t be undone.": "למחוק אותם מיד? אי אפשר לבטל זאת.",
+"Delete Immediately": "מחיקה מיידית",
 "Package Folder Extensions": "סיומות של תיקיות חבילה",
 "Add Package Extension": "הוספת סיומת חבילה",
 "Edit Package Extension": "עריכת סיומת חבילה",

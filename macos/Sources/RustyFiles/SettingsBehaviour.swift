@@ -72,6 +72,13 @@ extension AppSettings {
         set { store(newValue, "dualPanePaths") }
     }
 
+    /// A click on the name of the item already selected renames it once the double-click time is
+    /// over, as in Finder and Explorer.
+    static var slowClickRename: Bool {
+        get { flag("slowClickRename", true) }
+        set { store(newValue, "slowClickRename") }
+    }
+
     /// Letters typed in a folder go to the filter box instead of selecting the item they start (Windows' type_to_filter).
     static var typeToFilter: Bool {
         get { flag("typeToFilter", false) }

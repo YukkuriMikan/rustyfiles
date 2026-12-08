@@ -638,7 +638,8 @@ fn switch_to(root: &Path, target: &Target, force: bool) -> Result<()> {
     let err = String::from_utf8_lossy(&out.stderr);
     let err = err.trim();
     if err.contains("overwritten") || err.contains("would be lost") {
-        bail!("Dal değiştirilemedi: yerel değişiklikler çakışıyor. Değişiklikleri saklayın ya da atın.\n{err}");
+        // (in the interface's language; `git_ui` knows this case by the same translated sentence)
+        bail!("{}\n{err}", crate::tr::tr("Dal değiştirilemedi: yerel değişiklikler çakışıyor. Değişiklikleri saklayın ya da atın."));
     }
     bail!(crate::tr::tr("Dal değiştirilemedi: {error}").replace("{error}", err))
 }

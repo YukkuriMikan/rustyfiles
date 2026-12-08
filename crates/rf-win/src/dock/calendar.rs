@@ -20,11 +20,12 @@
 pub const MIN_YEAR: i32 = 1900;
 pub const MAX_YEAR: i32 = 2100;
 
-/// The language of the names. Anything but Turkish is English.
+/// The language of the names. Anything but Turkish and Spanish is English.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lang {
     Tr,
     En,
+    Es,
 }
 
 /// A day of the calendar.
@@ -173,22 +174,37 @@ const DAYS_TR: [&str; 7] = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cu
 const DAYS_EN: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 const DAYS_SHORT_TR: [&str; 7] = ["Pt", "Sa", "Ça", "Pe", "Cu", "Ct", "Pz"];
 const DAYS_SHORT_EN: [&str; 7] = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
+const MONTHS_ES: [&str; 12] = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"];
+const DAYS_ES: [&str; 7] = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"];
+const DAYS_SHORT_ES: [&str; 7] = ["Lu", "Ma", "Mi", "Ju", "Vi", "Sá", "Do"];
 
 /// A month's name (1 January .. 12 December). An impossible number gives an empty name.
 pub fn month_name(month: u8, lang: Lang) -> &'static str {
-    let table = if lang == Lang::Tr { &MONTHS_TR } else { &MONTHS_EN };
+    let table = match lang {
+        Lang::Tr => &MONTHS_TR,
+        Lang::Es => &MONTHS_ES,
+        Lang::En => &MONTHS_EN,
+    };
     table.get(usize::from(month).wrapping_sub(1)).copied().unwrap_or("")
 }
 
 /// A weekday's name (0 Monday .. 6 Sunday).
 pub fn day_name(weekday: u8, lang: Lang) -> &'static str {
-    let table = if lang == Lang::Tr { &DAYS_TR } else { &DAYS_EN };
+    let table = match lang {
+        Lang::Tr => &DAYS_TR,
+        Lang::Es => &DAYS_ES,
+        Lang::En => &DAYS_EN,
+    };
     table.get(usize::from(weekday)).copied().unwrap_or("")
 }
 
 /// A weekday's two-letter head for the top of a grid column.
 pub fn day_short(weekday: u8, lang: Lang) -> &'static str {
-    let table = if lang == Lang::Tr { &DAYS_SHORT_TR } else { &DAYS_SHORT_EN };
+    let table = match lang {
+        Lang::Tr => &DAYS_SHORT_TR,
+        Lang::Es => &DAYS_SHORT_ES,
+        Lang::En => &DAYS_SHORT_EN,
+    };
     table.get(usize::from(weekday)).copied().unwrap_or("")
 }
 
@@ -202,6 +218,8 @@ pub fn long_date(d: Date, lang: Lang) -> String {
     match lang {
         Lang::Tr => format!("{} {} {} {}", d.day, month_name(d.month, lang), d.year, day_name(d.weekday(), lang)),
         Lang::En => format!("{}, {} {}, {}", day_name(d.weekday(), lang), month_name(d.month, lang), d.day, d.year),
+        // (Spanish writes a month in lower case inside a date; it starts with a capital only where it stands first)
+        Lang::Es => format!("{}, {} de {} de {}", day_name(d.weekday(), lang), d.day, month_name(d.month, lang).to_lowercase(), d.year),
     }
 }
 
@@ -477,7 +495,7 @@ mod tests {
         assert_eq!(day_short(2, Lang::Tr), "Ça");
         assert_eq!(day_short(6, Lang::En), "Su");
         // every table is complete and no name is empty
-        for lang in [Lang::Tr, Lang::En] {
+        for lang in [Lang::Tr, Lang::En, Lang::Es] {
             for m in 1..=12 {
                 assert!(!month_name(m, lang).is_empty());
             }
@@ -490,6 +508,9 @@ mod tests {
         assert_eq!(long_date(d(2026, 11, 12), Lang::Tr), "12 Kasım 2026 Perşembe");
         assert_eq!(long_date(d(2026, 11, 12), Lang::En), "Thursday, November 12, 2026");
         assert_eq!(long_date(d(2024, 2, 29), Lang::En), "Thursday, February 29, 2024");
+        assert_eq!(long_date(d(2026, 12, 6), Lang::Es), "Domingo, 6 de diciembre de 2026");
+        assert_eq!(month_title(2026, 12, Lang::Es), "Diciembre 2026");
+        assert_eq!(day_short(6, Lang::Es), "Do");
     }
 
     #[test]

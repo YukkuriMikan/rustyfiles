@@ -97,6 +97,8 @@ pub enum Sub {
 pub struct Side {
     pub icon: L,
     pub tip: SharedString,
+    /// Its shortcut, shown after the tip, and in the shortcut column when the button is a row of its own (issue 1400).
+    pub keys: Option<SharedString>,
     pub magic: bool,
     pub run: Run,
 }
@@ -155,7 +157,15 @@ impl Item {
     /// The row gets a small button at its leading edge (see [`Side`]); the level makes room for it in every row.
     pub fn side(mut self, icon: L, tip: impl Into<SharedString>, magic: bool, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         if let Item::Action { side, .. } = &mut self {
-            *side = Some(Side { icon, tip: tip.into(), magic, run: Rc::new(run) });
+            *side = Some(Side { icon, tip: tip.into(), keys: None, magic, run: Rc::new(run) });
+        }
+        self
+    }
+
+    /// The shortcut of the row's side button (set after [`Item::side`]).
+    pub fn side_keys(mut self, keys: impl Into<SharedString>) -> Self {
+        if let Item::Action { side: Some(s), .. } = &mut self {
+            s.keys = Some(keys.into());
         }
         self
     }
@@ -316,6 +326,8 @@ pub struct MenuView {
     background: WindowBackgroundAppearance,
     /// Some popups borrow the Explorer surface while keeping the app's original icons.
     original_icons: bool,
+    /// The menu is at least this wide (see [`show_wide`]); 0 for the usual width.
+    min_w: f32,
     /// The highlight capsule of each level (keyed by the path of open submenus that leads to it), drawn at every paint of that level.
     glides: RefCell<BTreeMap<Vec<usize>, Glide>>,
     /// The scroll of each level's list (a level taller than the screen scrolls): a submenu opens beside its row where the row is now.
@@ -370,33 +382,40 @@ fn host(cx: &App) -> Option<HostState> {
 
 /// Opens `menu` at `pos` (window coordinates), replacing any open menu.
 pub fn show(menu: Menu, pos: Point<Pixels>, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
-    show_ex(menu, pos, None, false, false, None, window, cx)
+    show_ex(menu, pos, None, false, false, None, 0., window, cx)
 }
 
 /// Opens a file-list context menu with Explorer-style icons when its theme is enabled.
 pub fn show_context(menu: Menu, pos: Point<Pixels>, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
     let explorer_context = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
-    show_ex(menu, pos, None, explorer_context, false, None, window, cx)
+    show_ex(menu, pos, None, explorer_context, false, None, 0., window, cx)
 }
 
 /// [`show_context`] with the lazy submenu `hold` held back from the start (see [`MenuView::hold_back`]): taken out before the menu's
 /// window is made, so the window does not open with the row's height and then shrink (issue 368).
 pub fn show_context_holding(menu: Menu, pos: Point<Pixels>, hold: &'static str, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
     let explorer_context = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
-    show_ex(menu, pos, None, explorer_context, false, Some(hold), window, cx)
+    show_ex(menu, pos, None, explorer_context, false, Some(hold), 0., window, cx)
 }
 
 /// Opens a file-list context menu with the original app icons.
 pub fn show_context_original_icons(menu: Menu, pos: Point<Pixels>, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
     let explorer_context = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
-    show_ex(menu, pos, None, explorer_context, true, None, window, cx)
+    show_ex(menu, pos, None, explorer_context, true, None, 0., window, cx)
 }
 
 /// Desktop menus match the Dock's glass in Automatic mode, even when their own window has no glass.
 pub fn show_on_glass(menu: Menu, pos: Point<Pixels>, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
-    show_ex(menu, pos, Some(crate::settings::glass_available()), false, false, None, window, cx)
+    show_ex(menu, pos, Some(crate::settings::glass_available()), false, false, None, 0., window, cx)
 }
 
+/// [`show`] at least `width` wide: a menu of long names (Windows Terminal's profiles, "Developer Command Prompt for VS 18") that
+/// the usual width would cut short. Its submenus are as wide.
+pub fn show_wide(menu: Menu, pos: Point<Pixels>, width: f32, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
+    show_ex(menu, pos, None, false, false, None, width, window, cx)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn show_ex(
     menu: Menu,
     pos: Point<Pixels>,
@@ -404,6 +423,7 @@ fn show_ex(
     explorer_context: bool,
     original_icons: bool,
     hold: Option<&'static str>,
+    min_w: f32,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<MenuView> {
@@ -432,6 +452,7 @@ fn show_ex(
         windows_icons: explorer_context || cx.global::<crate::settings::Settings>().menu_windows_icons,
         background,
         original_icons,
+        min_w,
         glides: RefCell::new(BTreeMap::new()),
         scrolls: RefCell::new(Vec::new()),
     });
@@ -1555,7 +1576,7 @@ fn expand_sides(items: Vec<Item>) -> Vec<Item> {
         match item {
             Item::Action { label, command, icon, hint, mnemonic, enabled, checked, run, side: Some(s) } => {
                 out.push(Item::Action { label, command, icon, hint, mnemonic, enabled, checked, run, side: None });
-                out.push(Item::Action { label: s.tip, command: None, icon: MenuIcon::Lucide(s.icon), hint: None, mnemonic: None, enabled, checked: false, run: s.run, side: None });
+                out.push(Item::Action { label: s.tip, command: None, icon: MenuIcon::Lucide(s.icon), hint: s.keys, mnemonic: None, enabled, checked: false, run: s.run, side: None });
             }
             // (a pair row's halves are rows of their own too: the right one first, as they stood before)
             Item::Pair { left, right } => {
@@ -1574,7 +1595,11 @@ fn expand_sides(items: Vec<Item>) -> Vec<Item> {
 /// A row's [`Side`] button: run on its own click (the row's click is not), and the menu closes as after any choice.
 fn side_button(level: usize, ix: usize, s: &Side, p: &Palette, cx: &mut Context<MenuView>) -> AnyElement {
     let run = s.run.clone();
-    let tip: SharedString = format!("{}  (Shift+Enter)", s.tip).into();
+    let tip: SharedString = match &s.keys {
+        Some(k) => format!("{} ({k})  (Shift+Enter)", s.tip),
+        None => format!("{}  (Shift+Enter)", s.tip),
+    }
+    .into();
     let accent = p.accent;
     let moving = s.magic && crate::settings::animations();
     let id = level * 1000 + ix;
@@ -1716,6 +1741,11 @@ fn lucide_menu_icon(icon: L, explorer_context: bool, original_icons: bool, tint:
 }
 
 impl MenuView {
+    /// The width of every level: the usual one, or more for a menu opened with [`show_wide`].
+    fn width(&self) -> f32 {
+        menu_w().max(self.min_w)
+    }
+
     /// Rects of every visible level inside `area`, for a menu opened at `anchor` (same space:
     /// window-local for the in-window menu, screen for popups). Fixed width + known row heights
     /// mean positions are computed, not measured, so cascading submenus flip left / move up
@@ -1733,8 +1763,8 @@ impl MenuView {
             let (x, y) = match out.last() {
                 None => {
                     let (px_, py_) = (f32::from(anchor.x), f32::from(anchor.y));
-                    let mut x = if px_ + menu_w() > right - EDGE { px_ - menu_w() } else { px_ };
-                    x = x.clamp(ax + EDGE, (right - EDGE - menu_w()).max(ax + EDGE));
+                    let mut x = if px_ + self.width() > right - EDGE { px_ - self.width() } else { px_ };
+                    x = x.clamp(ax + EDGE, (right - EDGE - self.width()).max(ax + EDGE));
                     let mut y = if py_ + h > bottom - EDGE { py_ - h } else { py_ };
                     if y < ay + EDGE {
                         y = (bottom - EDGE - h).max(ay + EDGE);
@@ -1749,9 +1779,9 @@ impl MenuView {
                     // (a parent that scrolls: where the row is now; the offset is 0 or below)
                     let scrolled = f32::from(self.scroll_of(lv - 1).offset().y);
                     let row_y = py0 + m.pad_y + if parent_quick { quick_h() } else { 0. } + parent[..ix].iter().map(|i| i.height(&m)).sum::<f32>() + scrolled;
-                    let mut x = px0 + menu_w() - 2.;
-                    if x + menu_w() > right - EDGE {
-                        x = px0 - menu_w() + 2.;
+                    let mut x = px0 + self.width() - 2.;
+                    if x + self.width() > right - EDGE {
+                        x = px0 - self.width() + 2.;
                     }
                     x = x.max(ax + EDGE);
                     let mut y = row_y - m.pad_y;
@@ -1764,7 +1794,7 @@ impl MenuView {
                     (x, y)
                 }
             };
-            out.push(Bounds::new(point(px(x), px(y)), size(px(menu_w()), px(h))));
+            out.push(Bounds::new(point(px(x), px(y)), size(px(self.width()), px(h))));
         }
         out
     }
@@ -1839,7 +1869,7 @@ impl Render for MenuView {
                     .absolute()
                     .left(px(x))
                     .top(px(y))
-                    .w(px(menu_w()))
+                    .w(px(self.width()))
                     .rounded(theme::RADIUS)
                     .bg(p.card_bg)
                     .border_1()
@@ -1936,7 +1966,23 @@ fn mnemonic_match(items: &[Item], current_hl: Option<usize>, ch: char) -> Mnemon
 
 #[cfg(test)]
 mod tests {
-    use super::{AfterClose, Capsule, Item, MenuIcon, MnemonicMatch, after_close, capsule_target, level_height, mnemonic_candidates, mnemonic_match, should_reactivate_menu_owner, without_stray_separators};
+    use super::{AfterClose, Capsule, Item, MenuIcon, MnemonicMatch, after_close, capsule_target, expand_sides, level_height, mnemonic_candidates, mnemonic_match, should_reactivate_menu_owner, without_stray_separators};
+
+    /// Issue 1400: with the side buttons shown as rows, "Copy in quotation marks (Ctrl+Alt+C)" was the row's name; the shortcut
+    /// belongs in the row's shortcut column, as the row above it has its own.
+    #[test]
+    fn a_side_button_made_a_row_shows_its_keys_where_rows_do() {
+        let row = Item::action("Copy item path", MenuIcon::None, |_, _| {}).side(gpui_kit::assets::IconName::Quote, "Copy in quotation marks", false, |_, _| {}).side_keys("Ctrl+Alt+C");
+        let rows = expand_sides(vec![row]);
+        let shown: Vec<(String, Option<String>)> = rows
+            .iter()
+            .map(|i| match i {
+                Item::Action { label, hint, .. } => (label.to_string(), hint.as_ref().map(|h| h.to_string())),
+                _ => (String::new(), None),
+            })
+            .collect();
+        assert_eq!(shown, [("Copy item path".to_string(), None), ("Copy in quotation marks".to_string(), Some("Ctrl+Alt+C".to_string()))]);
+    }
 
     #[test]
     fn after_close_restores_refreshes_or_dismisses() {

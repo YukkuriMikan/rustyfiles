@@ -172,6 +172,21 @@ extension AppSettings {
         return !(d.stringArray(forKey: "sidebarHidden") ?? []).contains(s.rawValue)
     }
 
+    /// Section disclosure is sidebar state, saved across launches (issue 1050).
+    private static var foldedSidebarSections: Set<String> {
+        Set(d.stringArray(forKey: "sidebarFolded") ?? [])
+    }
+
+    static func isSidebarSectionFolded(_ section: SidebarSection) -> Bool {
+        foldedSidebarSections.contains(section.rawValue)
+    }
+
+    static func toggleSidebarSection(_ section: SidebarSection) {
+        var folded = foldedSidebarSections
+        if folded.remove(section.rawValue) == nil { folded.insert(section.rawValue) }
+        store(folded.isEmpty ? nil : folded.sorted(), "sidebarFolded")
+    }
+
     /// The tree opens down to the folder shown.
     static var treeFollows: Bool {
         get { d.object(forKey: "treeFollows") == nil ? true : d.bool(forKey: "treeFollows") }

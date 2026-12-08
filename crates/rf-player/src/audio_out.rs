@@ -90,7 +90,7 @@ mod wasapi {
     use anyhow::Context;
     use windows::Win32::Media::Audio::{
         AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, IAudioClient,
-        IAudioClock, IAudioRenderClient, IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX, eConsole, eRender,
+        IAudioClock, IAudioRenderClient, IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX, WAVEFORMATEXTENSIBLE, eConsole, eRender,
     };
     use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree};
 
@@ -122,28 +122,42 @@ mod wasapi {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).context("MMDeviceEnumerator")?;
             let dev = en.GetDefaultAudioEndpoint(eRender, eConsole).context("default audio endpoint")?;
-            let client: IAudioClient = dev.Activate(CLSCTX_ALL, None).context("IAudioClient")?;
+            let mut client: IAudioClient = dev.Activate(CLSCTX_ALL, None).context("IAudioClient")?;
             let mix = client.GetMixFormat()?;
-            let (rate, channels) = ((*mix).nSamplesPerSec, (*mix).nChannels);
-            CoTaskMemFree(Some(mix as *const _));
-            let block = channels * 4;
-            let fmt = WAVEFORMATEX {
+            let wf = *mix;
+            let rate = wf.nSamplesPerSec;
+            let mut channels = wf.nChannels;
+            // The engine's own mix format, when it is 32-bit float (it nearly always is), is taken as it is: it carries the speakers'
+            // channel mask. A plain WAVEFORMATEX with more than two channels has none, and some devices refuse it with "the parameter
+            // is incorrect" (issue 660: a headset whose mix is 7.1 played nothing). Then plain float with conversion, then stereo.
+            let float_mix = wf.wBitsPerSample == 32
+                && (wf.wFormatTag == WAVE_FORMAT_IEEE_FLOAT || (wf.wFormatTag == 0xFFFE && (*(mix as *const WAVEFORMATEXTENSIBLE)).SubFormat.data1 == 3));
+            let plain = |ch: u16| WAVEFORMATEX {
                 wFormatTag: WAVE_FORMAT_IEEE_FLOAT,
-                nChannels: channels,
+                nChannels: ch,
                 nSamplesPerSec: rate,
-                nAvgBytesPerSec: rate * block as u32,
-                nBlockAlign: block,
+                nAvgBytesPerSec: rate * u32::from(ch) * 4,
+                nBlockAlign: ch * 4,
                 wBitsPerSample: 32,
                 cbSize: 0,
             };
-            client.Initialize(
-                AUDCLNT_SHAREMODE_SHARED,
-                AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
-                BUFFER_HNS,
-                0,
-                &fmt,
-                None,
-            )?;
+            let convert = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+            let mut result = if float_mix {
+                client.Initialize(AUDCLNT_SHAREMODE_SHARED, 0, BUFFER_HNS, 0, mix, None)
+            } else {
+                client.Initialize(AUDCLNT_SHAREMODE_SHARED, convert, BUFFER_HNS, 0, &plain(channels), None)
+            };
+            if result.is_err() && float_mix {
+                client = dev.Activate(CLSCTX_ALL, None).context("IAudioClient")?;
+                result = client.Initialize(AUDCLNT_SHAREMODE_SHARED, convert, BUFFER_HNS, 0, &plain(channels), None);
+            }
+            if result.is_err() && channels > 2 {
+                client = dev.Activate(CLSCTX_ALL, None).context("IAudioClient")?;
+                channels = 2;
+                result = client.Initialize(AUDCLNT_SHAREMODE_SHARED, convert, BUFFER_HNS, 0, &plain(2), None);
+            }
+            CoTaskMemFree(Some(mix as *const _));
+            result?;
             let buffer_frames = client.GetBufferSize()?;
             let render: IAudioRenderClient = client.GetService()?;
             let clock: IAudioClock = client.GetService()?;
@@ -245,5 +259,17 @@ mod wasapi {
                 let _ = self.client.Stop();
             }
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod device_tests {
+    /// Manual, needs a sound device: the default output opens (issue 660: a multi-channel headset refused the plain format). Plays
+    /// nothing. `cargo test -p rf-player --lib device_tests -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn the_default_output_opens() {
+        let sink = super::wasapi_sink().expect("the default output opens");
+        println!("rate {} channels {}", sink.sample_rate(), sink.channels());
     }
 }

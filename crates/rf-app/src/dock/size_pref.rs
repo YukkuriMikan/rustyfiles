@@ -1,4 +1,4 @@
-//! The dock's size as the settings file keeps it ("Dock boyutu"): a factor from 0.75 to 1.5 that the slider on the Dock page sets in
+//! The dock's size as the settings file keeps it ("Dock boyutu"): a factor from 0.5 to 1.5 that the slider on the Dock page sets in
 //! steps of 0.05. The range, the old names and the arithmetic are `rf_win::dock::size_live`; this is the value that is saved.
 //!
 //! THE FILE. The setting is still called `dock_size`. It used to be one of four names (small, medium, large, xlarge); it is now a number
@@ -51,7 +51,7 @@ impl DockSizePref {
         live::factor(self.0)
     }
 
-    /// The slider position (0..=15) the value is shown at.
+    /// The slider position (0..=20) the value is shown at.
     pub fn position(self) -> u8 {
         live::position_of(self.0)
     }
@@ -83,7 +83,7 @@ impl Visitor<'_> for SizeVisitor {
     type Value = DockSizePref;
 
     fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str("a number from 0.75 to 1.5, or small, medium, large or xlarge")
+        f.write_str("a number from 0.5 to 1.5, or small, medium, large or xlarge")
     }
 
     fn visit_str<E: de::Error>(self, v: &str) -> Result<DockSizePref, E> {
@@ -144,11 +144,11 @@ mod tests {
 
     #[test]
     fn a_number_loads_as_a_number_and_is_saved_as_one() {
-        for (text, permille) in [("1.25", 1250), ("0.75", 750), ("1.5", 1500), ("1.23", 1230), ("1.05", 1050), ("1.0", 1000), ("1", 1000)] {
+        for (text, permille) in [("1.25", 1250), ("0.5", 500), ("0.75", 750), ("1.5", 1500), ("1.23", 1230), ("1.05", 1050), ("1.0", 1000), ("1", 1000)] {
             let s = read(&format!("dock_size = {text}\n"));
             assert_eq!(s.dock_size.permille(), permille, "{text}");
         }
-        for permille in (750..=1500).step_by(5) {
+        for permille in (500..=1500).step_by(5) {
             let s = Settings { dock_size: DockSizePref::from_permille(permille), ..Default::default() };
             let text = toml::to_string_pretty(&s).unwrap();
             assert_eq!(read(&text).dock_size.permille(), permille, "{text}");
@@ -161,7 +161,7 @@ mod tests {
 
     #[test]
     fn a_number_outside_the_range_is_cut_to_it() {
-        for (text, permille) in [("0", 750), ("0.0", 750), ("-2", 750), ("-0.5", 750), ("0.1", 750), ("1.51", 1500), ("2", 1500), ("100", 1500), ("1e300", 1500), ("inf", 1500), ("-inf", 750)] {
+        for (text, permille) in [("0", 500), ("0.0", 500), ("-2", 500), ("-0.5", 500), ("0.1", 500), ("1.51", 1500), ("2", 1500), ("100", 1500), ("1e300", 1500), ("inf", 1500), ("-inf", 500)] {
             assert_eq!(read(&format!("dock_size = {text}\n")).dock_size.permille(), permille, "{text}");
         }
     }
@@ -177,13 +177,13 @@ mod tests {
 
     #[test]
     fn the_value_at_a_slider_position_and_back() {
-        for p in 0..=15u8 {
+        for p in 0..=20u8 {
             let v = DockSizePref::at_position(p);
             assert_eq!(v.position(), p);
-            assert_eq!(v.permille(), 750 + 50 * u16::from(p));
+            assert_eq!(v.permille(), 500 + 50 * u16::from(p));
         }
-        assert_eq!(DockSizePref::at_position(2), DockSizePref::default());
-        assert_eq!(DockSizePref::from_permille(1230).position(), 10);
+        assert_eq!(DockSizePref::at_position(7), DockSizePref::default());
+        assert_eq!(DockSizePref::from_permille(1230).position(), 15);
     }
 
     #[test]

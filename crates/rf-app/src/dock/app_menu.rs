@@ -575,7 +575,11 @@ impl MenuView {
             }
             RowId::Fixed(Fixed::Properties) => {
                 if let Some(file) = a.app.launch.as_ref().and_then(|l| l.file()).map(|p| p.to_path_buf()) {
-                    std::thread::spawn(move || {
+                    // On the shell's STA thread, as the file manager and the desktop open it (issue 1402): Windows' property sheet
+                    // stays tied to the thread that asked for it, and a thread that ended at once left only "The properties for
+                    // this item are not available" in a window titled Desktop (seen with a probe: the same file opened from such a
+                    // thread gave that box, from the STA thread its Properties).
+                    rf_win::sta::run(move |_| {
                         if let Err(e) = rf_win::shell::properties(&file) {
                             log::warn!("dock: the properties could not be opened: {e:#}");
                         }

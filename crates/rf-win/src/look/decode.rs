@@ -449,6 +449,13 @@ pub fn dimensions(path: &Path) -> Option<(u32, u32)> {
         let tree = resvg::usvg::Tree::from_data(&bytes, &resvg::usvg::Options::default()).ok()?;
         return Some((tree.size().width().round() as u32, tree.size().height().round() as u32));
     }
+    // (issue 1318: read from the file's own header; without Windows' JPEG XL codec the WIC reading below fails and DirectLook's
+    // window stayed at 800 × 600 around a picture a thumbnail handler gave)
+    if ext == "jxl" {
+        if let Some(d) = std::fs::File::open(path).ok().and_then(|f| jxl_size(&mut std::io::BufReader::new(f))) {
+            return Some(d);
+        }
+    }
     if !is_raw(&ext) {
         if let Ok(r) = image::ImageReader::open(path).and_then(|r| r.with_guessed_format()) {
             if let Ok(mut d) = r.into_decoder() {
@@ -472,6 +479,86 @@ pub fn dimensions(path: &Path) -> Option<(u32, u32)> {
         frame.GetSize(&mut fw, &mut fh).ok()?;
         Some((fw, fh))
     }
+}
+
+/// A JPEG XL picture's size as shown (width, height): from the codestream's SizeHeader and the orientation in its ImageMetadata
+/// (ISO/IEC 18181-1), in a bare codestream or inside the box container (`jxlc`, or the first `jxlp`). None for anything else.
+fn jxl_size<R: Read + Seek>(r: &mut R) -> Option<(u32, u32)> {
+    let mut sig = [0u8; 12];
+    r.read_exact(&mut sig[..2]).ok()?;
+    let start = if sig[..2] == [0xff, 0x0a] {
+        0
+    } else {
+        r.read_exact(&mut sig[2..]).ok()?;
+        if sig != [0, 0, 0, 0x0c, b'J', b'X', b'L', b' ', 0x0d, 0x0a, 0x87, 0x0a] {
+            return None;
+        }
+        // walk the boxes to the codestream (a large Exif box may come first, so by seeking rather than reading)
+        let mut at = 12u64;
+        let mut found = None;
+        for _ in 0..64 {
+            r.seek(SeekFrom::Start(at)).ok()?;
+            let mut h = [0u8; 8];
+            r.read_exact(&mut h).ok()?;
+            let (mut size, mut head) = (u32::from_be_bytes([h[0], h[1], h[2], h[3]]) as u64, 8u64);
+            if size == 1 {
+                let mut l = [0u8; 8];
+                r.read_exact(&mut l).ok()?;
+                size = u64::from_be_bytes(l);
+                head = 16;
+            }
+            match &h[4..8] {
+                b"jxlc" => found = Some(at + head),
+                b"jxlp" => found = Some(at + head + 4),
+                _ => {}
+            }
+            if found.is_some() || size < head {
+                break;
+            }
+            at += size;
+        }
+        found?
+    };
+    let mut b = [0u8; 24];
+    r.seek(SeekFrom::Start(start)).ok()?;
+    let n = r.read(&mut b).ok()?;
+    if n < 4 || b[..2] != [0xff, 0x0a] {
+        return None;
+    }
+    // the fields are packed least significant bit first
+    let mut pos = 16usize;
+    let mut bits = |k: usize| -> Option<u32> {
+        let mut v = 0u32;
+        for i in 0..k {
+            let byte = *b.get((pos + i) / 8).filter(|_| (pos + i) / 8 < n)?;
+            v |= u32::from((byte >> ((pos + i) % 8)) & 1) << i;
+        }
+        pos += k;
+        Some(v)
+    };
+    let small = bits(1)? == 1;
+    let mut side = |bits: &mut dyn FnMut(usize) -> Option<u32>| -> Option<u32> {
+        if small {
+            return Some((bits(5)? + 1) * 8);
+        }
+        let width = [9, 13, 18, 30][bits(2)? as usize];
+        Some(bits(width)? + 1)
+    };
+    let h = side(&mut bits)?;
+    let ratio = bits(3)?;
+    let w = match ratio {
+        0 => side(&mut bits)?,
+        _ => {
+            let (num, den) = [(1, 1), (12, 10), (4, 3), (3, 2), (16, 9), (5, 4), (2, 1)][ratio as usize - 1];
+            (u64::from(h) * num / den) as u32
+        }
+    };
+    // ImageMetadata: all_default, then extra_fields, then the orientation (1-8) if there are extra fields
+    let orientation = match bits(1) {
+        Some(0) if bits(1) == Some(1) => bits(3).map_or(1, |o| o + 1),
+        _ => 1,
+    };
+    Some(if orientation > 4 { (h, w) } else { (w, h) })
 }
 
 /// Resmi tam çözünürlükte (en uzun kenar en çok `max_side`) çözer; sırayla dener.
@@ -537,6 +624,11 @@ fn orient_raw_wic(mut decoded: Decoded, orientation: u8, preview_size: Option<(u
     Ok(decoded)
 }
 
+/// A picture's thumbnail from our own decoders alone, its longer side at most `size`, turned upright: for when the shell gives none.
+pub(crate) fn own_picture_thumbnail(path: &Path, size: u32) -> Option<Bgra> {
+    decode_full_with_orientation(path, size, None, None).ok()?.frames.into_iter().next().map(|(b, _)| b)
+}
+
 fn decode_full_with_orientation(
     path: &Path,
     max_side: u32,
@@ -596,6 +688,33 @@ fn decode_full_with_orientation(
 
 #[cfg(test)]
 mod tests {
+    /// Issue 1318: a JPEG XL file's size comes from its own header, so DirectLook fits the window to it even where Windows has no
+    /// JPEG XL codec (the picture then came from a thumbnail handler and the window stayed at 800 × 600).
+    #[test]
+    fn a_jpeg_xl_header_gives_the_picture_size() {
+        use super::jxl_size;
+        use std::io::Cursor;
+        // bare codestreams made by our own encoder (rf-jxl): 1234 × 567, 64 × 64
+        assert_eq!(jxl_size(&mut Cursor::new([0xff, 0x0a, 0xb2, 0x11, 0x28, 0x9a, 0x0c, 0xe0, 0x1b])), Some((1234, 567)));
+        assert_eq!(jxl_size(&mut Cursor::new([0xff, 0x0a, 0xf8, 0x01, 0x7e, 0x0c, 0xe0, 0x1b])), Some((64, 64)));
+        // a small header with a 2:1 ratio (256 high, 512 wide), default metadata
+        assert_eq!(jxl_size(&mut Cursor::new([0xff, 0x0a, 0xff, 0x03])), Some((512, 256)));
+        // the same turned by its orientation (6: 90°): width and height swap, as for a JPEG's EXIF
+        assert_eq!(jxl_size(&mut Cursor::new([0xff, 0x0a, 0xff, 0x2d])), Some((256, 512)));
+        // in the ISO box container: the codestream in a jxlc box, or in a jxlp box after its index
+        let mut boxed = vec![0, 0, 0, 0x0c, b'J', b'X', b'L', b' ', 0x0d, 0x0a, 0x87, 0x0a];
+        boxed.extend_from_slice(&[0, 0, 0, 0x14, b'f', b't', b'y', b'p', b'j', b'x', b'l', b' ', 0, 0, 0, 0, b'j', b'x', b'l', b' ']);
+        let mut c = boxed.clone();
+        c.extend_from_slice(&[0, 0, 0, 0x0e, b'j', b'x', b'l', b'c', 0xff, 0x0a, 0xf8, 0x01, 0x7e, 0x0c]);
+        assert_eq!(jxl_size(&mut Cursor::new(c)), Some((64, 64)));
+        let mut p = boxed.clone();
+        p.extend_from_slice(&[0, 0, 0, 0x12, b'j', b'x', b'l', b'p', 0, 0, 0, 0, 0xff, 0x0a, 0xf8, 0x01, 0x7e, 0x0c]);
+        assert_eq!(jxl_size(&mut Cursor::new(p)), Some((64, 64)));
+        // not a JPEG XL file, or one cut short
+        assert_eq!(jxl_size(&mut Cursor::new(b"\x89PNG\r\n\x1a\n".to_vec())), None);
+        assert_eq!(jxl_size(&mut Cursor::new(boxed)), None);
+    }
+
     #[test]
     fn a_raw_file_the_codec_cannot_read_is_an_error_never_its_preview() {
         let dir = std::env::temp_dir().join(format!("rf-raw-whole-{}", std::process::id()));

@@ -80,6 +80,22 @@ fn backoff() -> &'static Mutex<Backoff> {
     BACKOFF.get_or_init(Default::default)
 }
 
+pub(super) fn shared_cache() -> &'static Mutex<PropCache> {
+    cache()
+}
+
+pub(super) fn bump_cache_version() {
+    CACHE_VERSION.fetch_add(1, Ordering::Relaxed);
+}
+
+pub(super) fn backoff_is_waiting(path: &Path, size: u64, modified_ms: i64, now: Instant) -> bool {
+    backoff().lock().is_waiting(path, size, modified_ms, now)
+}
+
+pub(super) fn backoff_note(path: PathBuf, size: u64, modified_ms: i64, now: Instant) {
+    backoff().lock().note(path, size, modified_ms, now);
+}
+
 /// Display name and kind of the properties seen so far.
 fn catalog() -> &'static Mutex<HashMap<String, wp::PropInfo>> {
     CATALOG.get_or_init(Default::default)
@@ -229,7 +245,7 @@ impl FolderView {
     }
 
     /// Whether the properties of this folder's files are read at all (a local folder): what a sort by a property needs, in any layout.
-    fn props_local(&self) -> bool {
+    pub(super) fn props_local(&self) -> bool {
         let Location::Path(p) = self.location() else { return false };
         // (network shares are left out: a handler opening files over the network is slow, and the
         // reader's attribute check has no time limit of its own. Asked once per folder, not per frame.)
@@ -1156,7 +1172,7 @@ fn follows_property_sort(spec: SortSpec, current: SortSpec) -> bool {
 }
 
 /// The open folder is one whose files the property system can read without a network round trip.
-fn plain_local_path(p: &Path) -> bool {
+pub(super) fn plain_local_path(p: &Path) -> bool {
     !crate::archive_view::is_browsable_path(p) && !rf_win::ftp::is_ftp(p) && !rf_win::localized::is_network(p)
 }
 

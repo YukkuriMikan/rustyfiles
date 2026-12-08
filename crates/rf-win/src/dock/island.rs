@@ -8,9 +8,9 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, DefWindowProcW, GCL_STYLE, GWL_EXSTYLE, GWLP_WNDPROC, GetClassLongPtrW, GetWindowLongPtrW, HWND_TOPMOST, IsWindowVisible, SW_HIDE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetClassLongPtrW, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_MOUSEACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WNDPROC,
-    WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    CallWindowProcW, DefWindowProcW, GCL_STYLE, GWL_EXSTYLE, GWLP_WNDPROC, GetClassLongPtrW, GetWindowLongPtrW, HWND_TOPMOST, IsWindowVisible, MINMAXINFO, SW_HIDE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSENDCHANGING, SWP_NOSIZE, SWP_NOZORDER, SetClassLongPtrW, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_GETMINMAXINFO, WM_MOUSEACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY,
+    WM_WINDOWPOSCHANGING, WNDPROC, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
 use super::layout::Rect;
@@ -63,6 +63,21 @@ pub fn frameless_reply(msg: u32, frameless: bool) -> Option<isize> {
 unsafe extern "system" fn island_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if let Some(reply) = island_reply(msg) {
         return LRESULT(reply);
+    }
+    if msg == WM_GETMINMAXINFO && lp.0 != 0 {
+        // Islands can shrink below Windows' default SM_CXMINTRACK / SM_CYMINTRACK (e.g. side islands at 50 % dock size are
+        // shorter than the ~39 px system floor at 100 % DPI): without this, SetWindowPos clamps the window taller than its
+        // glass and shifts centered contents downward into the bottom clip edge.
+        // SAFETY: `WM_GETMINMAXINFO` delivers a valid mutable `MINMAXINFO` pointer in `lParam`.
+        let info = unsafe { &mut *(lp.0 as *mut MINMAXINFO) };
+        info.ptMinTrackSize.x = 1;
+        info.ptMinTrackSize.y = 1;
+        return LRESULT(0);
+    }
+    if msg == WM_WINDOWPOSCHANGING {
+        // `DefWindowProcW` clamps windows that still carry `WS_CAPTION` to `SM_CYMIN` (~39 px at 100 % DPI) even when
+        // `WM_GETMINMAXINFO` allows 1 x 1; handling `WM_WINDOWPOSCHANGING` keeps small islands at their exact planned height.
+        return LRESULT(0);
     }
     if let Some(reply) = frameless_reply(msg, msg == WM_NCCALCSIZE && is_frameless(hwnd.0 as isize)) {
         return LRESULT(reply);
@@ -181,7 +196,7 @@ pub fn make_popup(hwnd: isize) -> anyhow::Result<()> {
 /// 268 x 48 client area).
 pub fn place(hwnd: isize, r: Rect) -> bool {
     let o = super::panel::outer_for_client(r, super::panel::frame_insets(hwnd));
-    unsafe { SetWindowPos(hwnd_of(hwnd), Some(HWND_TOPMOST), o.left, o.top, o.width().max(1), o.height().max(1), SWP_NOACTIVATE | SWP_NOOWNERZORDER).is_ok() }
+    unsafe { SetWindowPos(hwnd_of(hwnd), Some(HWND_TOPMOST), o.left, o.top, o.width().max(1), o.height().max(1), SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING).is_ok() }
 }
 
 /// Puts the island back above the other topmost windows (a full-screen application or another always-on-top window may have taken
@@ -303,6 +318,23 @@ mod tests {
         assert_eq!(frame_insets(key), [0; 4]);
         unsafe { DestroyWindow(h) }.expect("destroyed");
         assert!(!is_frameless(key), "forgotten with the window");
+    }
+
+    #[test]
+    fn an_island_can_be_placed_smaller_than_windows_min_track_size() {
+        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_CAPTION, WS_CLIPCHILDREN};
+        use windows::core::w;
+        let h = unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!(""), WS_CAPTION | WS_CLIPCHILDREN, 300, 200, 220, 60, None, None, None, None) }.expect("a hidden window");
+        let key = h.0 as isize;
+        make_popup(key).expect("the window exists");
+        // Smaller than Windows' default SM_CXMINTRACK (~136 px) and SM_CYMINTRACK (~39 px) at 100 % DPI, matching a 50 % side island.
+        let want = Rect::from_xywh(120, 480, 48, 28);
+        assert!(place(key, want));
+        assert_eq!(rect(key), Some(want), "window must not be clamped up to SM_CXMINTRACK / SM_CYMINTRACK");
+        // A later SetWindowPos without SWP_NOSENDCHANGING (e.g. frame/z-order update) must not re-clamp height to SM_CYMIN.
+        unsafe { SetWindowPos(h, None, want.left, want.top, want.width(), want.height(), SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED) }.expect("resized");
+        assert_eq!(rect(key), Some(want), "WM_WINDOWPOSCHANGING must not re-clamp height to SM_CYMIN");
+        unsafe { DestroyWindow(h) }.expect("destroyed");
     }
 
     #[test]

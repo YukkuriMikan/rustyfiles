@@ -19,6 +19,15 @@
   Written from scratch in Rust, for Windows and now macOS.
 </p>
 
+<table align="center">
+  <tr>
+    <td align="center" width="25%"><h3>0.1 s</h3>to open a folder of 100,000 files<br><sub>File Explorer: 1.15 s</sub></td>
+    <td align="center" width="25%"><h3>17×</h3>faster copying of 10,000 small files<br><sub>1.0 s, File Explorer: 17 s</sub></td>
+    <td align="center" width="25%"><h3>0.02 s</h3>to send 20,000 files to the Recycle Bin<br><sub>Windows' own engine: 2.3 s</sub></td>
+    <td align="center" width="25%"><h3>10×</h3>faster RAR than the official UnRAR<br><sub>our own engine, rarchive</sub></td>
+  </tr>
+</table>
+
 <p align="center">
   <a href="https://github.com/gelenmedya/rustyfiles/releases/latest"><img alt="Latest version" src="https://img.shields.io/github/v/release/gelenmedya/rustyfiles?label=download&labelColor=232326&color=ff6a1a"></a>
   <a href="https://github.com/gelenmedya/rustyfiles/releases"><img alt="Downloads" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fgelenmedya%2Frustyfiles%2Fbadges%2Fdownloads.json"></a>
@@ -39,6 +48,14 @@
   <br>
   <sub>Made by one person. If rustyfiles becomes your everyday file manager, please consider supporting it.</sub>
 </p>
+
+> [!IMPORTANT]
+> **Get rustyfiles only from this repository's [Releases](https://github.com/gelenmedya/rustyfiles/releases), from
+> [rustyfiles.com](https://rustyfiles.com) (which links here) or from its [Scoop bucket](https://github.com/gelenmedya/scoop-rustyfiles).**
+> Installed copies update themselves from Releases. Sites such as rustyfiles.org and copies of this repository under other accounts
+> are not mine, and the download rustyfiles.org offered was not our file. Nobody from rustyfiles will ask you to paste a command into
+> PowerShell or the Run box to install or fix it: a comment or message that does is malware. GitHub shows each release file's SHA-256
+> next to it, and every release's notes end with its VirusTotal scans.
 
 <p align="center">
   <a href="https://trendshift.io/repositories/346358?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-346358"><img alt="rustyfiles on Trendshift: repository of the day" src="https://trendshift.io/api/badge/trendshift/repositories/346358/daily" width="250" height="55"></a>
@@ -76,10 +93,10 @@
 
 <img alt="Opening folders: rustyfiles against File Explorer, Files, Arke and Sigma" src="docs/readme/compare-speed.png" width="100%">
 
-A folder of 100,000 files opens in 105 ms while rustyfiles runs in the background (Settings › Advanced), and in 211 ms from a
-cold start of the app;
-File Explorer takes 1.15 s. The numbers come from the speed test built into the app, Settings › Speed test, so you can check
-them on your own PC.
+A folder of 100,000 files opens in 101 ms while rustyfiles runs in the background (Settings › Advanced), and in 237 ms from a
+cold start of the app; File Explorer takes 1.15 s. rustyfiles was the fastest of every file manager we measured, Arke included,
+on every folder, both from a cold start and while running in the background. The numbers come from the speed test built into
+the app, Settings › Speed test, so you can check them on your own PC.
 
 <details>
 <summary><b>Every measurement, and how it was taken</b></summary>
@@ -93,16 +110,16 @@ no process of the app was running.
 
 | Folder | rustyfiles, in the background | rustyfiles, from scratch | File Explorer | [Files](https://files.community) (in the background) | [Arke](https://github.com/Koimsurai/Arke), in the background | Arke, from scratch | [Explorer++](https://explorerplusplus.com) | [Double Commander](https://doublecmd.sourceforge.io) |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|
-| Empty folder | **57 ms** | 198 ms | 973 ms | 471 ms | 95 ms | 348 ms | 494 ms | 544 ms |
-| 1,000 files | 96 ms | 209 ms | 1,147 ms | 1,444 ms | **76 ms** | 334 ms | 824 ms | 590 ms |
-| 10,000 files | 93 ms | 221 ms | 1,088 ms | 878 ms | **77 ms** | 336 ms | 1,986 ms | 589 ms |
-| 100,000 files | **105 ms** | 211 ms | 1,148 ms | 3,661 ms | 107 ms | 358 ms | 14,913 ms | 1,395 ms |
-| 2,000 pictures | 99 ms | 201 ms | 1,152 ms | 1,230 ms | **91 ms** | 352 ms | 839 ms | 548 ms |
-| Memory with 100,000 files listed | 52 MB | 62 MB | 87 MB | 301 MB | 51 MB | 64 MB | 226 MB | 140 MB |
+| Empty folder | **52 ms** | 180 ms | 972 ms | 700 ms | 74 ms | 291 ms | 494 ms | 544 ms |
+| 1,000 files | **52 ms** | 195 ms | 1,147 ms | 1,489 ms | 78 ms | 300 ms | 824 ms | 590 ms |
+| 10,000 files | **55 ms** | 216 ms | 1,088 ms | 1,707 ms | 84 ms | 313 ms | 1,986 ms | 589 ms |
+| 100,000 files | **101 ms** | 237 ms | 1,148 ms | 3,962 ms | 111 ms | 362 ms | 14,913 ms | 1,395 ms |
+| 2,000 pictures | **49 ms** | 191 ms | 1,152 ms | 1,401 ms | 51 ms | 302 ms | 839 ms | 548 ms |
+| Memory with 100,000 files listed | 52 MB | 63 MB | 87 MB | 278 MB | 73 MB | 66 MB | 226 MB | 140 MB |
 
 [Sigma File Manager](https://github.com/aleksey-hoffman/sigma-file-manager) starts in 346 ms; it can't be told which folder to open,
-so it has no row of its own. Measured on one machine (Ryzen 7 9800X3D, 32 GB, NVMe SSD, Windows 11) on 2026-12-02 with rustyfiles
-1.0.7, Files 4.3, Arke 0.11, Explorer++ and Double Commander (current releases). Memory is the private working set of the window's
+so it has no row of its own. Measured on one machine (Ryzen 7 9800X3D, 32 GB, NVMe SSD, Windows 11): rustyfiles 1.1.5, Files 4.3 and
+Arke 0.12 on 2026-12-08; File Explorer (except the empty folder), Explorer++ and Double Commander on 2026-12-02. Memory is the private working set of the window's
 own process (Task Manager's figure); for apps with several processes it counts only that one.
 
 #### A 100,000-file folder that keeps changing
@@ -207,8 +224,11 @@ On a spinning disk (also in a USB enclosure) rustyfiles copies one file at a tim
 
 | | rustyfiles | Windows' engine (File Explorer) |
 |---|--:|--:|
-| 20,000 files to the Recycle Bin | **0.03 s** | 2.7 s |
+| 20,000 files (2.48 GB) to the Recycle Bin | **0.02 s** | 2.3 s |
 | Extracting a ZIP of 10,000 files | **3.2 s** | 26.2 s |
+
+The Recycle Bin race is [Arke's own](https://github.com/Koimsurai/Arke/blob/main/docs/benchmarks.md): 20 folders of 1,000 files,
+timed from the Delete key until the folder is gone. Arke 0.12 took 22 ms on the same files (median of three; rustyfiles 19 ms).
 
 The copy engine handles name conflicts itself
 (replace, skip or keep both), pauses and resumes, can verify every copy byte by byte and can cap its

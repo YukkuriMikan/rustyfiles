@@ -1,4 +1,13 @@
 {
+"Rename with a slow second click": "เปลี่ยนชื่อด้วยการคลิกครั้งที่สองช้าๆ",
+"A click on the name of the item already selected starts renaming it, as in Finder.": "การคลิกที่ชื่อของรายการที่เลือกอยู่แล้วจะเริ่มเปลี่ยนชื่อ เหมือนใน Finder",
+"Torrents and magnet links are downloaded with HyperDownload": "ไฟล์ทอร์เรนต์และลิงก์แม่เหล็กจะดาวน์โหลดด้วย HyperDownload",
+"HyperDownload is a free add-on of rustyfiles. Install it in Settings › Add-ons, then open the link again.": "HyperDownload เป็นส่วนเสริมฟรีของ rustyfiles ติดตั้งได้ที่ การตั้งค่า › ส่วนเสริม แล้วเปิดลิงก์อีกครั้ง",
+"Open Add-ons": "เปิดส่วนเสริม",
+"“%@” can’t be moved to the Trash because its volume doesn’t have one.": "ไม่สามารถย้าย “%@” ไปยังถังขยะได้ เพราะวอลุ่มของรายการนี้ไม่มีถังขยะ",
+"%lld items can’t be moved to the Trash because their volume doesn’t have one.": "ไม่สามารถย้าย %lld รายการไปยังถังขยะได้ เพราะวอลุ่มของรายการเหล่านี้ไม่มีถังขยะ",
+"Do you want to delete them immediately? This can’t be undone.": "ต้องการลบทันทีหรือไม่ การทำงานนี้เลิกทำไม่ได้",
+"Delete Immediately": "ลบทันที",
 "Package Folder Extensions": "นามสกุลของโฟลเดอร์แพ็คเกจ",
 "Add Package Extension": "เพิ่มนามสกุลแพ็คเกจ",
 "Edit Package Extension": "แก้ไขนามสกุลแพ็คเกจ",

@@ -420,8 +420,22 @@ impl DesktopView {
     pub fn monitors_changed(&mut self, infos: Vec<rf_win::desktop::monitors::MonitorInfo>, key: &str, cx: &mut Context<Self>) {
         let Some(b) = self.backend.clone() else { return };
         let Some(canvas) = infos.iter().position(|m| m.device_key == key) else { return };
-        self.backend = Some(Arc::new(b.with_monitors(infos, canvas)));
-        self.wall_asked = None;
+        let next = b.with_monitors(infos, canvas);
+        let old_spec = b.specs.get(b.canvas);
+        let new_spec = next.specs.get(next.canvas);
+        let own_geometry_changed = match (old_spec, new_spec) {
+            (Some(a), Some(c)) => a.size != c.size || a.rect != c.rect || a.scale_percent != c.scale_percent,
+            _ => true,
+        };
+        let virtual_layout_changed = self
+            .wall_src
+            .as_ref()
+            .is_some_and(|w| w.position == rf_core::desktop::placement::Position::Span || w.position == rf_core::desktop::placement::Position::Tile)
+            && b.specs.iter().map(|s| (&s.device, s.rect)).ne(next.specs.iter().map(|s| (&s.device, s.rect)));
+        self.backend = Some(Arc::new(next));
+        if own_geometry_changed || virtual_layout_changed {
+            self.wall_asked = None;
+        }
         self.recompute(cx);
     }
 
@@ -485,13 +499,19 @@ impl DesktopView {
                 self.recompute(cx);
             }
             Msg::Wallpaper(wp) => {
+                let target = self.backend.as_ref().and_then(|b| b.infos.get(b.canvas).map(|m| (m.rect, m.device_key.clone(), b.canvas)));
+                let unchanged = self.wall_src.as_ref().zip(target).is_some_and(|(old, (rect, dev, canvas))| {
+                    wall::same_for_monitor(old, &wp, rect, &dev, canvas, self.cover.is_some())
+                }) && (self.wall.is_some() || self.wall_asked.is_some());
                 self.wall_src = Some(*wp);
-                self.wall_gen += 1;
-                self.wall_asked = None;
-                if let Some(w) = &mut self.wall {
-                    w.size = Size::default(); // the picture is asked for again at the size it is shown at
+                if !unchanged {
+                    self.wall_gen += 1;
+                    self.wall_asked = None;
+                    if let Some(w) = &mut self.wall {
+                        w.size = Size::default(); // the picture is asked for again at the size it is shown at
+                    }
+                    cx.notify();
                 }
-                cx.notify();
             }
             Msg::VirtualNames(v) => {
                 self.virtual_names.extend(v);
@@ -616,6 +636,19 @@ impl DesktopView {
         self.placed = placed;
         self.grid = Some(grid);
         self.tl = Some(tl);
+    }
+
+    /// The cell's rectangle with the free offset of a not-aligned item, in its own monitor's canvas pixels.
+    pub(super) fn cell_rect_on(&self, id: &ItemId) -> Option<(usize, Rect)> {
+        let p = self.resolved.placed.get(id)?;
+        let b = self.backend.as_ref()?;
+        if p.monitor == b.canvas {
+            let g = self.grid.as_ref()?;
+            return Some((p.monitor, g.cell_rect(p.cell).offset(p.dx, p.dy)));
+        }
+        let spec = b.specs.get(p.monitor)?;
+        let g = Grid::new(spec.work, self.store.get().metrics_at(spec.scale_percent));
+        Some((p.monitor, g.cell_rect(p.cell).offset(p.dx, p.dy)))
     }
 
     /// The cell's rectangle with the free offset of a not-aligned item, in canvas pixels.

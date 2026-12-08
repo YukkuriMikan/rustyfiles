@@ -105,13 +105,17 @@ enum Addons {
         var program: String?
         while let u = walker?.nextObject() as? URL {
             if u.lastPathComponent == info.id, fm.isExecutableFile(atPath: u.path) {
-                program = String(u.path.dropFirst(target.path.count + 1))
+                // by path components of the resolved paths: the walker may give /private/var/… for /var/…
+                let base = target.resolvingSymlinksInPath().pathComponents
+                program = u.resolvingSymlinksInPath().pathComponents.dropFirst(base.count).joined(separator: "/")
                 break
             }
         }
         guard let program else { throw FileOps.Failure(message: String(localized: "\(info.name)'s program is missing from its download.")) }
         let record = try JSONEncoder().encode(Installed(version: info.version, program: program))
         try record.write(to: dir.appendingPathComponent("installed.json"), options: .atomic)
+        // HyperDownload: its host settings and the browsers' manifests point at the new program
+        if info.id == HyperDownload.id { HyperDownload.registerBrowserHost() }
         // older versions go once the new one is in use
         for old in (try? fm.contentsOfDirectory(atPath: dir.path)) ?? [] where old != info.version && old != "installed.json" {
             try? fm.removeItem(at: dir.appendingPathComponent(old))
@@ -119,6 +123,7 @@ enum Addons {
     }
 
     static func remove(_ id: String) {
+        if id == HyperDownload.id { HyperDownload.unregisterBrowserHost() }
         try? FileManager.default.removeItem(at: root.appendingPathComponent(id, isDirectory: true))
     }
 

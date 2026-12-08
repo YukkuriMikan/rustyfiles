@@ -138,6 +138,7 @@ fn render(v: &Entity<FolderView>, owner: AnyWindowHandle, dual: Rc<Cell<bool>>, 
     };
     let w_hidden = weak.clone();
     let ext = s.show_extensions;
+    let thumbs = s.show_thumbnails;
     let adaptive = s.default_view == crate::settings::DefaultView::Adaptive;
     let (d, sh) = (dual.get(), shelf.get());
     let dual2 = dual.clone();
@@ -167,6 +168,14 @@ fn render(v: &Entity<FolderView>, owner: AnyWindowHandle, dual: Rc<Cell<bool>>, 
             t!("Dosya uzantıları"),
             crate::settings_view::switch("lt-ext", p, ext, move |window, cx| {
                 crate::settings::update(cx, |s| s.show_extensions = !ext);
+                window.refresh();
+            }),
+        ))
+        // (here as well as in Settings: a switch one changes while looking at a folder, discussion 1418)
+        .child(row(
+            t!("Küçük resimler"),
+            crate::settings_view::switch("lt-thumbs", p, thumbs, move |window, cx| {
+                crate::settings::update(cx, |s| s.show_thumbnails = !thumbs);
                 window.refresh();
             }),
         ))

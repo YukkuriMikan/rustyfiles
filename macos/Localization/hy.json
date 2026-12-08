@@ -1,4 +1,13 @@
 {
+"Rename with a slow second click": "Վերանվանել դանդաղ երկրորդ սեղմումով",
+"A click on the name of the item already selected starts renaming it, as in Finder.": "Արդեն ընտրված տարրի անվան վրա սեղմելը սկսում է դրա վերանվանումը, ինչպես Finder-ում։",
+"Torrents and magnet links are downloaded with HyperDownload": "Թորենթներն ու magnet հղումները ներբեռնվում են HyperDownload-ով",
+"HyperDownload is a free add-on of rustyfiles. Install it in Settings › Add-ons, then open the link again.": "HyperDownload-ը rustyfiles-ի անվճար հավելում է։ Տեղադրեք այն Կարգավորումներ › Հավելումներ բաժնում, ապա նորից բացեք հղումը։",
+"Open Add-ons": "Բացել հավելումները",
+"“%@” can’t be moved to the Trash because its volume doesn’t have one.": "«%@»-ը հնարավոր չէ տեղափոխել Աղբարկղ, քանի որ դրա հատորն Աղբարկղ չունի։",
+"%lld items can’t be moved to the Trash because their volume doesn’t have one.": "%lld տարր հնարավոր չէ տեղափոխել Աղբարկղ, քանի որ դրանց հատորն Աղբարկղ չունի։",
+"Do you want to delete them immediately? This can’t be undone.": "Ջնջե՞լ դրանք անմիջապես։ Սա հնարավոր չէ հետարկել։",
+"Delete Immediately": "Ջնջել անմիջապես",
 "Package Folder Extensions": "Փաթեթ-թղթապանակների ընդլայնումներ",
 "Add Package Extension": "Ավելացնել փաթեթի ընդլայնում",
 "Edit Package Extension": "Խմբագրել փաթեթի ընդլայնումը",

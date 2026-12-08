@@ -19,11 +19,12 @@
 //!
 //! The machine is a few booleans; feeding it allocates nothing and takes no lock.
 
+use crate::shellhost::input_panel::View;
+
 pub const VK_LWIN: u32 = 0x5B;
 pub const VK_RWIN: u32 = 0x5C;
 
-/// Win+E, Win+D and Win+Shift+S, the three chords of Explorer's that the layer takes over when no Explorer is the shell
-/// (`shell_win_key`).
+/// The Windows-key chords understood by the layer. The layer decides which of them it takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Combo {
     /// Win+E: a file window.
@@ -32,6 +33,8 @@ pub enum Combo {
     Desktop,
     /// Win+Shift+S: the screen snip.
     Snip,
+    /// Win+. and Win+V: the Windows input panel's emoji and clipboard views (issue 1097).
+    InputPanel(View),
     /// Win+1 .. Win+9: the dock's first .. ninth app (0 .. 8), as on Windows' taskbar (issue 91).
     App(u8),
 }
@@ -39,6 +42,8 @@ pub enum Combo {
 pub const VK_E: u32 = 0x45;
 pub const VK_D: u32 = 0x44;
 pub const VK_S: u32 = 0x53;
+pub const VK_V: u32 = 0x56;
+pub const VK_OEM_PERIOD: u32 = 0xBE;
 pub const VK_SHIFT: u32 = 0x10;
 pub const VK_LSHIFT: u32 = 0xA0;
 pub const VK_RSHIFT: u32 = 0xA1;
@@ -48,12 +53,14 @@ pub const fn is_shift(vk: u32) -> bool {
     vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT
 }
 
-/// The chord a letter key makes with a Windows key alone, if it is one of ours (Win+Shift+S needs the Shift and is decided in
+/// The chord a key makes with a Windows key alone, if it is one of ours (Win+Shift+S needs the Shift and is decided in
 /// [`WinMachine::feed_ex`]).
-pub const fn combo_of(vk: u32) -> Option<Combo> {
+const fn combo_of(vk: u32, input_panels: bool) -> Option<Combo> {
     match vk {
         VK_E => Some(Combo::Explorer),
         VK_D => Some(Combo::Desktop),
+        VK_OEM_PERIOD if input_panels => Some(Combo::InputPanel(View::Emoji)),
+        VK_V if input_panels => Some(Combo::InputPanel(View::Clipboard)),
         0x31..=0x39 => Some(Combo::App((vk - 0x31) as u8)),
         _ => None,
     }
@@ -133,12 +140,13 @@ impl WinMachine {
     /// One key event. `injected`: a program sent it. `modifier_held`: Shift, Ctrl or Alt was down at this event (only looked at on a
     /// Windows key's press).
     pub fn feed(&mut self, vk: u32, down: bool, injected: bool, modifier_held: bool) -> WinOutcome {
-        self.feed_ex(vk, down, injected, modifier_held, false)
+        self.feed_ex(vk, down, injected, modifier_held, false, false)
     }
 
     /// [`feed`](Self::feed) that also knows whether the held modifiers are Shift ALONE (`shift_only`: Shift is down, Ctrl and Alt are
     /// not), which is what Win+Shift+S needs at the press of the Windows key and again at the press of S.
-    pub fn feed_ex(&mut self, vk: u32, down: bool, injected: bool, modifier_held: bool, shift_only: bool) -> WinOutcome {
+    /// Beside Explorer, its panel keys count as other keys during the hold (issue 1097).
+    pub fn feed_ex(&mut self, vk: u32, down: bool, injected: bool, modifier_held: bool, shift_only: bool, input_panels: bool) -> WinOutcome {
         if injected {
             return WinOutcome::Nothing;
         }
@@ -158,7 +166,7 @@ impl WinMachine {
                     return WinOutcome::Nothing;
                 }
                 // one Windows key (not both), nothing but our own chords so far, no modifier held now
-                if self.combo_ok && !modifier_held && self.left != self.right && let Some(c) = combo_of(vk) {
+                if self.combo_ok && !modifier_held && self.left != self.right && let Some(c) = combo_of(vk, input_panels) {
                     self.last_combo = Some(vk);
                     return WinOutcome::Combo(c);
                 }
@@ -445,7 +453,7 @@ mod tests {
                 }
                 // (the Shift's own press does not count itself as held)
                 let held = if is_shift(*vk) { before } else { shift };
-                m.feed_ex(*vk, *down, false, held, held)
+                m.feed_ex(*vk, *down, false, held, held, false)
             })
             .collect()
     }
@@ -497,9 +505,9 @@ mod tests {
         assert_eq!(r[4], WinOutcome::Nothing);
         // Ctrl held when the Windows key went down: Win+Ctrl+Shift+S is not ours (the held modifiers are not Shift alone)
         let mut m = WinMachine::new();
-        m.feed_ex(VK_LWIN, true, false, true, false);
-        assert_eq!(m.feed_ex(VK_LSHIFT, true, false, true, false), WinOutcome::Nothing);
-        assert_eq!(m.feed_ex(KEY_S, true, false, true, false), WinOutcome::Nothing);
+        m.feed_ex(VK_LWIN, true, false, true, false, false);
+        assert_eq!(m.feed_ex(VK_LSHIFT, true, false, true, false, false), WinOutcome::Nothing);
+        assert_eq!(m.feed_ex(KEY_S, true, false, true, false, false), WinOutcome::Nothing);
         // Ctrl pressed after the Windows key
         let mut m = WinMachine::new();
         let r = feed_snip(&mut m, &[(VK_LWIN, true), (0xA2, true), (VK_LSHIFT, true), (KEY_S, true)]);
@@ -537,18 +545,18 @@ mod tests {
     #[test]
     fn a_hold_seen_only_while_the_layer_stood_down_has_no_snip() {
         let mut m = WinMachine::new();
-        m.feed_ex(VK_LWIN, true, false, false, false);
+        m.feed_ex(VK_LWIN, true, false, false, false, false);
         m.observe_unseen(VK_LWIN, true, false);
-        assert_eq!(m.feed_ex(KEY_S, true, false, true, true), WinOutcome::Nothing);
+        assert_eq!(m.feed_ex(KEY_S, true, false, true, true, false), WinOutcome::Nothing);
         let mut s = WinMachine::seeded(true, false);
-        assert_eq!(s.feed_ex(KEY_S, true, false, true, true), WinOutcome::Nothing, "a key already down when the hook came up");
+        assert_eq!(s.feed_ex(KEY_S, true, false, true, true, false), WinOutcome::Nothing, "a key already down when the hook came up");
     }
 
     #[test]
     fn an_event_a_program_sent_is_never_the_snip() {
         let mut m = WinMachine::new();
-        m.feed_ex(VK_LWIN, true, false, false, false);
-        m.feed_ex(VK_LSHIFT, true, false, false, false);
-        assert_eq!(m.feed_ex(KEY_S, true, true, true, true), WinOutcome::Nothing);
+        m.feed_ex(VK_LWIN, true, false, false, false, false);
+        m.feed_ex(VK_LSHIFT, true, false, false, false, false);
+        assert_eq!(m.feed_ex(KEY_S, true, true, true, true, false), WinOutcome::Nothing);
     }
 }

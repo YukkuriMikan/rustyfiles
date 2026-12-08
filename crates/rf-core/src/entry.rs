@@ -111,7 +111,9 @@ impl Filter {
         if !self.show_system && e.is_system() && e.is_hidden() {
             return false;
         }
-        if !e.is_dir() && (self.folders_only || (!self.patterns.is_empty() && !matches_patterns(&self.patterns, &e.name))) {
+        // (a shortcut is kept whatever the type filter: it may lead to a folder, and Windows' own dialog shows it; issue 1298)
+        let shortcut = &*e.ext == "lnk";
+        if !e.is_dir() && (self.folders_only || (!self.patterns.is_empty() && !shortcut && !matches_patterns(&self.patterns, &e.name))) {
             return false;
         }
         // the shown (localized) name or the real one: "İndir" and "Down" both find Downloads
@@ -244,6 +246,19 @@ mod tests {
         assert_eq!(&e.name[..e.stem_len()], "x");
         let k = Entry::new("a.\u{212A}", EntryKind::File, 0, 0, 0, 0);
         assert_eq!(&k.name[..k.stem_len()], "a");
+    }
+
+    /// Issue 1298: an Open/Save dialog's type filter keeps shortcuts, which may lead to a folder (Windows' own dialog shows them);
+    /// a folder picker still lists folders only.
+    #[test]
+    fn a_dialog_type_filter_keeps_shortcuts() {
+        let link = Entry::new("Projeler.lnk", EntryKind::File, 0, 0, 0, 0);
+        let other = Entry::new("a.rs", EntryKind::File, 0, 0, 0, 0);
+        let f = Filter { patterns: "*.txt".into(), ..Default::default() };
+        assert!(f.accepts(&link));
+        assert!(!f.accepts(&other));
+        let folders = Filter { folders_only: true, ..Default::default() };
+        assert!(!folders.accepts(&link));
     }
 
     #[test]

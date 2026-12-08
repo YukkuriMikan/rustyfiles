@@ -4,13 +4,14 @@
 //! The effect returned from `Drop` stays `DROPEFFECT_COPY` on purpose: the application performs
 //! the copy/move itself, and returning MOVE would make some sources delete the originals.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
 use std::cell::RefCell;
 
 use windows::Win32::Foundation::{HWND, POINTL};
 use windows::Win32::System::Com::IDataObject;
 use windows::Win32::System::Ole::{DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE};
-use windows::Win32::System::SystemServices::{MK_CONTROL, MK_SHIFT, MODIFIERKEYS_FLAGS};
+use windows::Win32::System::SystemServices::{MK_CONTROL, MK_RBUTTON, MK_SHIFT, MODIFIERKEYS_FLAGS};
 
 /// MK_ALT (0x20) is not exported by the windows crate.
 const MK_ALT_BIT: u32 = 0x20;
@@ -25,10 +26,6 @@ type RightDrop = Box<dyn FnOnce(HWND, &IDataObject, MODIFIERKEYS_FLAGS, POINTL, 
 thread_local! {
     // Some only during the synchronous GPUI hit test for a right-button drop.
     static RIGHT_DROP: RefCell<Option<Option<RightDrop>>> = const { RefCell::new(None) };
-}
-
-pub fn is_right_drop() -> bool {
-    RIGHT_DROP.with_borrow(Option::is_some)
 }
 
 /// Select the Shell item under the pointer. Its modal menu runs after GPUI returns.
@@ -64,6 +61,20 @@ pub(crate) fn set_allowed(ok: DROPEFFECT) {
 
 pub(crate) fn clear_allowed() {
     ALLOWED.store(COPY | MOVE | LINK, Ordering::Relaxed);
+    RIGHT.store(false, Ordering::Relaxed);
+}
+
+/// The drag over a window is made with the right mouse button (its key state while it moves: by the drop the button is up).
+static RIGHT: AtomicBool = AtomicBool::new(false);
+
+/// Whether the drag being dropped was made with the right mouse button: File Explorer then asks what to do with the items (Copy here,
+/// Move here, Create shortcuts here) instead of doing it. Read while the application handles the drop.
+pub fn right_button() -> bool {
+    RIGHT.load(Ordering::Relaxed)
+}
+
+pub(crate) fn note_keys(keys: MODIFIERKEYS_FLAGS) {
+    RIGHT.store(keys.0 & MK_RBUTTON.0 != 0, Ordering::Relaxed);
 }
 
 /// [`effect_for`], and one the source allows: an effect it does not allow makes Windows refuse the drop, and the user sees nothing

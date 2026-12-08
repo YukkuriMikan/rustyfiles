@@ -129,26 +129,42 @@ fn ask(server: &str) -> bool {
             }
         };
         named_there.store(true, std::sync::atomic::Ordering::Relaxed);
-        for port in PORTS {
-            for a in &addrs {
-                let left = ASK_FOR.saturating_sub(started.elapsed());
-                if left.is_zero() {
-                    let _ = tx.send(false);
-                    return;
-                }
-                let mut a = *a;
-                a.set_port(port);
-                if TcpStream::connect_timeout(&a, left).is_ok() {
-                    let _ = tx.send(true);
-                    return;
-                }
-            }
-        }
-        let _ = tx.send(false);
+        let candidates: Vec<std::net::SocketAddr> = PORTS
+            .iter()
+            .flat_map(|&port| addrs.iter().map(move |a| std::net::SocketAddr::new(a.ip(), port)))
+            .collect();
+        let _ = tx.send(any_answers(candidates, ASK_FOR.saturating_sub(started.elapsed())));
     });
     // The limit passed. With the name still being looked up nothing is known about any server: Windows takes seconds to give up
     // on a name no machine has, and that is what a cloud drive's made-up server name is. The listing goes ahead.
     rx.recv_timeout(ASK_FOR + Duration::from_millis(200)).unwrap_or_else(|_| !named.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Whether any of `candidates` takes a TCP connection within `limit`, all tried at once: an address that never answers (a link-local
+/// IPv6 address the server does not listen on, given first by the name lookup) waits out its time without holding up the others
+/// (issue 1361: tried one after another, the first took the whole limit and a server that answered on IPv4 read as silent).
+fn any_answers(candidates: Vec<std::net::SocketAddr>, limit: Duration) -> bool {
+    if candidates.is_empty() || limit.is_zero() {
+        return false;
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let n = candidates.len();
+    for a in candidates {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(TcpStream::connect_timeout(&a, limit).is_ok());
+        });
+    }
+    drop(tx);
+    let until = Instant::now() + limit;
+    for _ in 0..n {
+        match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            Ok(true) => return true,
+            Ok(false) => {}
+            Err(_) => return false,
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -176,6 +192,22 @@ mod tests {
         assert!(!smb_device(r"\Device\HarddiskVolume3"));
         // this machine's system drive is a disk, not a share
         assert!(!smb_drive('C'));
+    }
+
+    /// Issue 1361: a server whose name gave an unreachable (link-local IPv6) address first and its IPv4 one second read as silent:
+    /// the first try took the whole limit. Every address is tried at once, and any that answers is an answer.
+    #[test]
+    fn an_address_that_never_answers_does_not_hide_one_that_does() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // (an address nobody answers: the connection waits until its time is up)
+        let silent: std::net::SocketAddr = format!("10.255.255.1:{port}").parse().unwrap();
+        let open: std::net::SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+        let t = Instant::now();
+        assert!(any_answers(vec![silent, open], Duration::from_millis(1500)));
+        assert!(t.elapsed() < Duration::from_millis(1000), "took {:?}", t.elapsed());
+        drop(listener);
+        assert!(!any_answers(vec![silent], Duration::from_millis(300)));
     }
 
     #[test]

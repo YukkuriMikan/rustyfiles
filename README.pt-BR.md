@@ -21,6 +21,15 @@
   Escrito do zero em Rust, para Windows e agora macOS.
 </p>
 
+<table align="center">
+  <tr>
+    <td align="center" width="25%"><h3>0.1 s</h3>para abrir uma pasta de 100.000 arquivos<br><sub>Explorador de Arquivos: 1.15 s</sub></td>
+    <td align="center" width="25%"><h3>17×</h3>mais rápido para copiar 10.000 arquivos pequenos<br><sub>1.0 s, Explorador de Arquivos: 17 s</sub></td>
+    <td align="center" width="25%"><h3>0.02 s</h3>para enviar 20.000 arquivos para a Lixeira<br><sub>Motor do próprio Windows: 2.3 s</sub></td>
+    <td align="center" width="25%"><h3>10×</h3>mais rápido que o RAR com o UnRAR oficial<br><sub>nosso próprio motor, rarchive</sub></td>
+  </tr>
+</table>
+
 <p align="center">
   <a href="https://github.com/gelenmedya/rustyfiles/releases/latest"><img alt="Última versão" src="https://img.shields.io/github/v/release/gelenmedya/rustyfiles?label=download&labelColor=232326&color=ff6a1a"></a>
   <a href="https://github.com/gelenmedya/rustyfiles/releases"><img alt="Downloads" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fgelenmedya%2Frustyfiles%2Fbadges%2Fdownloads.json"></a>
@@ -41,6 +50,10 @@
   <br>
   <sub>Feito por uma só pessoa. Se o rustyfiles virar o seu gerenciador de arquivos do dia a dia, considere apoiá-lo.</sub>
 </p>
+
+> [!IMPORTANT]
+> **Baixe o rustyfiles somente pelas [Releases](https://github.com/gelenmedya/rustyfiles/releases) deste repositório, em [rustyfiles.com](https://rustyfiles.com) (que leva até aqui) ou pelo seu [bucket do Scoop](https://github.com/gelenmedya/scoop-rustyfiles).**
+> As cópias instaladas se atualizam sozinhas pelas Releases. Sites como rustyfiles.org e cópias deste repositório em outras contas não são meus, e o download que o rustyfiles.org oferecia não era o nosso arquivo. Ninguém do rustyfiles vai pedir que você cole um comando no PowerShell ou na caixa Executar para instalar ou consertar algo: um comentário ou mensagem que faça isso é malware. O GitHub mostra o SHA-256 de cada arquivo de release ao lado dele, e as notas de cada release terminam com os relatórios do VirusTotal.
 
 <p align="center">
   <a href="https://trendshift.io/repositories/346358?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-346358"><img alt="rustyfiles on Trendshift: repository of the day" src="https://trendshift.io/api/badge/trendshift/repositories/346358/daily" width="250" height="55"></a>
@@ -78,8 +91,8 @@
 
 <img alt="Abrindo pastas: rustyfiles contra o Explorador de Arquivos, Files, Arke e Sigma" src="docs/readme/compare-speed.png" width="100%">
 
-Uma pasta de 100.000 arquivos abre em 105 ms enquanto o rustyfiles roda em segundo plano (Configurações › Avançado), e em 211 ms
-de uma inicialização a frio do app; o Explorador de Arquivos leva 1.15 s. Os números vêm do teste de velocidade integrado ao app, Configurações › Teste de velocidade, para que você possa conferi-los no seu próprio PC.
+Uma pasta de 100.000 arquivos abre em 101 ms enquanto o rustyfiles roda em segundo plano (Configurações › Avançado), e em 237 ms
+de uma inicialização a frio do app; o Explorador de Arquivos leva 1.15 s. O rustyfiles foi o mais rápido de todos os gerenciadores de arquivos que medimos, incluindo o Arke, em todas as pastas, tanto de uma inicialização a frio quanto rodando em segundo plano. Os números vêm do teste de velocidade integrado ao app, Configurações › Teste de velocidade, para que você possa conferi-los no seu próprio PC.
 
 <details>
 <summary><b>Todas as medições e como foram feitas</b></summary>
@@ -90,14 +103,14 @@ Tempo desde o início do app até a lista da pasta ficar parada, em uma janela n
 
 | Pasta | rustyfiles, em segundo plano | rustyfiles, do zero | Explorador de Arquivos | [Files](https://files.community) (em segundo plano) | [Arke](https://github.com/Koimsurai/Arke), em segundo plano | Arke, do zero | [Explorer++](https://explorerplusplus.com) | [Double Commander](https://doublecmd.sourceforge.io) |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|
-| Pasta vazia | **57 ms** | 198 ms | 973 ms | 471 ms | 95 ms | 348 ms | 494 ms | 544 ms |
-| 1.000 arquivos | 96 ms | 209 ms | 1,147 ms | 1,444 ms | **76 ms** | 334 ms | 824 ms | 590 ms |
-| 10.000 arquivos | 93 ms | 221 ms | 1,088 ms | 878 ms | **77 ms** | 336 ms | 1,986 ms | 589 ms |
-| 100.000 arquivos | **105 ms** | 211 ms | 1,148 ms | 3,661 ms | 107 ms | 358 ms | 14,913 ms | 1,395 ms |
-| 2.000 imagens | 99 ms | 201 ms | 1,152 ms | 1,230 ms | **91 ms** | 352 ms | 839 ms | 548 ms |
-| Memória após listar 100.000 arquivos | 52 MB | 62 MB | 87 MB | 301 MB | 51 MB | 64 MB | 226 MB | 140 MB |
+| Pasta vazia | **52 ms** | 180 ms | 972 ms | 700 ms | 74 ms | 291 ms | 494 ms | 544 ms |
+| 1.000 arquivos | **52 ms** | 195 ms | 1,147 ms | 1,489 ms | 78 ms | 300 ms | 824 ms | 590 ms |
+| 10.000 arquivos | **55 ms** | 216 ms | 1,088 ms | 1,707 ms | 84 ms | 313 ms | 1,986 ms | 589 ms |
+| 100.000 arquivos | **101 ms** | 237 ms | 1,148 ms | 3,962 ms | 111 ms | 362 ms | 14,913 ms | 1,395 ms |
+| 2.000 imagens | **49 ms** | 191 ms | 1,152 ms | 1,401 ms | 51 ms | 302 ms | 839 ms | 548 ms |
+| Memória após listar 100.000 arquivos | 52 MB | 63 MB | 87 MB | 278 MB | 73 MB | 66 MB | 226 MB | 140 MB |
 
-[Sigma File Manager](https://github.com/aleksey-hoffman/sigma-file-manager) inicia em 346 ms; não dá para dizer a ele qual pasta abrir, então ele não tem uma linha própria. Medido em uma máquina (Ryzen 7 9800X3D, 32 GB, SSD NVMe, Windows 11) em 2026-12-02, com rustyfiles 1.0.7, Files 4.3, Arke 0.11, Explorer++ e Double Commander (versões atuais). Memória é o conjunto de trabalho privado do processo da própria janela (o número do Gerenciador de Tarefas); em apps com vários processos, conta só esse.
+[Sigma File Manager](https://github.com/aleksey-hoffman/sigma-file-manager) inicia em 346 ms; não dá para dizer a ele qual pasta abrir, então ele não tem uma linha própria. Medido em uma máquina (Ryzen 7 9800X3D, 32 GB, SSD NVMe, Windows 11): rustyfiles 1.1.5, Files 4.3 e Arke 0.12 em 2026-12-08; Explorador de Arquivos (exceto a pasta vazia), Explorer++ e Double Commander em 2026-12-02. Memória é o conjunto de trabalho privado do processo da própria janela (o número do Gerenciador de Tarefas); em apps com vários processos, conta só esse.
 
 #### Uma pasta de 100.000 arquivos que não para de mudar
 
@@ -200,8 +213,10 @@ Em um disco giratório (também em uma caixa USB), o rustyfiles copia um arquivo
 
 |  | rustyfiles | Motor do Windows (Explorador de Arquivos) |
 |---|--:|--:|
-| 20.000 arquivos para a Lixeira | **0.03 s** | 2.7 s |
+| 20.000 arquivos (2.48 GB) para a Lixeira | **0.02 s** | 2.3 s |
 | Extraindo um ZIP de 10.000 arquivos | **3.2 s** | 26.2 s |
+
+A corrida da Lixeira é [do próprio Arke](https://github.com/Koimsurai/Arke/blob/main/docs/benchmarks.md): 20 pastas de 1.000 arquivos, cronometradas desde a tecla Delete até a pasta desaparecer. O Arke 0.12 levou 22 ms nos mesmos arquivos (mediana de três; o rustyfiles, 19 ms).
 
 O motor de cópia resolve conflitos de nomes por conta própria (substituir, pular ou manter os dois), pausa e retoma, pode verificar cada cópia byte a byte e pode limitar a velocidade. O script de teste de cópia é `crates/rf-win/examples/copybench.rs`.
 

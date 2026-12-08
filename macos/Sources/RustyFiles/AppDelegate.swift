@@ -16,6 +16,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Support.countStart()
         StateAPI.apply()
         AppIcon.apply()
+        // HyperDownload's browser host follows the installed program (and a browser installed since)
+        if ProcessInfo.processInfo.environment["RF_SELFTEST"] == nil { DispatchQueue.global(qos: .utility).async { HyperDownload.registerBrowserHost() } }
         GlobalHotKey.apply()
         MountWatcher.start()
         // sizes and dates speak the interface's language ("bayt", decimal comma)
@@ -241,6 +243,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Folders dropped on the Dock icon or opened with `open -a rustyfiles <folder>`.
     func application(_ application: NSApplication, open urls: [URL]) {
+        // a magnet link (a browser hands it over) or a .torrent file: a download with HyperDownload
+        let downloads = urls.filter { $0.scheme == "magnet" || ($0.isFileURL && $0.pathExtension.lowercased() == "torrent") }
+        if !downloads.isEmpty { download(downloads) }
+        let urls = urls.filter { u in !downloads.contains(u) }
         // several folders at once (a selection opened from Finder, `open -a rustyfiles a b`)
         // open as tabs of one window, as the Windows app does with its command line (125);
         // ones that are gone are passed over
@@ -268,6 +274,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 target = openWindow(at: url)
             }
         }
+    }
+
+    /// Magnet links and .torrent files given to rustyfiles: HyperDownload takes them, into the
+    /// Downloads folder; when it is not installed, Settings › Add-ons is offered.
+    private func download(_ items: [URL]) {
+        guard HyperDownload.isInstalled else {
+            NSApp.activate()
+            let a = NSAlert()
+            a.messageText = String(localized: "Torrents and magnet links are downloaded with HyperDownload")
+            a.informativeText = String(localized: "HyperDownload is a free add-on of rustyfiles. Install it in Settings › Add-ons, then open the link again.")
+            a.addButton(withTitle: String(localized: "Open Add-ons"))
+            a.addButton(withTitle: String(localized: "Cancel"))
+            if a.runModal() == .alertFirstButtonReturn {
+                let w = frontController ?? openWindow(at: BrowserTab.homeURL)
+                w.openSettings(page: .addons)
+                w.window?.makeKeyAndOrderFront(nil)
+            }
+            return
+        }
+        let dir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
+        for u in items {
+            HyperDownload.download(u.scheme == "magnet" ? .link(u.absoluteString) : .torrentFile(u), into: dir)
+        }
+        if frontController == nil { openWindow(at: dir) }
+        NSApp.activate()
     }
 
     // MARK: windows

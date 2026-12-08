@@ -239,6 +239,9 @@ pub struct CcView {
     drag: Option<usize>,
     /// The volume the slider shows while the user drags it and until Windows has answered (the snapshot may lag a moment).
     vol_drag: Option<f32>,
+    /// When the volume preview chime last played, and a trailing chime waiting for cooldown to end after rapid wheel/key steps.
+    last_volume_chime: Option<Instant>,
+    _volume_chime: Option<Task<()>>,
     /// What a wheel turned over a slider left over that is less than a notch (a touchpad's small moves add up).
     wheel_rest: f32,
     /// The same two for the microphone: its level while dragged, and what the last click on it asked for.
@@ -332,6 +335,8 @@ impl CcView {
             bt_busy: None,
             drag: None,
             vol_drag: None,
+            last_volume_chime: None,
+            _volume_chime: None,
             wheel_rest: 0.0,
             mic_drag: None,
             mic_mute_ask: None,
@@ -549,6 +554,7 @@ impl CcView {
         self.take_devices_ask(cx);
         self.drag = None;
         self.vol_drag = None;
+        self._volume_chime = None;
         self.mute_ask = None;
         self.mic_drag = None;
         self.mic_mute_ask = None;
@@ -604,6 +610,7 @@ impl CcView {
         self.unfold = Unfold::folded();
         self._unfold = None;
         self.drag = None;
+        self._volume_chime = None;
         cx.notify();
     }
 
@@ -614,6 +621,7 @@ impl CcView {
         self.popup = None;
         self._watch = None;
         self.live = None;
+        self._volume_chime = None;
         self._tasks.clear();
         cx.notify();
     }
@@ -1118,19 +1126,52 @@ impl CcView {
         });
     }
 
-    fn drag_to(&mut self, which: usize, fraction: f32, cx: &mut Context<Self>) {
+    /// Plays Windows' Default Beep at the current output volume right away (when a pointer click or drag on the volume slider ends).
+    fn play_volume_chime(&mut self) {
+        self._volume_chime = None;
+        self.last_volume_chime = Some(Instant::now());
+        audio::play_volume_feedback();
+    }
+
+    /// Plays the volume preview for a wheel notch or key step: immediately past the cooldown, else schedules one trailing chime when
+    /// the cooldown ends so rapid scrolling or a held arrow key does not stutter and the final level is still heard.
+    fn play_volume_chime_step(&mut self, cx: &mut Context<Self>) {
+        if !volume_preview_wanted(cx) {
+            return;
+        }
+        let since = self.last_volume_chime.map(|at| at.elapsed().as_millis() as u64);
+        match cc_model::volume_chime_delay(since) {
+            None => self.play_volume_chime(),
+            Some(wait_ms) => {
+                self._volume_chime = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_millis(wait_ms)).await;
+                    let _ = this.update(cx, |me, _| {
+                        if me.shown && !me.closing {
+                            me.play_volume_chime();
+                        }
+                    });
+                }));
+            }
+        }
+    }
+
+    fn drag_to(&mut self, which: usize, fraction: f32, cx: &mut Context<Self>) -> bool {
+        let mut volume_changed = false;
         match which {
             SL_VOLUME => {
                 let a = sysstate::audio(cx);
                 let steps = a.as_ref().map_or(0, |a| a.steps);
                 let v = audio::slider_to_volume(fraction, steps);
+                let prev = self.vol_drag.or_else(|| a.as_ref().map(|a| audio::slider_to_volume(a.volume, steps)));
+                let unmute = a.is_some_and(|a| a.muted) && v > 0.0;
                 if self.vol_drag != Some(v) {
                     self.vol_drag = Some(v);
                     audio::set_volume(fraction);
                     // like Windows' own slider: raising the volume of a muted speaker unmutes it
-                    if a.is_some_and(|a| a.muted) && v > 0.0 {
+                    if unmute {
                         audio::set_muted(false);
                     }
+                    volume_changed = prev != Some(v) || unmute;
                 }
             }
             app if app >= SL_APP => {
@@ -1161,6 +1202,7 @@ impl CcView {
             _ => {}
         }
         cx.notify();
+        volume_changed
     }
 
     /// The wheel turned over a slider: one part of it per notch, up raises (issue 216), as the arrow keys do.
@@ -1179,7 +1221,9 @@ impl CcView {
         for _ in 0..notches.unsigned_abs() {
             frac = cc_model::slider_key(frac, key, false, parts).unwrap_or(frac);
         }
-        self.drag_to(which, frac, cx);
+        if self.drag_to(which, frac, cx) && which == SL_VOLUME {
+            self.play_volume_chime_step(cx);
+        }
     }
 
     /// A slider's share now and how many parts it has, for the keyboard.
@@ -1500,7 +1544,9 @@ impl CcView {
             .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
                 let Some((frac, parts)) = this.slider_state(which, cx) else { return };
                 if let Some(f) = cc_model::slider_key(frac, ev.keystroke.key.as_str(), ev.keystroke.modifiers.shift, parts) {
-                    this.drag_to(which, f, cx);
+                    if this.drag_to(which, f, cx) && which == SL_VOLUME {
+                        this.play_volume_chime_step(cx);
+                    }
                     cx.stop_propagation();
                 }
             }))
@@ -1534,7 +1580,10 @@ impl CcView {
     }
 
     fn drag_ended(&mut self, cx: &mut Context<Self>) {
-        if self.drag.take().is_some() {
+        if let Some(which) = self.drag.take() {
+            if which == SL_VOLUME && volume_preview_wanted(cx) {
+                self.play_volume_chime();
+            }
             cx.notify();
         }
     }
@@ -2141,4 +2190,9 @@ impl Render for CcView {
             })
             .into_any_element()
     }
+}
+
+/// Settings › Dock › "Play a sound when the volume changes" (off: Windows 11's own slider is silent; PR 1435).
+fn volume_preview_wanted(cx: &App) -> bool {
+    cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_volume_preview_sound)
 }

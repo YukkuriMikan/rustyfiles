@@ -1,7 +1,8 @@
 //! The dock's hover previews (shell plan increment B8): resting the pointer on a RUNNING app's icon for about 400 ms opens a small glass
 //! preview above the icon with one card per window of the app: a live picture of the window (DWM, through the switcher's `ThumbApi`,
 //! with this pop-up as the destination), the app's large icon for a minimised window, the title, and on the card under the pointer a
-//! small x. A click on a card brings that window to the front with the switcher's activation sequence; the x asks the window to close.
+//! small x. A click on a card brings that window to the front with the switcher's activation sequence; the x asks the window to close,
+//! and so does a middle click anywhere on the card when Settings says so.
 //!
 //! THE TIMING is `rf_win::dock::preview::Machine` (pure, tested): this file feeds it the icons' hover events and the preview's own, carries
 //! out what it answers, and sleeps until its next deadline (no polling for the timing). Moving from the icon into the preview keeps it
@@ -459,7 +460,12 @@ fn activate_window(win: WinRef, cx: &mut App) {
     feed(Input::Click, cx);
 }
 
-/// The x of a card: the window is asked to close. Its card goes when the window has (the next look).
+/// Read at the click, so the switch works on a preview that is already open.
+fn middle_closes(cx: &App) -> bool {
+    cx.try_global::<Settings>().is_some_and(|s| s.dock_preview_middle_close)
+}
+
+/// The x of a card, or a middle click on it: the window is asked to close. Its card goes when the window has (the next look).
 fn close_window(win: WinRef) {
     if !winops::close_window(win) {
         log::debug!("dock: a window could not be asked to close");
@@ -705,6 +711,12 @@ impl Render for PreviewView {
                     .cursor_pointer()
                     .on_hover(cx.listener(move |this, on: &bool, _, cx| this.hover_card(i, *on, cx)))
                     .on_click(cx.listener(move |_, _, _, cx| activate_window(win, cx)))
+                    // on the release, as the taskbar does
+                    .on_mouse_up(MouseButton::Middle, cx.listener(move |_, _, _, cx| {
+                        if middle_closes(cx) {
+                            close_window(win);
+                        }
+                    }))
                     .child(picture_box)
                     .child(row),
             );

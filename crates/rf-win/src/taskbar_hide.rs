@@ -157,6 +157,15 @@ unsafe extern "system" fn mon_cb(hmon: HMONITOR, _dc: HDC, _r: *mut RECT, lparam
     BOOL(1)
 }
 
+/// Keeps the last known auto-hide state (or our persisted note at sign-in) when Explorer times out on `ABM_GETSTATE` (issue 777),
+/// so a slow Explorer never tears down secondary bands or falls back to manual work-area changes.
+fn cached_autohide(prev: Option<bool>, answer: Option<bool>, noted: bool) -> bool {
+    match answer {
+        Some(on) => on,
+        None => prev.unwrap_or(noted),
+    }
+}
+
 impl HideWorld for RealWorld {
     fn now_ms(&mut self) -> u64 {
         now_ms()
@@ -214,7 +223,9 @@ impl HideWorld for RealWorld {
         {
             return on;
         }
-        let on = crate::taskbar_autohide::get() == Some(true);
+        let prev = self.autohides.map(|(_, on)| on);
+        let noted = crate::taskbar_autohide::noted(&self.cfg.state_dir).is_some();
+        let on = cached_autohide(prev, crate::taskbar_autohide::get(), noted);
         self.autohides = Some((now, on));
         on
     }
@@ -901,5 +912,15 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(Cmd::Wanted(true))));
         assert_eq!(*Arc::new(Mutex::new(Status::Off)).lock().expect("lock"), Status::Off);
         assert_eq!(FOLLOW_MS.len(), 2);
+    }
+
+    #[test]
+    fn autohide_timeout_keeps_previous_or_noted_state() {
+        assert!(cached_autohide(None, Some(true), false));
+        assert!(!cached_autohide(Some(true), Some(false), true));
+        assert!(cached_autohide(Some(true), None, false));
+        assert!(!cached_autohide(Some(false), None, true));
+        assert!(cached_autohide(None, None, true));
+        assert!(!cached_autohide(None, None, false));
     }
 }

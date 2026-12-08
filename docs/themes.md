@@ -61,3 +61,11 @@ Papirus come as SVG files that can be copied in and renamed this way.
 
 Freedesktop packs are a separate setting, `Settings › Appearance › Icon theme`. When both are set,
 this theme folder's pictures win and the pack fills what this folder does not define.
+
+## Themes from the community
+
+People share their themes in the theme-sharing channel of the [rustyfiles Discord](https://discord.gg/K2banZ36zJ).
+Each theme goes in its own folder under `themes\` and pick it in Settings › Appearance › Theme folder.
+
+- [Catppuccin](https://discord.com/channels/1568794266015244319/1579612608552636537/1579626855357612043)
+  (unofficial) by chip: every flavour and accent, 56 themes in one zip (the dark flavours come with their light variant: pick the light theme in Settings › Appearance).

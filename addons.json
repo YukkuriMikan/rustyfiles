@@ -16,6 +16,16 @@
           "url": "https://github.com/gelenmedya/hyperdownload/releases/download/v0.2.0/hyperdownload-0.2.0-arm64.zip",
           "sha256": "0de305ad4a97a30445c27eb66f4976f3c7150b7a2c3bfdd3e857ee282fec50e1",
           "size": 6808685
+        },
+        "macos-arm64": {
+          "url": "https://github.com/gelenmedya/hyperdownload/releases/download/v0.2.0/hyperdownload-0.2.0-macos-arm64.zip",
+          "sha256": "1f294c7af97d1549c9b2a2cb567b914978f800c37543e4ae3c39f3c2161f238e",
+          "size": 6429402
+        },
+        "macos-x64": {
+          "url": "https://github.com/gelenmedya/hyperdownload/releases/download/v0.2.0/hyperdownload-0.2.0-macos-x64.zip",
+          "sha256": "685f3a6865c3c21690abf200a6d060ae229cac775ef615d35b6395d26d78c7a1",
+          "size": 6996919
         }
       },
       "extension": {

@@ -93,6 +93,26 @@ enum FileOps {
         return out
     }
 
+    /// As `trash`, but the items on a volume that has no Trash (an SMB share, say) are handed
+    /// back instead of failing the lot, so they can be offered for deleting for good, as Finder
+    /// does (issue 1312).
+    static func trashKeepingNoTrash(_ urls: [URL]) throws -> (moved: [(from: URL, to: URL)], noTrash: [URL]) {
+        var out: [(from: URL, to: URL)] = []
+        var noTrash: [URL] = []
+        for u in urls {
+            var result: NSURL?
+            do {
+                try FileManager.default.trashItem(at: u, resultingItemURL: &result)
+            } catch let e as NSError where e.domain == NSCocoaErrorDomain && e.code == NSFeatureUnsupportedError {
+                noTrash.append(u)
+                continue
+            }
+            if let r = result as URL? { out.append((from: r, to: u)) }
+        }
+        TrashBin.remember(out)
+        return (out, noTrash)
+    }
+
     static func rename(_ url: URL, to name: String) throws -> URL {
         guard !name.contains("/"), name != ".", name != ".." else {
             throw Failure(message: String(localized: "A name can’t contain “/”."))

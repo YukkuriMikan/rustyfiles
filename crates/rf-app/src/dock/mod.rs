@@ -40,6 +40,7 @@
 pub mod actions;
 mod app_menu;
 mod backdrop;
+mod band_backdrop;
 mod bin_feed;
 mod cal_feed;
 mod cal_view;

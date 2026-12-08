@@ -8,6 +8,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use futures::StreamExt;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -42,6 +43,7 @@ pub struct PickSession {
     _sub: RefCell<Option<Subscription>>,
     /// Where the Open / Save button was last drawn, for Windows' "Snap To" (issue 148).
     pub ok_at: Rc<Cell<Option<Bounds<Pixels>>>>,
+    uia: Option<Rc<rf_win::picker_uia::PickerUiaHandle>>,
 }
 
 impl PickSession {
@@ -295,6 +297,26 @@ fn picker_size_for(kept: Option<[u16; 2]>, screen: Size<Pixels>) -> Size<Pixels>
     }
 }
 
+/// An empty layer over a part of the picker that tells the UI Automation provider where the part was drawn, in the window's client
+/// pixels, so a screen reader outlines the real name box and buttons instead of an estimate (PR 877). Nothing without a provider.
+fn uia_place(s: &PickSession, part: rf_win::picker_uia::PickerPart) -> impl IntoElement {
+    let uia = s.uia.clone();
+    canvas(
+        move |b, window, _| {
+            if let Some(u) = &uia {
+                let k = window.scale_factor();
+                let px = |v: Pixels| (f32::from(v) * k).round() as i32;
+                u.set_bounds(part, (px(b.origin.x), px(b.origin.y), px(b.size.width), px(b.size.height)));
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
 #[cfg(test)]
 mod size_tests {
     #[test]
@@ -403,13 +425,31 @@ fn open_window(pipe: File, req: Request, cx: &mut App) {
             raise_off_thread(hwnd);
         }
         let pipe = pipe.borrow_mut().take();
+        let uia_title = title.clone();
         cx.new(|cx| {
             let mut ws = Workspace::new(Some(start), None, window, cx);
             for p in others {
                 ws.add_quiet_tab(Location::Path(p), window, cx);
             }
             // (the box's own words, shown while it is empty: the strip has no label beside it any more)
-            let hint = if req.mode == Mode::Folder { t!("Klasör:") } else { t!("Dosya adı:") }.trim_end_matches(':').to_string();
+            let edit_label = if req.mode == Mode::Folder { t!("Klasör:") } else { t!("Dosya adı:") };
+            let hint = edit_label.trim_end_matches(':').to_string();
+            let ok_text = ok_label(&req).to_string();
+            let (uia_tx, mut uia_rx) = futures::channel::mpsc::unbounded();
+            let uia = rf_win::picker_uia::attach(
+                hwnd,
+                rf_win::picker_uia::PickerUiaConfig {
+                    title: uia_title,
+                    edit_label: edit_label.to_string(),
+                    ok_label: ok_text,
+                    cancel_label: t!("İptal").to_string(),
+                    initial_name: req.file_name.clone(),
+                },
+                move |cmd| {
+                    let _ = uia_tx.unbounded_send(cmd);
+                },
+            )
+            .map(Rc::new);
             let name = cx.new(|cx| InputState::new(window, cx).placeholder(hint).default_value(req.file_name.clone()));
             let session = Rc::new(PickSession {
                 filter_ix: Cell::new(req.filter_index.max(1)),
@@ -420,13 +460,51 @@ fn open_window(pipe: File, req: Request, cx: &mut App) {
                 touched: Cell::new(false),
                 _sub: RefCell::new(None),
                 ok_at: Rc::new(Cell::new(None)),
+                uia: uia.clone(),
             });
-            let sub = cx.subscribe_in(&name, window, |ws: &mut Workspace, _, ev: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter { .. } = ev {
-                    accept(ws, window, cx);
+            let sub = cx.subscribe_in(&name, window, |ws: &mut Workspace, input, ev: &InputEvent, window, cx| {
+                match ev {
+                    InputEvent::PressEnter { .. } => accept(ws, window, cx),
+                    InputEvent::Change => {
+                        if let Some(u) = ws.picker().and_then(|s| s.uia.clone()) {
+                            u.set_name(&input.read(cx).value());
+                        }
+                    }
+                    _ => {}
                 }
             });
             *session._sub.borrow_mut() = Some(sub);
+            if uia.is_some() {
+                let ws_weak = cx.entity().downgrade();
+                window
+                    .spawn(cx, async move |cx| {
+                        while let Some(cmd) = uia_rx.next().await {
+                            let res = cx.update(|window, cx| {
+                                let Some(ws_ent) = ws_weak.upgrade() else { return };
+                                match cmd {
+                                    rf_win::picker_uia::PickerUiaCmd::SetName(val) => {
+                                        let _ = ws_ent.update(cx, |ws, cx| {
+                                            if let Some(s) = ws.picker() {
+                                                s.touched.set(true);
+                                                s.name.update(cx, |st, cx| st.set_value(val, window, cx));
+                                            }
+                                        });
+                                    }
+                                    rf_win::picker_uia::PickerUiaCmd::Accept => {
+                                        let _ = ws_ent.update(cx, |ws, cx| accept(ws, window, cx));
+                                    }
+                                    rf_win::picker_uia::PickerUiaCmd::Cancel => {
+                                        let _ = ws_ent.update(cx, |ws, _| cancel(ws, window));
+                                    }
+                                }
+                            });
+                            if res.is_err() {
+                                break;
+                            }
+                        }
+                    })
+                    .detach();
+            }
             let save = session.req.mode == Mode::Save;
             let ok_at = session.ok_at.clone();
             ws.set_picker(session, window, cx);
@@ -610,6 +688,23 @@ fn parse_names(text: &str) -> Vec<String> {
     t.split('"').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect()
 }
 
+/// The shortcut a name typed into the file name box may mean: the name itself when it ends in `.lnk`, else the name with `.lnk` after
+/// it ("Projects" for "Projects.lnk", as Windows' own dialog takes it). Whether that file is there is asked by the caller. `None` for
+/// no name or several. Pure.
+fn typed_shortcut(dir: Option<&Path>, text: &str) -> Option<PathBuf> {
+    let text = text.trim();
+    if text.is_empty() || text.contains('"') {
+        return None;
+    }
+    let p = resolve(dir, text)?;
+    if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
+        return Some(p);
+    }
+    let mut name = p.file_name()?.to_os_string();
+    name.push(".lnk");
+    Some(p.with_file_name(name))
+}
+
 fn resolve(dir: Option<&Path>, name: &str) -> Option<PathBuf> {
     let p = Path::new(name);
     if p.is_absolute() {
@@ -714,7 +809,47 @@ pub(crate) fn picked(ws: &mut Workspace, paths: Vec<PathBuf>, window: &mut Windo
 }
 
 /// OK button / Enter in the name box.
+/// Whether every part of `target` after its drive or share is a name Windows allows: none of `: * ? " < > |`, and not ending in a dot
+/// or a space (File Explorer's and Windows' own dialog's rule).
+fn valid_save_target(target: &Path) -> bool {
+    target.components().all(|c| match c {
+        std::path::Component::Normal(n) => {
+            let n = n.to_string_lossy();
+            !n.contains([':', '*', '?', '"', '<', '>', '|']) && !n.ends_with('.') && !n.ends_with(' ')
+        }
+        _ => true,
+    })
+}
+
 pub(crate) fn accept(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let Some(s) = ws.picker() else { return };
+    // A name typed in the file name box that is a shortcut's ("Projects" with Projects.lnk here): one to a folder goes there, as in
+    // Windows' own dialog (a sponsor's mail, 2026-12-07: a folder of shortcuts to get around with, and the save made
+    // "Projects.lnk.pdf" in it). The link is read off the UI thread; anything else goes on as typed.
+    if !matches!(s.req.mode, Mode::Folder) {
+        let dir = ws.active_view().read(cx).current_dir();
+        let text = s.name.read(cx).value().trim().to_string();
+        if let Some(link) = typed_shortcut(dir.as_deref(), &text).filter(|l| l.is_file()) {
+            let name = s.name.clone();
+            cx.spawn_in(window, async move |ws, cx| {
+                let folder = cx.background_executor().spawn(async move { crate::folder_view::shortcut_folder(&link) }).await;
+                let _ = ws.update_in(cx, |ws, window, cx| match folder {
+                    Some(to) => {
+                        ws.active_view().update(cx, |v, cx| v.navigate(Location::Path(to), cx));
+                        name.update(cx, |st, cx| st.set_value("", window, cx));
+                    }
+                    None => accept_as_typed(ws, window, cx),
+                });
+            })
+            .detach();
+            return;
+        }
+    }
+    accept_as_typed(ws, window, cx);
+}
+
+/// [`accept`] for the name as typed (no shortcut to follow).
+fn accept_as_typed(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let Some(s) = ws.picker() else { return };
     let view = ws.active_view();
     let dir = view.read(cx).current_dir();
@@ -771,6 +906,11 @@ pub(crate) fn accept(ws: &mut Workspace, window: &mut Window, cx: &mut Context<W
             };
             if target.is_dir() {
                 return navigate(ws, target, window, cx);
+            }
+            // a name Windows does not allow: said here, the dialog stays open (issue 1315: "Paper title: subtitle.pdf" was handed to the
+            // browser, which saved nothing and said nothing; a colon even names an NTFS stream)
+            if !valid_save_target(&target) {
+                return tell(t!("Dosya adı şu karakterleri içeremez: \\ / : * ? \" < > | ve nokta ile bitemez."), window, cx);
             }
             if target.extension().is_none() {
                 let ext = save_ext(&s.patterns(), &s.req.default_ext);
@@ -934,7 +1074,9 @@ pub(crate) fn footer(ws: &mut Workspace, s: &Rc<PickSession>, p: &Palette, windo
         .bg(p.hover)
         .border_1()
         .border_color(p.border)
-        .child(div().flex_1().min_w_0().child(crate::text_menu::input(&s.name).appearance(false).prefix(prefix)));
+        .child(div().flex_1().min_w_0().child(crate::text_menu::input(&s.name).appearance(false).prefix(prefix)))
+        .relative()
+        .child(uia_place(s, rf_win::picker_uia::PickerPart::Name));
     let action_row = h_flex()
         .w_full()
         .gap_3()
@@ -949,9 +1091,15 @@ pub(crate) fn footer(ws: &mut Workspace, s: &Rc<PickSession>, p: &Palette, windo
             button("pick-ok", ok, true)
                 .relative()
                 .child(canvas(move |b, _, _| at.set(Some(b)), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+                .child(uia_place(s, rf_win::picker_uia::PickerPart::Accept))
                 .on_click(cx.listener(|ws, _, window, cx| accept(ws, window, cx)))
         })
-        .child(button("pick-cancel", t!("İptal").into(), false).on_click(cx.listener(|ws, _, window, _| cancel(ws, window))));
+        .child(
+            button("pick-cancel", t!("İptal").into(), false)
+                .relative()
+                .child(uia_place(s, rf_win::picker_uia::PickerPart::Cancel))
+                .on_click(cx.listener(|ws, _, window, _| cancel(ws, window))),
+        );
     v_flex()
         .w_full()
         .flex_shrink_0()
@@ -970,7 +1118,34 @@ pub(crate) fn footer(ws: &mut Workspace, s: &Rc<PickSession>, p: &Palette, windo
 #[cfg(test)]
 mod tests {
     // not `super::*`: gpui's `test` macro would shadow the built-in one
-    use super::{folder_choice, names_text, parse_names, renamed_for_type, resolve, save_ext};
+    use super::{folder_choice, names_text, parse_names, renamed_for_type, resolve, save_ext, typed_shortcut, valid_save_target};
+
+    /// A name typed into the file name box may be a shortcut's (a folder of shortcuts to get around with, as in Windows' own
+    /// dialog): "Projects" names "Projects.lnk" when there is one, and "Projects.lnk" itself; a path too.
+    #[test]
+    fn a_typed_name_can_name_a_shortcut() {
+        use std::path::PathBuf;
+        let here = Some(std::path::Path::new(r"C:\links"));
+        assert_eq!(typed_shortcut(here, "Projects"), Some(PathBuf::from(r"C:\links\Projects.lnk")));
+        assert_eq!(typed_shortcut(here, "Projects.lnk"), Some(PathBuf::from(r"C:\links\Projects.lnk")));
+        assert_eq!(typed_shortcut(here, "Projects.LNK"), Some(PathBuf::from(r"C:\links\Projects.LNK")));
+        assert_eq!(typed_shortcut(here, "notes.txt"), Some(PathBuf::from(r"C:\links\notes.txt.lnk")));
+        assert_eq!(typed_shortcut(here, r"D:\other\Work"), Some(PathBuf::from(r"D:\other\Work.lnk")));
+        assert_eq!(typed_shortcut(here, ""), None);
+        assert_eq!(typed_shortcut(here, "\"a\" \"b\""), None, "several names");
+    }
+
+    /// Issue 1315: a name Windows does not allow ("Paper title: subtitle.pdf") is refused with a word in the dialog, as Windows' own
+    /// dialog does, instead of being handed to the app; the drive's colon of a full path is fine.
+    #[test]
+    fn a_save_name_with_a_character_windows_refuses_is_not_taken() {
+        use std::path::Path;
+        assert!(!valid_save_target(Path::new(r"C:\Users\me\Downloads\Paper title: subtitle.pdf")));
+        assert!(!valid_save_target(Path::new(r"C:\Users\me\Downloads\a?.pdf")));
+        assert!(!valid_save_target(Path::new(r"C:\Users\me\Downloads\rapor.")));
+        assert!(valid_save_target(Path::new(r"C:\Users\me\Downloads\Paper title - subtitle.pdf")));
+        assert!(valid_save_target(Path::new(r"\\server\share\a b.pdf")));
+    }
 
     /// Issue 424: the chosen file type decides the extension, as in Windows' own dialog.
     #[test]

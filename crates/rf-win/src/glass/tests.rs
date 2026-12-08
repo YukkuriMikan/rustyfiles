@@ -234,14 +234,14 @@ fn constant_buffer_matches_the_shader() {
             }
         })
         .sum();
-    assert_eq!(fields, 12 + 4 + 3 * MAX_LENSES, "float4 fields of the shader's cbuffer");
+    assert_eq!(fields, 12 + 4 + 3 * MAX_LENSES + 3, "float4 fields of the shader's cbuffer");
     assert_eq!(size_of::<Cb>() / 16, fields, "the Rust struct and the shader's cbuffer must have the same number of float4");
     // the lens count of the shader is the engine's
     assert!(src.contains(&format!("static const uint MAX_LENSES = {MAX_LENSES};")), "MAX_LENSES differs between glass.hlsl and mod.rs");
-    // the order of the fields, by name: the lens block comes last, after uOpt
+    // the order of the fields, by name: the lens block comes after uOpt, followed by the rim / clip / effect fields
     let names: Vec<&str> = body.lines().filter_map(|l| l.trim_start().strip_prefix("float4 ")).filter_map(|l| l.split([';', '[']).next()).collect();
     assert_eq!(names[11], "uOpt");
-    assert_eq!(&names[12..], ["uLensA", "uLensB", "uLensC", "uLensT", "uLens"]);
+    assert_eq!(&names[12..], ["uLensA", "uLensB", "uLensC", "uLensT", "uLens", "uRimEdge", "uClip", "uEffect"]);
 }
 
 #[test]
@@ -1076,4 +1076,187 @@ fn the_part_on_another_monitor_comes_from_its_picture() {
     // the other monitor above, a window at its top edge
     let (_, [_, y0, _, y1]) = other_monitor_crop((300, 20), pad, region, (0, -1440), (2560, 1440)).unwrap();
     assert_eq!((y0, y1), (0, 44), "the 44 px of padding above this monitor's top come from the one above");
+}
+
+/// Draws through the same offscreen pipeline as `gpu::render_on` (`check = true`), applying `effects`.
+fn render_with_effects(
+    src: &[u8],
+    sw: u32,
+    sh: u32,
+    rect: (i32, i32, u32, u32),
+    radius: f32,
+    look: &Look,
+    effects: GlassEffects,
+    force_warp: bool,
+) -> Result<Vec<u8>, String> {
+    let geo = Geometry { w: rect.2, h: rect.3, origin: (rect.0, rect.1), scale: 1.0, radius_px: radius, cut_corners: true, shape: None, shadow: None };
+    let effects = effects.sanitized();
+    with_renderer(force_warp, |r| unsafe {
+        let e = |what: &'static str| move |er: windows::core::Error| format!("{what}: {er}");
+        let src_tex = Source::new(&r.g, sw, sh, Some(src)).map_err(e("source texture"))?;
+        let region = Region::new(&r.g, geo.w, geo.h, region_pad(geo.scale)).map_err(e("region texture"))?;
+        let mut prepared = prep(r, &region, &src_tex, &geo, look, true);
+        prepared.set_effects(effects, geo.scale);
+        let fmt = windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+        let bind = (windows::Win32::Graphics::Direct3D11::D3D11_BIND_RENDER_TARGET.0
+            | windows::Win32::Graphics::Direct3D11::D3D11_BIND_SHADER_RESOURCE.0) as u32;
+        let off = gpu::tex2d(&r.g, geo.w, geo.h, 1, fmt, bind).map_err(e("target texture"))?;
+        let rtv = gpu::rtv_mip(&r.g, &off, fmt, 0).map_err(e("target view"))?;
+        r.g.ctx.ClearRenderTargetView(&rtv, &[0.0; 4]);
+        gpu::glass_pass(r, &region, &prepared, &geo, &rtv);
+        let out = gpu::readback(&r.g, &off, geo.w, geo.h, 4).map_err(e("read back"))?;
+        if let Err(er) = r.g.dev.GetDeviceRemovedReason() {
+            return Err(format!("the device was removed while drawing: {er}"));
+        }
+        Ok(out)
+    })
+}
+
+/// Issue 1065: `GlassEffects::sanitized` clamps `blur_under` / `blur_under_dark` to `0..=1`, replaces non-finite values with `0.0`,
+/// and canonicalizes `blur_under_dark` to `0.0` whenever `blur_under == 0.0` so `Presented` equality avoids redundant redraws.
+#[test]
+fn glass_effects_sanitized_clamps_and_canonicalizes_blur_under() {
+    let def = GlassEffects::default();
+    assert_eq!(def.blur_under, 0.0);
+    assert_eq!(def.blur_under_dark, 0.0);
+    assert_eq!(def.sanitized(), def);
+
+    // Out-of-range clamping when active.
+    let hi = GlassEffects { blur_under: 2.5, blur_under_dark: 3.0, ..GlassEffects::default() }.sanitized();
+    assert_eq!((hi.blur_under, hi.blur_under_dark), (1.0, 1.0));
+    let lo_tone = GlassEffects { blur_under: 0.5, blur_under_dark: -0.4, ..GlassEffects::default() }.sanitized();
+    assert_eq!((lo_tone.blur_under, lo_tone.blur_under_dark), (0.5, 0.0));
+    let mid = GlassEffects { blur_under: 0.6, blur_under_dark: 0.25, ..GlassEffects::default() }.sanitized();
+    assert_eq!((mid.blur_under, mid.blur_under_dark), (0.6, 0.25));
+
+    // Canonicalized to `0.0` whenever `blur_under` resolves to `0.0` (zero, negative, NaN, inf).
+    for bu in [0.0f32, -0.5, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let s = GlassEffects { blur_under: bu, blur_under_dark: 1.0, ..GlassEffects::default() }.sanitized();
+        assert_eq!((s.blur_under, s.blur_under_dark), (0.0, 0.0), "blur_under={bu}");
+        assert_eq!(s, def, "canonicalized inactive blur_under must equal default (blur_under={bu})");
+    }
+
+    // Non-finite `blur_under_dark` with active `blur_under` falls back to `0.0`.
+    for tone in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let s = GlassEffects { blur_under: 0.75, blur_under_dark: tone, ..GlassEffects::default() }.sanitized();
+        assert_eq!((s.blur_under, s.blur_under_dark), (0.75, 0.0), "blur_under_dark={tone}");
+    }
+}
+
+/// Issue 1065: offscreen shader checks for `acrylic` and `blur_under` / `blur_under_dark` (bit-for-bit default identity, frosted dark
+/// Acrylic grade, dark/light Blur-bar underlay harmonization across mismatched glass looks, and absence of NaN/Inf pixels).
+#[test]
+fn acrylic_and_blur_underlay_shader_behavior() {
+    if !can_draw() {
+        return;
+    }
+    let (sw, sh) = (480u32, 360u32);
+    let rect = (60, 40, 360u32, 280u32);
+    let stripes = symmetric_stripes(sw, sh);
+    let mid_grey = picture(sw, sh, |_, _| [150, 150, 150]);
+    let black = picture(sw, sh, |_, _| [0, 0, 0]);
+    let dark_look = Look::regular(true, &LookParams::DEFAULT);
+    let light_look = Look::regular(false, &LookParams::DEFAULT);
+    let luma_of = |p: [u8; 4]| 0.2126 * p[2] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[0] as f32;
+
+    for warp in drivers() {
+        let assert_no_non_finite = |img: &[u8], label: &str| {
+            let bad = img.as_chunks::<4>().0.iter().filter(|p| **p == [255, 0, 255, 255]).count();
+            assert_eq!(bad, 0, "non-finite magenta pixels in {label} (warp {warp})");
+        };
+
+        // (a) `blur_under == 0.0` is bit-for-bit identical to `GlassEffects::default()` (and plain `render_with`).
+        let plain = render_with(&stripes, sw, sh, rect, 8.0, &dark_look, warp).expect("render plain");
+        let default_fx = render_with_effects(&stripes, sw, sh, rect, 8.0, &dark_look, GlassEffects::default(), warp).expect("render default");
+        let zero_bu = render_with_effects(
+            &stripes,
+            sw,
+            sh,
+            rect,
+            8.0,
+            &dark_look,
+            GlassEffects { blur_under: 0.0, blur_under_dark: 1.0, ..GlassEffects::default() },
+            warp,
+        )
+        .expect("render blur_under=0");
+        assert!(default_fx == plain, "GlassEffects::default() must match plain render bit-for-bit (warp {warp})");
+        assert!(zero_bu == default_fx, "blur_under == 0.0 must match GlassEffects::default() bit-for-bit (warp {warp})");
+        assert_no_non_finite(&zero_bu, "stripes blur_under=0");
+
+        // (b) Dark `acrylic == 1.0` over mid-grey (150, 150, 150) produces translucent frosted grey around 88..=98.
+        let ac_dark = render_with_effects(
+            &mid_grey,
+            sw,
+            sh,
+            rect,
+            8.0,
+            &dark_look,
+            GlassEffects { acrylic: 1.0, ..GlassEffects::default() },
+            warp,
+        )
+        .expect("render dark acrylic");
+        assert_no_non_finite(&ac_dark, "mid-grey dark acrylic=1.0");
+        let p_ac = px(&ac_dark, rect.2, rect.2 / 2, rect.3 / 2);
+        let l_ac = luma_of(p_ac);
+        assert_eq!(p_ac[3], 255, "dark acrylic centre alpha (warp {warp})");
+        assert!(
+            (88.0..=98.0).contains(&l_ac),
+            "dark acrylic over (150,150,150) centre luma {l_ac:.2} outside 88..=98 (px={p_ac:?}, warp {warp})"
+        );
+
+        // (c) `blur_under == 1.0, blur_under_dark == 1.0` over mid-grey harmonizes with the dark Blur bar (~80..=90),
+        // even when rendered with a mismatched light Look.
+        let bu_dark = render_with_effects(
+            &mid_grey,
+            sw,
+            sh,
+            rect,
+            8.0,
+            &light_look,
+            GlassEffects { blur_under: 1.0, blur_under_dark: 1.0, ..GlassEffects::default() },
+            warp,
+        )
+        .expect("render dark blur_under");
+        assert_no_non_finite(&bu_dark, "mid-grey dark blur_under=1.0");
+        let p_dark = px(&bu_dark, rect.2, rect.2 / 2, rect.3 / 2);
+        let l_dark = luma_of(p_dark);
+        assert_eq!(p_dark[3], 255, "dark blur_under centre alpha (warp {warp})");
+        assert!(
+            (80.0..=90.0).contains(&l_dark),
+            "dark blur_under over (150,150,150) with light look centre luma {l_dark:.2} outside 80..=90 (px={p_dark:?}, warp {warp})"
+        );
+
+        // (d) `blur_under == 1.0, blur_under_dark == 0.0` over black harmonizes with the light Blur bar (~130..=145),
+        // even when rendered with a mismatched dark Look.
+        let bu_light = render_with_effects(
+            &black,
+            sw,
+            sh,
+            rect,
+            8.0,
+            &dark_look,
+            GlassEffects { blur_under: 1.0, blur_under_dark: 0.0, ..GlassEffects::default() },
+            warp,
+        )
+        .expect("render light blur_under");
+        assert_no_non_finite(&bu_light, "black light blur_under=1.0");
+        let p_light = px(&bu_light, rect.2, rect.2 / 2, rect.3 / 2);
+        let l_light = luma_of(p_light);
+        assert_eq!(p_light[3], 255, "light blur_under centre alpha (warp {warp})");
+        assert!(
+            (130.0..=145.0).contains(&l_light),
+            "light blur_under over (0,0,0) with dark look centre luma {l_light:.2} outside 130..=145 (px={p_light:?}, warp {warp})"
+        );
+
+        // (e) High-contrast striped backdrop with acrylic and both blur_under tones produces zero NaN/Inf magenta pixels.
+        for (label, look, fx) in [
+            ("stripes dark acrylic", &dark_look, GlassEffects { acrylic: 1.0, ..GlassEffects::default() }),
+            ("stripes blur_under dark", &light_look, GlassEffects { blur_under: 1.0, blur_under_dark: 1.0, ..GlassEffects::default() }),
+            ("stripes blur_under light", &dark_look, GlassEffects { blur_under: 1.0, blur_under_dark: 0.0, ..GlassEffects::default() }),
+            ("stripes blur_under partial", &dark_look, GlassEffects { blur_under: 0.5, blur_under_dark: 0.5, ..GlassEffects::default() }),
+        ] {
+            let out = render_with_effects(&stripes, sw, sh, rect, 8.0, look, fx, warp).expect("render stripes");
+            assert_no_non_finite(&out, label);
+        }
+    }
 }

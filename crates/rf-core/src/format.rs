@@ -298,6 +298,25 @@ pub fn filetime_to_unix_ms(ft: u64) -> i64 {
     (ft / 10_000) as i64 - 11_644_473_600_000
 }
 
+/// Formats a media duration in whole seconds as a player clock (`"0:07"`, `"3:25"`, `"1:02:45"`, `"26:10:05"`).
+/// Pure and language-agnostic: hours continue past 24 rather than rolling into localized day words.
+pub fn duration(secs: u64) -> String {
+    if secs >= 3600 {
+        format!("{}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60)
+    } else {
+        format!("{}:{:02}", secs / 60, secs % 60)
+    }
+}
+
+/// Converts a sum of Windows `System.Media.Duration` 100-nanosecond ticks to rounded whole seconds.
+/// Returns `None` for zero; positive sub-second durations clamp to `1` so short clips never show `"0:00"`.
+pub fn duration_secs_from_100ns(ticks: u64) -> Option<u64> {
+    if ticks == 0 {
+        return None;
+    }
+    Some((ticks.saturating_add(5_000_000) / 10_000_000).max(1))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -363,5 +382,29 @@ mod tests {
         assert!(day.contains("2027") || day.contains("27"), "the year is there: {day}");
         assert_eq!(date(0), "");
         assert_eq!(date(-1), "");
+    }
+
+    #[test]
+    fn duration_formats_minutes_hours_and_multi_day_totals() {
+        assert_eq!(duration(0), "0:00");
+        assert_eq!(duration(7), "0:07");
+        assert_eq!(duration(59), "0:59");
+        assert_eq!(duration(60), "1:00");
+        assert_eq!(duration(205), "3:25");
+        assert_eq!(duration(3599), "59:59");
+        assert_eq!(duration(3600), "1:00:00");
+        assert_eq!(duration(3765), "1:02:45");
+        assert_eq!(duration(94_205), "26:10:05");
+    }
+
+    #[test]
+    fn duration_secs_from_100ns_rounds_and_clamps_subsecond() {
+        assert_eq!(duration_secs_from_100ns(0), None);
+        assert_eq!(duration_secs_from_100ns(1), Some(1));
+        assert_eq!(duration_secs_from_100ns(4_000_000), Some(1));
+        assert_eq!(duration_secs_from_100ns(14_999_999), Some(1));
+        assert_eq!(duration_secs_from_100ns(15_000_000), Some(2));
+        assert_eq!(duration_secs_from_100ns(50 * 16_000_000), Some(80));
+        assert_eq!(duration_secs_from_100ns(u64::MAX), Some(u64::MAX / 10_000_000));
     }
 }

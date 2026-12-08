@@ -222,13 +222,39 @@ struct Now {
     admin: bool,
 }
 
+/// What is read from the disk and the registry for Quick setup: whether the dialogs' DLL is beside the program, whether rustyfiles
+/// starts with Windows. Read off the interface's thread and kept for a few seconds: Home is drawn often, and each read was a file
+/// look and a registry read on every frame.
+static SLOW: std::sync::Mutex<Option<(std::time::Instant, bool, bool)>> = std::sync::Mutex::new(None);
+static SLOW_READING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn slow_facts() -> (bool, bool) {
+    let last = *SLOW.lock().unwrap_or_else(|e| e.into_inner());
+    let stale = last.is_none_or(|(at, _, _)| at.elapsed() > std::time::Duration::from_secs(3));
+    if stale && !SLOW_READING.swap(true, Relaxed) {
+        std::thread::spawn(|| {
+            read_slow_facts();
+            SLOW_READING.store(false, Relaxed);
+        });
+    }
+    last.map_or((false, false), |(_, dll, start)| (dll, start))
+}
+
+/// Reads them now (off the interface's thread): also right after a switch changed one, so the row shows the new state at once.
+fn read_slow_facts() {
+    // (only looks, as Settings does: the copy is made when the switch is turned on)
+    let dll = std::env::current_exe().is_ok_and(|e| e.with_file_name(rf_win::dialog_reg::DLL_NAME).exists());
+    let start = rf_win::dialogs::starts_with_windows();
+    *SLOW.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), dll, start));
+}
+
 fn now() -> Now {
+    let (has_dialog_dll, start_with_windows) = slow_facts();
     Now {
         file_manager: crate::DEFAULT_FM.load(Relaxed),
         dialogs: crate::FILE_DIALOGS.load(Relaxed),
-        // (only looks, as Settings does: the copy is made when the switch is turned on)
-        has_dialog_dll: std::env::current_exe().is_ok_and(|e| e.with_file_name(rf_win::dialog_reg::DLL_NAME).exists()),
-        start_with_windows: rf_win::dialogs::starts_with_windows(),
+        has_dialog_dll,
+        start_with_windows,
         admin: crate::admin_helper::ON.load(Relaxed),
     }
 }
@@ -291,7 +317,12 @@ impl Item {
 /// Registry work off the interface's thread; the windows are drawn again when it is done.
 fn in_background(cx: &mut App, job: impl FnOnce() + Send + 'static) {
     cx.spawn(async move |cx| {
-        cx.background_executor().spawn(async move { job() }).await;
+        cx.background_executor()
+            .spawn(async move {
+                job();
+                read_slow_facts();
+            })
+            .await;
         let _ = cx.update(|cx| cx.refresh_windows());
     })
     .detach();

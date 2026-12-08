@@ -1,4 +1,13 @@
 {
+"Rename with a slow second click": "ゆっくり2回目のクリックで名前を変更",
+"A click on the name of the item already selected starts renaming it, as in Finder.": "選択中の項目の名前をクリックすると、Finder と同じように名前の変更が始まります。",
+"Torrents and magnet links are downloaded with HyperDownload": "トレントとマグネットリンクは HyperDownload でダウンロードされます",
+"HyperDownload is a free add-on of rustyfiles. Install it in Settings › Add-ons, then open the link again.": "HyperDownload は rustyfiles の無料アドオンです。設定 › アドオンでインストールしてから、もう一度リンクを開いてください。",
+"Open Add-ons": "アドオンを開く",
+"“%@” can’t be moved to the Trash because its volume doesn’t have one.": "“%@”のボリュームにはゴミ箱がないため、ゴミ箱に入れられません。",
+"%lld items can’t be moved to the Trash because their volume doesn’t have one.": "%lld 項目のボリュームにはゴミ箱がないため、ゴミ箱に入れられません。",
+"Do you want to delete them immediately? This can’t be undone.": "すぐに削除しますか？この操作は取り消せません。",
+"Delete Immediately": "すぐに削除",
 "Package Folder Extensions": "パッケージフォルダの拡張子",
 "Add Package Extension": "パッケージ拡張子を追加",
 "Edit Package Extension": "パッケージ拡張子を編集",

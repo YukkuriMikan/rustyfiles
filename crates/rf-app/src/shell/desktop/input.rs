@@ -523,7 +523,7 @@ impl DesktopView {
             DropAction::MoveIcons { .. } => {
                 // the item that was grabbed is not known to the drop: the first one stands for the others, which keep their distance
                 let first = ids.first().cloned();
-                if let Some(r) = first.as_ref().and_then(|f| self.cell_rect_of(f)) {
+                if let Some((_, r)) = first.as_ref().and_then(|f| self.cell_rect_on(f)) {
                     let centre = (r.left + r.width() / 2, r.top + r.height() / 2);
                     let delta = (pt.0 - centre.0, pt.1 - centre.1);
                     self.move_icons(&ids, delta, cx);

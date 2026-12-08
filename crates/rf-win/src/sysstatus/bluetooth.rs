@@ -68,6 +68,13 @@ pub fn with_details(mut devices: Vec<Device>, addresses: &[(String, String)], ba
             None => out.push(d),
         }
     }
+    // A device with sound is connected when its sound is, as Windows' own Settings says (issue 1325: earbuds Windows called
+    // "Paired" were shown connected; their low energy side, which reports the battery, stays connected without the sound)
+    for d in &mut out {
+        if d.audio && !d.music && !d.voice {
+            d.connected = false;
+        }
+    }
     out
 }
 
@@ -363,6 +370,22 @@ mod tests {
         let one_address = vec![("a".to_string(), "A".to_string()), ("bb".to_string(), "A".to_string())];
         let out = with_details(two, &one_address, &[("A".to_string(), 7)], &[], &[("A".to_string(), false, true)]);
         assert_eq!((out.len(), out[0].music, out[0].voice, out[0].battery), (1, false, true, Some(7)));
+    }
+
+    /// Issue 1325: earbuds Windows' own Settings shows as "Paired" were shown as connected: their low energy side stays connected
+    /// (it reports the battery) while their sound is not. A device with sound counts as connected when its sound is (music or
+    /// voice), as in Windows; one without sound as before.
+    #[test]
+    fn earbuds_whose_sound_is_not_connected_are_not_connected() {
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let list = devices_of(names(&["Buds Pro", "Fare"]), &names(&["Buds Pro LE", "Fare"]));
+        let addresses = vec![("Buds Pro".to_string(), "A".to_string()), ("Buds Pro LE".to_string(), "A".to_string()), ("Fare".to_string(), "B".to_string())];
+        let out = with_details(list.clone(), &addresses, &[("A".to_string(), 80)], &["A".to_string()], &[("A".to_string(), false, false)]);
+        let shown: Vec<(&str, bool)> = out.iter().map(|d| (d.name.as_str(), d.connected)).collect();
+        assert_eq!(shown, [("Buds Pro LE", false), ("Fare", true)]);
+        // their sound connected: connected
+        let out = with_details(list, &addresses, &[], &["A".to_string()], &[("A".to_string(), true, false)]);
+        assert!(out[0].connected);
     }
 
     #[test]

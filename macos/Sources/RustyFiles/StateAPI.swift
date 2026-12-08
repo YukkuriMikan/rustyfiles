@@ -97,6 +97,9 @@ enum StateAPI {
             while true {
                 let c = accept(fd, nil, nil)
                 if c < 0 { continue }
+                // a client gone before reading must not end the app with SIGPIPE (issue 1280): the write just fails
+                var on: Int32 = 1
+                setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
                 let text = DispatchQueue.main.sync { MainActor.assumeIsolated { answer() } }
                 let data = Array(text.utf8)
                 var sent = 0

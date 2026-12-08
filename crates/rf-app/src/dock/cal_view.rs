@@ -68,7 +68,13 @@ pub fn size() -> (f32, f32) {
 
 /// The language of the names.
 pub fn lang() -> Lang {
-    if crate::i18n::is_tr() { Lang::Tr } else { Lang::En }
+    if crate::i18n::is_tr() {
+        Lang::Tr
+    } else if crate::i18n::active().code().starts_with("es") {
+        Lang::Es
+    } else {
+        Lang::En
+    }
 }
 
 /// The chosen day and today: what the keys and the buttons change.
@@ -143,6 +149,9 @@ pub struct CalView {
     pm: String,
     /// The seconds' ticker; it exists only while the panel is open.
     _tick: Option<Task<()>>,
+    /// The day under the pointer (cell index in the grid). The hover look comes from this state and a repaint at once: a style-only
+    /// hover waited for the next tick of the seconds (up to a second or two) before it showed.
+    hot_day: Option<usize>,
 }
 
 impl CalView {
@@ -156,6 +165,7 @@ impl CalView {
             closing: false,
             anim: None,
             focus: cx.focus_handle(),
+            hot_day: None,
             stops: RefCell::new(HashMap::new()),
             model: CalModel::new(calendar::today()),
             first_dow: 0,
@@ -223,6 +233,7 @@ impl CalView {
         self.popup = None;
         self._watch = None;
         self._tick = None;
+        self.hot_day = None;
         cx.notify();
     }
 
@@ -375,6 +386,8 @@ impl CalView {
                     (secondary.opacity(0.55), None)
                 };
                 let ring = look.accent;
+                let idx = r * 7 + c;
+                let is_hot = self.hot_day == Some(idx);
                 line = line.child(
                     div()
                         .id(("cal-day", r * 7 + c))
@@ -396,13 +409,21 @@ impl CalView {
                                 .text_size(px(13.))
                                 .text_color(text)
                                 .when_some(fill, |d, f| d.bg(f).font_weight(FontWeight::SEMIBOLD))
-                                .when(fill.is_none(), |d| d.hover(move |s| s.bg(hover)))
+                                .when(is_hot && fill.is_none(), move |d| d.bg(hover))
+                                .when(is_hot, |d| d.shadow_md())
                                 .relative()
                                 .child(date.day.to_string())
                                 .when(marked.contains(&date), |d| {
                                     d.child(div().absolute().bottom(px(3.)).size(px(4.)).rounded_full().bg(if cell.today { look.on_accent } else { look.accent }))
                                 }),
                         )
+                        .on_hover(cx.listener(move |this, on: &bool, _, cx| {
+                            let next = if *on { Some(idx) } else if this.hot_day == Some(idx) { None } else { this.hot_day };
+                            if this.hot_day != next {
+                                this.hot_day = next;
+                                cx.notify();
+                            }
+                        }))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.model.pick(date);
                             cx.notify();

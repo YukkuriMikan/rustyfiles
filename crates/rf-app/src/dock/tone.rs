@@ -101,6 +101,14 @@ impl Tone {
         before != self.light
     }
 
+    /// Forces the tone to dark (`true`) or light (`false`) without changing `system_dark` (e.g. while a capture-excluded
+    /// frosted backdrop bar sits behind the island, issue 1065). Returns `true` when the target changed.
+    pub fn set_forced(&mut self, dark: bool, now_ms: u64) -> bool {
+        let before = self.light;
+        self.retarget(!dark, now_ms);
+        before != self.light
+    }
+
     /// One look at the backdrop: `Some(brightness)` while the glass runs and has been measured, `None` otherwise (the system decides).
     /// True when the target changed, so the island has to be drawn again (and the engine told the tint).
     pub fn feed(&mut self, luma: Option<f32>, now_ms: u64) -> bool {
@@ -253,5 +261,34 @@ mod tests {
             assert!(!t.feed(Some(0.9), i * 250));
         }
         assert_eq!(t, copy, "not even the easing is restarted");
+    }
+
+    #[test]
+    fn set_forced_eases_preserves_system_and_is_idempotent() {
+        let mut t = Tone::new(true);
+        assert!(t.glass_dark());
+        // forcing the current target is a no-op
+        let copy = t;
+        assert!(!t.set_forced(true, 100));
+        assert_eq!(t, copy);
+        // forcing light on a dark system eases smoothly over EASE_MS
+        assert!(t.set_forced(false, 1_000));
+        assert!(t.wants_light());
+        assert!(!t.glass_dark());
+        assert_eq!(t.mix(1_000), 0.0);
+        assert!((t.mix(1_000 + EASE_MS / 2) - 0.5).abs() < 1e-6);
+        assert!(!t.settled(1_000 + EASE_MS - 1));
+        assert_eq!(t.mix(1_000 + EASE_MS), 1.0);
+        assert!(t.settled(1_000 + EASE_MS));
+        // repeating the same forced target returns false and does not restart easing
+        let settled = t;
+        assert!(!t.set_forced(false, 2_000));
+        assert_eq!(t, settled);
+        // system_dark was preserved: feed(None, ...) eases back to dark
+        assert!(t.feed(None, 3_000));
+        assert!(!t.wants_light());
+        assert!(t.glass_dark());
+        assert!((t.mix(3_000 + EASE_MS / 2) - 0.5).abs() < 1e-6);
+        assert_eq!(t.mix(3_000 + EASE_MS), 0.0);
     }
 }

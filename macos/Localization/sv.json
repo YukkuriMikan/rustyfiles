@@ -1,4 +1,13 @@
 {
+"Rename with a slow second click": "Byt namn med ett långsamt andra klick",
+"A click on the name of the item already selected starts renaming it, as in Finder.": "Ett klick på namnet på det redan markerade objektet börjar byta namn på det, som i Finder.",
+"Torrents and magnet links are downloaded with HyperDownload": "Torrenter och magnetlänkar hämtas med HyperDownload",
+"HyperDownload is a free add-on of rustyfiles. Install it in Settings › Add-ons, then open the link again.": "HyperDownload är ett gratis tillägg till rustyfiles. Installera det under Inställningar › Tillägg och öppna sedan länken igen.",
+"Open Add-ons": "Öppna tillägg",
+"“%@” can’t be moved to the Trash because its volume doesn’t have one.": "”%@” kan inte flyttas till papperskorgen eftersom dess volym inte har någon.",
+"%lld items can’t be moved to the Trash because their volume doesn’t have one.": "%lld objekt kan inte flyttas till papperskorgen eftersom deras volym inte har någon.",
+"Do you want to delete them immediately? This can’t be undone.": "Vill du radera dem direkt? Det går inte att ångra.",
+"Delete Immediately": "Radera direkt",
 "Package Folder Extensions": "Filändelser för paketmappar",
 "Add Package Extension": "Lägg till paketfiländelse",
 "Edit Package Extension": "Redigera paketfiländelse",

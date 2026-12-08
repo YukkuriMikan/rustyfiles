@@ -4,8 +4,9 @@
 use gpui_kit::*;
 
 use crate::look::viewer::{Prepared, Probe, Viewer};
+use crate::t;
 
-const EXTENSIONS: &[&str] = &["md", "markdown", "mdx"];
+const EXTENSIONS: &[&str] = &["md", "markdown", "mdx", "mdown", "mkd", "mkdn", "rmd", "qmd", "ipynb"];
 const READ_MAX: usize = 2 << 20;
 
 #[derive(Default)]
@@ -228,6 +229,43 @@ fn attr(tag: &str, name: &str) -> Option<String> {
     None
 }
 
+/// A Jupyter notebook as Markdown: Markdown cells as they are, code cells fenced in the
+/// notebook's language, their text outputs fenced after them. Pictures are left out.
+fn notebook(bytes: &[u8]) -> Result<String, String> {
+    let nb: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| t!("Jupyter defteri okunamadı").to_string())?;
+    // `source` / `text` are a string or a list of lines
+    let text = |v: &serde_json::Value| match v {
+        serde_json::Value::Array(a) => a.iter().filter_map(|l| l.as_str()).collect::<String>(),
+        v => v.as_str().unwrap_or_default().to_string(),
+    };
+    let fence = |out: &mut String, lang: &str, body: &str| {
+        // a fence longer than any backtick run inside
+        let ticks = "`".repeat(body.split(|c| c != '`').map(str::len).max().unwrap_or(0).max(2) + 1);
+        out.push_str(&format!("{ticks}{lang}\n{}\n{ticks}\n\n", body.trim_end_matches('\n')));
+    };
+    let meta = &nb["metadata"];
+    let lang = meta["kernelspec"]["language"].as_str().or(meta["language_info"]["name"].as_str()).unwrap_or("");
+    let Some(cells) = nb["cells"].as_array() else { return Err(t!("Jupyter defteri okunamadı").to_string()) };
+    let mut out = String::new();
+    for cell in cells {
+        let src = text(&cell["source"]);
+        match cell["cell_type"].as_str() {
+            Some("markdown") => out.push_str(&format!("{}\n\n", src.trim_end())),
+            Some("code") => {
+                fence(&mut out, lang, &src);
+                for o in cell["outputs"].as_array().into_iter().flatten() {
+                    let t = if o["output_type"] == "stream" { text(&o["text"]) } else { text(&o["data"]["text/plain"]) };
+                    if !t.trim().is_empty() {
+                        fence(&mut out, "", &t);
+                    }
+                }
+            }
+            _ => fence(&mut out, "", &src),
+        }
+    }
+    Ok(out)
+}
+
 impl Viewer for MarkdownViewer {
     fn name(&self) -> &'static str {
         "markdown"
@@ -240,9 +278,10 @@ impl Viewer for MarkdownViewer {
         f.is_file() && EXTENSIONS.contains(&f.ext.as_str())
     }
     fn prepare(&mut self, f: &Probe, _cx: &mut App) -> Prepared {
-        match read(&f.path) {
+        let text = if f.ext == "ipynb" { std::fs::read(&f.path).map_err(|e| e.to_string()).and_then(|b| notebook(&b)) } else { read(&f.path).map_err(|e| e.to_string()) };
+        match text {
             Ok(t) => self.text = Some(html_blocks_as_text(&t).into()),
-            Err(e) => self.error = Some(e.to_string()),
+            Err(e) => self.error = Some(e),
         }
         Prepared::new((900.0, 760.0), super::file_name(&f.path))
     }
@@ -271,6 +310,19 @@ impl Viewer for MarkdownViewer {
 #[cfg(test)]
 mod tests {
     use super::html_blocks_as_text as tame;
+
+    #[test]
+    fn a_notebook_becomes_markdown() {
+        let nb = r##"{"metadata":{"kernelspec":{"language":"python"}},"nbformat":4,"cells":[
+            {"cell_type":"markdown","source":["# Analiz\n","giriş"]},
+            {"cell_type":"code","source":"print(1)","outputs":[{"output_type":"stream","text":["1\n"]},{"output_type":"display_data","data":{"image/png":"AAAA"}}]},
+            {"cell_type":"code","source":"x = '```'","outputs":[{"output_type":"execute_result","data":{"text/plain":"'```'"}}]}]}"##;
+        assert_eq!(
+            super::notebook(nb.as_bytes()).unwrap(),
+            "# Analiz\ngiriş\n\n```python\nprint(1)\n```\n\n```\n1\n```\n\n````python\nx = '```'\n````\n\n````\n'```'\n````\n\n"
+        );
+        assert!(super::notebook(b"{}").is_err() && super::notebook(b"not json").is_err());
+    }
 
     /// Issue 802: a saved web page reaches DirectLook as Markdown with no tag left; headings, links and paragraphs stay.
     #[test]

@@ -38,7 +38,23 @@ fn keys_of(k: &Keystroke) -> Option<String> {
 }
 
 /// "ctrl-shift-k" → "Ctrl+Shift+K" (as shown in the UI).
+/// A command whose shortcut was taken away (Delete or Backspace while recording; issue 1300: "they cannot be cleared to a blank
+/// hotkey"): an entry of its own in `[keybindings]` under this key. Any entry for a command drops its built-in keys
+/// (`actions::bind_defaults`), and this one binds no key (`actions::bind_user` skips it); ↺ brings the built-in keys back.
+const CLEARED: &str = "none:";
+
+pub(crate) fn cleared_key(action: &str) -> String {
+    format!("{CLEARED}{action}")
+}
+
+pub(crate) fn is_cleared(keys: &str) -> bool {
+    keys.starts_with(CLEARED)
+}
+
 pub fn pretty(keys: &str) -> String {
+    if is_cleared(keys) {
+        return "—".into();
+    }
     // "ctrl--" means Ctrl + minus: keep the trailing '-' as the key
     if let Some(mods) = keys.strip_suffix("--") {
         let head = pretty(mods);
@@ -83,7 +99,9 @@ pub fn init(cx: &mut App) {
             window.refresh();
             return;
         }
-        let Some(keys) = keys_of(&ev.keystroke) else { return };
+        // Delete or Backspace alone: the command keeps no shortcut at all (not for the quick search's global one)
+        let clear = !quick_search && matches!(ev.keystroke.key.as_str(), "delete" | "backspace") && !ev.keystroke.modifiers.modified();
+        let Some(keys) = (if clear { Some(cleared_key(&action)) } else { keys_of(&ev.keystroke) }) else { return };
         cx.global_mut::<KeyCapture>().0 = None;
         if quick_search {
             // the quick search's global shortcut: a setting, not an action binding
@@ -254,6 +272,15 @@ pub fn reset(action: &str, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::pretty;
+
+    /// Issue 1300: a command's shortcut can be taken away (Delete while recording): shown as a dash, and never bound to a key.
+    #[test]
+    fn a_cleared_shortcut_shows_as_a_dash_and_binds_nothing() {
+        let keys = super::cleared_key("EditFiles");
+        assert_eq!(pretty(&keys), "—");
+        assert!(super::is_cleared(&keys));
+        assert!(!super::is_cleared("f4"));
+    }
 
     #[test]
     fn the_commands_whose_keys_menus_show_are_commands_settings_lists() {

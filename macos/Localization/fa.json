@@ -1,4 +1,13 @@
 {
+"Rename with a slow second click": "تغییر نام با کلیک دوم آهسته",
+"A click on the name of the item already selected starts renaming it, as in Finder.": "کلیک روی نام موردی که از قبل انتخاب شده، تغییر نام آن را شروع می‌کند، مانند Finder.",
+"Torrents and magnet links are downloaded with HyperDownload": "تورنت‌ها و پیوندهای مگنت با HyperDownload دانلود می‌شوند",
+"HyperDownload is a free add-on of rustyfiles. Install it in Settings › Add-ons, then open the link again.": "HyperDownload افزونهٔ رایگان rustyfiles است. آن را از تنظیمات › افزونه‌ها نصب کنید و دوباره پیوند را باز کنید.",
+"Open Add-ons": "باز کردن افزونه‌ها",
+"“%@” can’t be moved to the Trash because its volume doesn’t have one.": "«%@» را نمی‌توان به سطل زباله برد، چون حجم آن سطل زباله ندارد.",
+"%lld items can’t be moved to the Trash because their volume doesn’t have one.": "%lld مورد را نمی‌توان به سطل زباله برد، چون حجم آن‌ها سطل زباله ندارد.",
+"Do you want to delete them immediately? This can’t be undone.": "می‌خواهید آن‌ها را فوراً حذف کنید؟ این کار برگشت‌پذیر نیست.",
+"Delete Immediately": "حذف فوری",
 "Package Folder Extensions": "پسوندهای پوشه‌های بسته",
 "Add Package Extension": "افزودن پسوند بسته",
 "Edit Package Extension": "ویرایش پسوند بسته",

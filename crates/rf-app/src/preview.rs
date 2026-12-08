@@ -1091,6 +1091,7 @@ fn prop_row(p: &Palette, k: &'static str, v: String) -> impl IntoElement {
 
 impl Render for Preview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        tips_frame(window, cx);
         let p = Palette::for_window(window);
         let mut col = v_flex().id("preview").size_full().p_3().gap_3().overflow_y_scroll().track_scroll(&self.scroll);
         let Some((path, e)) = self.target.clone() else {
@@ -1311,6 +1312,174 @@ pub(crate) fn group(n: u64) -> String {
         out.push(c);
     }
     out
+}
+
+// ------------------------------------------------------------------ tooltips over the hosted preview
+
+static NEXT_TIP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+thread_local! {
+    /// The tooltips on the screen that keep clear of the hosted preview (UI thread).
+    static CLEAR_TIPS: std::cell::RefCell<ClearTips> = std::cell::RefCell::new(ClearTips::default());
+}
+
+/// `tip` (a built tooltip) shown over the hosted preview too: while it is on the screen, the preview handler's window has a hole
+/// where its box is (`rf_win::preview_host::set_holes`).
+///
+/// WHY: a tooltip is drawn inside our window, and a PDF, an Office document or a video is drawn by Windows' preview handler in a
+/// window of its own that lies above ours: the toolbar's "Preview pane (Alt+P)" tooltip, which opens just above the pane, was half
+/// covered by the PDF in it (issue 1164; issue 293 is the same for the file list's hover card).
+pub fn clear_of_preview(tip: AnyView, cx: &mut App) -> AnyView {
+    let id = NEXT_TIP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    cx.new(|_| ClearTip { tip, id }).into()
+}
+
+struct ClearTip {
+    tip: AnyView,
+    id: u64,
+}
+
+impl Render for ClearTip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let id = self.id;
+        div().relative().child(self.tip.clone()).child(
+            // over the tooltip's box only: gpui_kit's Tooltip leaves a margin of 0.75 rem (`m_3`) around it, where the preview stays
+            canvas(|_, _, _| (), move |bounds, _, window, _| {
+                let (win, at) = (window.window_handle().window_id().as_u64(), screen_rect(bounds, window));
+                with_tips(|t| t.painted(id, win, at));
+            })
+            .absolute()
+            .top(rems(0.75))
+            .left(rems(0.75))
+            .right(rems(0.75))
+            .bottom(rems(0.75)),
+        )
+    }
+}
+
+impl Drop for ClearTip {
+    fn drop(&mut self) {
+        let id = self.id;
+        with_tips(|t| t.gone(id));
+    }
+}
+
+/// A frame of `window` begins (the preview pane is drawn in every frame of its window, before the tooltips): once the frame is
+/// drawn, the holes of its tooltips that were not drawn in it close.
+///
+/// WHY: gpui keeps the view of the last tooltip after hiding it (until the next one is built), so the view's going away comes too
+/// late to close the hole: a strip of the pane's own background stayed over the PDF where the tooltip had been (issue 1164).
+fn tips_frame(window: &Window, cx: &mut App) {
+    let win = window.window_handle().window_id().as_u64();
+    let Some(frame) = CLEAR_TIPS.with(|t| t.borrow_mut().frame(win)) else { return };
+    cx.defer(move |_| with_tips(|t| t.sweep(win, frame)));
+}
+
+/// `bounds` (window coordinates) in screen pixels, the way [`Preview::place_host`] places the host.
+fn screen_rect(bounds: Bounds<Pixels>, window: &Window) -> windows::Win32::Foundation::RECT {
+    let scale = window.scale_factor();
+    let origin = window.bounds().origin;
+    let x = |v: Pixels| ((f32::from(origin.x) + f32::from(v)) * scale).round() as i32;
+    let y = |v: Pixels| ((f32::from(origin.y) + f32::from(v)) * scale).round() as i32;
+    windows::Win32::Foundation::RECT { left: x(bounds.origin.x), top: y(bounds.origin.y), right: x(bounds.right()), bottom: y(bounds.bottom()) }
+}
+
+/// Changes the tooltips with `f`; the preview thread gets the holes when they changed.
+fn with_tips(f: impl FnOnce(&mut ClearTips)) {
+    let Some(holes) = CLEAR_TIPS.with(|t| {
+        let mut t = t.borrow_mut();
+        f(&mut t);
+        t.changed()
+    }) else {
+        return;
+    };
+    // (no preview was ever hosted: the preview thread is not started for a tooltip)
+    if rf_win::preview_host::host_exists() {
+        rf_win::sta::run_preview(move |_| rf_win::preview_host::set_holes(holes));
+    }
+}
+
+/// The tooltips that keep clear of the hosted preview, and the frames of the windows they are in.
+#[derive(Default)]
+struct ClearTips {
+    /// (tooltip, window, the window's frame it was last drawn in, its box in screen pixels)
+    tips: Vec<(u64, u64, u64, windows::Win32::Foundation::RECT)>,
+    /// The frame each window with a preview pane is drawing.
+    frames: Vec<(u64, u64)>,
+    /// The holes the preview thread was given last.
+    sent: Vec<windows::Win32::Foundation::RECT>,
+}
+
+impl ClearTips {
+    fn painted(&mut self, id: u64, win: u64, at: windows::Win32::Foundation::RECT) {
+        let frame = self.frames.iter().find(|(w, _)| *w == win).map_or(0, |(_, f)| *f);
+        self.tips.retain(|t| t.0 != id);
+        self.tips.push((id, win, frame, at));
+    }
+
+    fn gone(&mut self, id: u64) {
+        self.tips.retain(|t| t.0 != id);
+    }
+
+    /// The next frame of `win`; `None` while it has no tooltip to look after (nothing to do after the frame).
+    fn frame(&mut self, win: u64) -> Option<u64> {
+        let i = match self.frames.iter().position(|(w, _)| *w == win) {
+            Some(i) => i,
+            None => {
+                self.frames.push((win, 0));
+                self.frames.len() - 1
+            }
+        };
+        self.frames[i].1 += 1;
+        self.tips.iter().any(|t| t.1 == win).then_some(self.frames[i].1)
+    }
+
+    /// Frame `frame` of `win` is drawn: its tooltips not drawn in it are gone.
+    fn sweep(&mut self, win: u64, frame: u64) {
+        self.tips.retain(|t| t.1 != win || t.2 == frame);
+    }
+
+    /// The holes, when they are not the ones last given to the preview thread.
+    fn changed(&mut self) -> Option<Vec<windows::Win32::Foundation::RECT>> {
+        let holes: Vec<_> = self.tips.iter().map(|t| t.3).collect();
+        (holes != self.sent).then(|| {
+            self.sent = holes.clone();
+            holes
+        })
+    }
+}
+
+#[cfg(test)]
+mod clear_tip_tests {
+    use super::ClearTips;
+    use windows::Win32::Foundation::RECT;
+
+    /// A tooltip's hole lasts while the tooltip is drawn in its window's frames, and closes after the first frame without it; a
+    /// frame of another window leaves it alone.
+    #[test]
+    fn a_hole_closes_after_the_first_frame_without_its_tooltip() {
+        let r = RECT { left: 10, top: 20, right: 110, bottom: 50 };
+        let mut t = ClearTips::default();
+        assert_eq!(t.frame(1), None, "no tooltip: nothing to look after");
+        t.painted(7, 1, r);
+        assert_eq!(t.changed(), Some(vec![r]));
+        // a frame that draws it again: it stays, and the preview thread is not asked again
+        let f = t.frame(1).unwrap();
+        t.painted(7, 1, r);
+        t.sweep(1, f);
+        assert_eq!(t.changed(), None);
+        // another window's frame
+        let g = t.frame(2);
+        assert_eq!(g, None);
+        // a frame of its window without it
+        let f = t.frame(1).unwrap();
+        t.sweep(1, f);
+        assert_eq!(t.changed(), Some(vec![]));
+        // a tooltip whose view goes away is gone at once
+        t.painted(8, 1, r);
+        t.gone(8);
+        assert_eq!(t.changed(), None);
+    }
 }
 
 #[cfg(test)]

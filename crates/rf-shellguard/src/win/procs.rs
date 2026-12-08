@@ -166,6 +166,33 @@ pub fn start_shell_app_runtime() -> Result<bool, String> {
     Ok(true)
 }
 
+/// Ends the `ShellAppRuntime.exe` that owns the shell window, if one does. Explorer does not take the desktop over while it runs:
+/// a fall-back to Explorer then started a process that ended at once, and the session stayed on a black desktop (issue 812: the
+/// guard had started ShellAppRuntime at sign-in, and the host could not start). Explorer starts its own one. Returns whether one
+/// was ended.
+pub fn end_shell_app_runtime() -> bool {
+    // SAFETY: the shell window's process is looked up, opened for ending only, ended and the handle closed.
+    unsafe {
+        let hwnd = GetShellWindow();
+        if hwnd.0.is_null() {
+            return false;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 || !image_name(pid).is_some_and(|n| n.eq_ignore_ascii_case("ShellAppRuntime.exe")) {
+            return false;
+        }
+        let Ok(h) = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, pid) else { return false };
+        let ended = TerminateProcess(h, 1).is_ok();
+        if ended {
+            // (the shell window goes with the process: Explorer started right after must not find it still there)
+            let _ = WaitForSingleObject(h, 2000);
+        }
+        let _ = CloseHandle(h);
+        ended
+    }
+}
+
 /// Is `GetShellWindow()` a visible window of explorer.exe?
 fn explorer_owns_shell_window() -> bool {
     // SAFETY: plain queries.
@@ -356,6 +383,11 @@ impl Processes for RealProcesses {
         // explorer.exe would hand over to it and open a folder window. Keep waiting on the first instead.
         if self.explorer_child.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None))) {
             return Ok(());
+        }
+        // the Store apps' host the guard started at sign-in holds the shell window, and Explorer would not take the desktop over
+        // (issue 812); not for a stand-in, whose runs know nothing of it
+        if self.explorer_stand_in.is_none() && end_shell_app_runtime() {
+            eprintln!("rustyfiles-shellguard: ended ShellAppRuntime, which held the shell window, so Explorer can take the desktop");
         }
         let mut cmd = Command::new(&path);
         cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());

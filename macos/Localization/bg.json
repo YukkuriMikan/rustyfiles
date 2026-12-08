@@ -1,4 +1,13 @@
 {
+"Rename with a slow second click": "Преименуване с бавно второ щракване",
+"A click on the name of the item already selected starts renaming it, as in Finder.": "Щракване върху името на вече избрания елемент започва преименуването му, както във Finder.",
+"Torrents and magnet links are downloaded with HyperDownload": "Торентите и magnet връзките се изтеглят с HyperDownload",
+"HyperDownload is a free add-on of rustyfiles. Install it in Settings › Add-ons, then open the link again.": "HyperDownload е безплатна добавка за rustyfiles. Инсталирайте я от Настройки › Добавки, после отворете връзката отново.",
+"Open Add-ons": "Отвори добавките",
+"“%@” can’t be moved to the Trash because its volume doesn’t have one.": "„%@“ не може да се премести в кошчето, защото томът му няма такова.",
+"%lld items can’t be moved to the Trash because their volume doesn’t have one.": "%lld елемента не могат да се преместят в кошчето, защото томът им няма такова.",
+"Do you want to delete them immediately? This can’t be undone.": "Искате ли да ги изтриете веднага? Това не може да се отмени.",
+"Delete Immediately": "Изтрий веднага",
 "Package Folder Extensions": "Разширения на папки-пакети",
 "Add Package Extension": "Добавяне на разширение за пакет",
 "Edit Package Extension": "Редактиране на разширение за пакет",

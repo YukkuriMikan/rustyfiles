@@ -20,6 +20,15 @@
   Sıfırdan Rust ile yazıldı; Windows için ve şimdi macOS için.
 </p>
 
+<table align="center">
+  <tr>
+    <td align="center" width="25%"><h3>0.1 s</h3>100.000 dosyalık bir klasörü açmak<br><sub>File Explorer: 1.15 s</sub></td>
+    <td align="center" width="25%"><h3>17×</h3>10.000 küçük dosyayı kopyalamak, 17 kat daha hızlı<br><sub>1.0 s, File Explorer: 17 s</sub></td>
+    <td align="center" width="25%"><h3>0.02 s</h3>20.000 dosyayı Geri Dönüşüm Kutusu'na göndermek<br><sub>Windows'un kendi motoru: 2.3 s</sub></td>
+    <td align="center" width="25%"><h3>10×</h3>resmî UnRAR'dan daha hızlı RAR<br><sub>kendi motorumuz, rarchive</sub></td>
+  </tr>
+</table>
+
 <p align="center">
   <a href="https://github.com/gelenmedya/rustyfiles/releases/latest"><img alt="Son sürüm" src="https://img.shields.io/github/v/release/gelenmedya/rustyfiles?label=download&labelColor=232326&color=ff6a1a"></a>
   <a href="https://github.com/gelenmedya/rustyfiles/releases"><img alt="İndirmeler" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fgelenmedya%2Frustyfiles%2Fbadges%2Fdownloads.json"></a>
@@ -40,6 +49,10 @@
   <br>
   <sub>Tek bir kişi geliştiriyor. rustyfiles her gün kullandığınız dosya yöneticisi olursa desteklemeyi düşünebilirsiniz.</sub>
 </p>
+
+> [!IMPORTANT]
+> **rustyfiles'ı yalnızca bu deponun [Releases](https://github.com/gelenmedya/rustyfiles/releases) sayfasından, [rustyfiles.com](https://rustyfiles.com) adresinden (oradan buraya bağlanır) ya da [Scoop bucket](https://github.com/gelenmedya/scoop-rustyfiles) üzerinden edinin.**
+> Kurulu kopyalar kendilerini Releases'ten günceller. rustyfiles.org gibi siteler ve bu deponun başka hesaplardaki kopyaları bana ait değildir; rustyfiles.org'un sunduğu indirme de bizim dosyamız değildi. rustyfiles'tan hiç kimse sizden kurmak ya da düzeltmek için PowerShell'e ya da Çalıştır kutusuna bir komut yapıştırmanızı istemez: bunu isteyen bir yorum ya da mesaj kötü amaçlı yazılımdır. GitHub her sürüm dosyasının SHA-256 değerini yanında gösterir ve her sürümün notları VirusTotal taramalarıyla biter.
 
 <p align="center">
   <a href="https://trendshift.io/repositories/346358?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-346358"><img alt="rustyfiles on Trendshift: repository of the day" src="https://trendshift.io/api/badge/trendshift/repositories/346358/daily" width="250" height="55"></a>
@@ -77,8 +90,8 @@
 
 <img alt="Klasör açma: rustyfiles, File Explorer, Files, Arke ve Sigma'ya karşı" src="docs/readme/compare-speed.png" width="100%">
 
-100.000 dosyalık bir klasör, rustyfiles arka planda çalışırken (Ayarlar › Advanced) 105 ms'de, uygulama sıfırdan
-başlatıldığında ise 211 ms'de açılır; File Explorer'da 1,15 sn sürer. Sayılar, uygulamaya yerleşik hız testinden gelir (Ayarlar › Speed test); böylece bunları kendi bilgisayarınızda kontrol edebilirsiniz.
+100.000 dosyalık bir klasör, rustyfiles arka planda çalışırken (Ayarlar › Advanced) 101 ms'de, uygulama sıfırdan
+başlatıldığında ise 237 ms'de açılır; File Explorer'da 1,15 sn sürer. Ölçtüğümüz her dosya yöneticisi arasında, Arke dahil, rustyfiles her klasörde, hem sıfırdan başlatmada hem arka planda çalışırken en hızlısıydı. Sayılar, uygulamaya yerleşik hız testinden gelir (Ayarlar › Speed test); böylece bunları kendi bilgisayarınızda kontrol edebilirsiniz.
 
 <details>
 <summary><b>Her ölçüm ve nasıl alındığı</b></summary>
@@ -89,14 +102,14 @@ Uygulamanın başlatılmasından, klasörün listesinin yeni bir pencerede dura�
 
 | Klasör | rustyfiles, arka planda | rustyfiles, sıfırdan | File Explorer | [Files](https://files.community) (arka planda) | [Arke](https://github.com/Koimsurai/Arke), arka planda | Arke, sıfırdan | [Explorer++](https://explorerplusplus.com) | [Double Commander](https://doublecmd.sourceforge.io) |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|
-| Boş klasör | **57 ms** | 198 ms | 973 ms | 471 ms | 95 ms | 348 ms | 494 ms | 544 ms |
-| 1,000 dosya | 96 ms | 209 ms | 1,147 ms | 1,444 ms | **76 ms** | 334 ms | 824 ms | 590 ms |
-| 10,000 dosya | 93 ms | 221 ms | 1,088 ms | 878 ms | **77 ms** | 336 ms | 1,986 ms | 589 ms |
-| 100,000 dosya | **105 ms** | 211 ms | 1,148 ms | 3,661 ms | 107 ms | 358 ms | 14,913 ms | 1,395 ms |
-| 2,000 resim | 99 ms | 201 ms | 1,152 ms | 1,230 ms | **91 ms** | 352 ms | 839 ms | 548 ms |
-| 100,000 dosya listelendikten sonraki bellek | 52 MB | 62 MB | 87 MB | 301 MB | 51 MB | 64 MB | 226 MB | 140 MB |
+| Boş klasör | **52 ms** | 180 ms | 972 ms | 700 ms | 74 ms | 291 ms | 494 ms | 544 ms |
+| 1,000 dosya | **52 ms** | 195 ms | 1,147 ms | 1,489 ms | 78 ms | 300 ms | 824 ms | 590 ms |
+| 10,000 dosya | **55 ms** | 216 ms | 1,088 ms | 1,707 ms | 84 ms | 313 ms | 1,986 ms | 589 ms |
+| 100,000 dosya | **101 ms** | 237 ms | 1,148 ms | 3,962 ms | 111 ms | 362 ms | 14,913 ms | 1,395 ms |
+| 2,000 resim | **49 ms** | 191 ms | 1,152 ms | 1,401 ms | 51 ms | 302 ms | 839 ms | 548 ms |
+| 100,000 dosya listelendikten sonraki bellek | 52 MB | 63 MB | 87 MB | 278 MB | 73 MB | 66 MB | 226 MB | 140 MB |
 
-[Sigma File Manager](https://github.com/aleksey-hoffman/sigma-file-manager) 346 ms'de başlar; hangi klasörü açacağı söylenemediği için kendi satırı yoktur. Ryzen 7 9800X3D, 32 GB, NVMe SSD ve Windows 11 olan tek bir makinede, 2026-12-02 tarihinde, rustyfiles 1.0.7, Files 4.3, Arke 0.11, Explorer++ ve Double Commander (güncel sürümler) ile ölçüldü. Bellek, pencerenin kendi sürecinin özel çalışma kümesidir (Görev Yöneticisi'nin gösterdiği rakam); birden çok süreci olan uygulamalarda yalnızca o süreç sayılır.
+[Sigma File Manager](https://github.com/aleksey-hoffman/sigma-file-manager) 346 ms'de başlar; hangi klasörü açacağı söylenemediği için kendi satırı yoktur. Ryzen 7 9800X3D, 32 GB, NVMe SSD ve Windows 11 olan tek bir makinede ölçüldü: rustyfiles 1.1.5, Files 4.3 ve Arke 0.12 için 2026-12-08; File Explorer (boş klasör hariç), Explorer++ ve Double Commander için 2026-12-02 tarihinde. Bellek, pencerenin kendi sürecinin özel çalışma kümesidir (Görev Yöneticisi'nin gösterdiği rakam); birden çok süreci olan uygulamalarda yalnızca o süreç sayılır.
 
 #### Değişmeye devam eden 100.000 dosyalık klasör
 
@@ -197,8 +210,10 @@ Dönen bir diskte (USB kutu içinde de olsa) rustyfiles, File Explorer gibi her 
 
 |  | rustyfiles | Windows'un motoru (File Explorer) |
 |---|--:|--:|
-| 20,000 dosyanın Geri Dönüşüm Kutusu'na gönderilmesi | **0.03 s** | 2.7 s |
+| 20,000 dosyanın (2.48 GB) Geri Dönüşüm Kutusu'na gönderilmesi | **0.02 s** | 2.3 s |
 | 10,000 dosyalık bir ZIP'in çıkarılması | **3.2 s** | 26.2 s |
+
+Geri Dönüşüm Kutusu yarışı [Arke'nin kendi testi](https://github.com/Koimsurai/Arke/blob/main/docs/benchmarks.md): her biri 1.000 dosyalık 20 klasör, Delete tuşuna basıldığından klasör yok olana kadar geçen süreyle ölçüldü. Arke 0.12 aynı dosyalarda 22 ms sürdü (üç çalıştırmanın medyanı; rustyfiles 19 ms).
 
 Kopyalama motoru ad çakışmalarını kendisi yönetir (değiştir, atla ya da ikisini de tut), duraklatıp sürdürebilir, her kopyayı bayt bayt doğrulayabilir ve hızını sınırlayabilir. Kopya test betiği `crates/rf-win/examples/copybench.rs` dosyasıdır.
 

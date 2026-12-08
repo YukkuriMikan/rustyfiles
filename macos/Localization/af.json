@@ -1,4 +1,13 @@
 {
+"Rename with a slow second click": "Hernoem met ’n stadige tweede klik",
+"A click on the name of the item already selected starts renaming it, as in Finder.": "’n Klik op die naam van die item wat reeds gekies is, begin om dit te hernoem, soos in Finder.",
+"Torrents and magnet links are downloaded with HyperDownload": "Torrents en magnet-skakels word met HyperDownload afgelaai",
+"HyperDownload is a free add-on of rustyfiles. Install it in Settings › Add-ons, then open the link again.": "HyperDownload is ’n gratis byvoeging van rustyfiles. Installeer dit in Instellings › Byvoegings en maak dan die skakel weer oop.",
+"Open Add-ons": "Maak byvoegings oop",
+"“%@” can’t be moved to the Trash because its volume doesn’t have one.": "“%@” kan nie na die asblik geskuif word nie, want sy volume het nie een nie.",
+"%lld items can’t be moved to the Trash because their volume doesn’t have one.": "%lld items kan nie na die asblik geskuif word nie, want hul volume het nie een nie.",
+"Do you want to delete them immediately? This can’t be undone.": "Wil jy hulle dadelik skrap? Dit kan nie ontdoen word nie.",
+"Delete Immediately": "Skrap dadelik",
 "Package Folder Extensions": "Pakketvouer-uitbreidings",
 "Add Package Extension": "Voeg pakketuitbreiding by",
 "Edit Package Extension": "Wysig pakketuitbreiding",

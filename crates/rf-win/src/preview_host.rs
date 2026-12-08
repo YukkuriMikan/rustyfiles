@@ -149,7 +149,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         let _ = mp.SetPosition(&MFP_POSITIONTYPE_100NS, &at);
                     }
                 }
-                unsafe { mp.Play() }.is_ok()
+                unsafe { mp.Play() }.is_ok() && {
+                    let _ = unsafe { mp.UpdateVideo() };
+                    true
+                }
             };
             let give_up = HOST.with(|h| {
                 h.try_borrow_mut().ok().and_then(|mut h| {
@@ -395,6 +398,7 @@ fn set_playing(want: Option<bool>) -> Option<bool> {
                 let _ = mp.SetMute(true);
             }
             let _ = mp.Play();
+            let _ = mp.UpdateVideo();
         } else if play {
             let _ = SetTimer(Some(hwnd), PLAY_TIMER, 30, None);
         } else {
@@ -713,6 +717,13 @@ fn client_rect(rect: RECT) -> RECT {
     RECT { left: 0, top: 0, right: (rect.right - rect.left).max(1), bottom: (rect.bottom - rect.top).max(1) }
 }
 
+/// Shows `hwnd` far off the screen, unowned and without activating it, at `w` x `h` (see `load`).
+fn show_off_screen(hwnd: HWND, w: i32, h: i32) {
+    unsafe {
+        let _ = SetWindowPos(hwnd, None, -32000, -32000, w.max(1), h.max(1), SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
+    }
+}
+
 /// Sizes and moves `hwnd` while it remains hidden and unowned.
 fn position_hidden(hwnd: HWND, rect: RECT) {
     let w = (rect.right - rect.left).max(1);
@@ -767,6 +778,75 @@ fn attach_and_position(hwnd: HWND, owner: isize, rect: RECT) {
         };
         let _ = SetWindowPos(hwnd, insert_after, rect.left, rect.top, w, h, flags);
     }
+    PLACED.with(|p| p.set(Some((hwnd, rect))));
+    apply_holes(hwnd, rect);
+}
+
+// ------------------------------------------------------------------ holes for what the app draws over the preview
+
+thread_local! {
+    /// Rectangles (screen pixels) where the app window draws something that must show over the hosted preview: its tooltips.
+    static HOLES: RefCell<Vec<RECT>> = const { RefCell::new(Vec::new()) };
+    /// Where the host was last placed (screen pixels), and whether it has a window region now.
+    static PLACED: std::cell::Cell<Option<(HWND, RECT)>> = const { std::cell::Cell::new(None) };
+    static HAS_REGION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Cuts `holes` (screen pixels) out of the hosted preview, so that what the app window draws there shows; an empty list closes them.
+/// Call on the preview STA thread.
+///
+/// WHY: the preview handler's window (Edge's PDF viewer, Word, a video) is a window of its own that lies over the app window, and a
+/// tooltip is drawn inside the app window: a toolbar button's tooltip that reaches into the preview pane was cut off by the PDF
+/// (issue 1164).
+/// A window region on the host takes the handler's windows away from just that rectangle, without a window of its own per tooltip.
+pub fn set_holes(holes: Vec<RECT>) {
+    HOLES.with(|h| *h.borrow_mut() = holes);
+    if let Some((hwnd, at)) = PLACED.with(|p| p.get()) {
+        apply_holes(hwnd, at);
+    }
+}
+
+/// Whether the preview host window was made in this process (and was not destroyed since): any thread. Without one there is
+/// nothing to cut holes in, and asking the preview thread would only start it.
+pub fn host_exists() -> bool {
+    SHOWN.load(Ordering::SeqCst) != 0
+}
+
+/// The parts of `holes` (screen pixels) that lie on a host placed `at`, in the host's own coordinates.
+fn holes_in(at: RECT, holes: &[RECT]) -> Vec<RECT> {
+    holes
+        .iter()
+        .filter_map(|r| {
+            let (left, top, right, bottom) = (r.left.max(at.left), r.top.max(at.top), r.right.min(at.right), r.bottom.min(at.bottom));
+            (left < right && top < bottom).then_some(RECT { left: left - at.left, top: top - at.top, right: right - at.left, bottom: bottom - at.top })
+        })
+        .collect()
+}
+
+/// Gives the host placed `at` a window region without the holes that lie on it, or none when none does.
+fn apply_holes(hwnd: HWND, at: RECT) {
+    use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, DeleteObject, RGN_DIFF, SetWindowRgn};
+    let holes = HOLES.with(|h| holes_in(at, &h.borrow()));
+    unsafe {
+        if holes.is_empty() {
+            if HAS_REGION.with(|r| r.replace(false)) {
+                SetWindowRgn(hwnd, None, true);
+            }
+            return;
+        }
+        let rgn = CreateRectRgn(0, 0, (at.right - at.left).max(1), (at.bottom - at.top).max(1));
+        for r in holes {
+            let hole = CreateRectRgn(r.left, r.top, r.right, r.bottom);
+            CombineRgn(Some(rgn), Some(rgn), Some(hole), RGN_DIFF);
+            let _ = DeleteObject(hole.into());
+        }
+        // (the system owns the region once it is set)
+        if SetWindowRgn(hwnd, Some(rgn), true) == 0 {
+            let _ = DeleteObject(rgn.into());
+        } else {
+            HAS_REGION.with(|r| r.set(true));
+        }
+    }
 }
 
 /// Instantiates a preview handler, preferring its out-of-process `prevhost.exe` COM surrogate
@@ -818,7 +898,13 @@ fn load(hwnd: HWND, path: &Path, rect: RECT, colors: &Colors) -> Option<IPreview
         }
         let r = client_rect(rect);
         ph.SetWindow(hwnd, &r).ok()?;
-        ph.DoPreview().ok()?;
+        if ph.DoPreview().is_err() {
+            // Excel's handler refuses a hidden host (0x80070006 on Windows 10, issue 1308: an empty pane where File Explorer shows
+            // the sheet). Once more with the host shown off the screen, still unowned and not activated, so the rule of the hidden
+            // host (issue 471) holds for every handler that takes it; `attach_and_position` then brings it over the pane.
+            show_off_screen(hwnd, r.right, r.bottom);
+            ph.DoPreview().ok()?;
+        }
         Some(ph)
     }
 }
@@ -933,6 +1019,8 @@ pub fn owner_closed(owner: isize) {
         }
     }
     crate::glass::exclude_from_capture(old.hwnd.0 as isize, false);
+    PLACED.with(|p| p.set(None));
+    HAS_REGION.with(|r| r.set(false));
     let _ = SHOWN.compare_exchange(old.hwnd.0 as isize, 0, Ordering::SeqCst, Ordering::SeqCst);
     unsafe {
         let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(old.hwnd);
@@ -1142,6 +1230,20 @@ mod watch_tests {
         assert!(super::stopped_answering(path), "the type is marked");
         assert_ne!(super::GEN.load(std::sync::atomic::Ordering::SeqCst), epoch, "the shown generation ended");
         assert_eq!(super::ABANDONED.load(std::sync::atomic::Ordering::SeqCst), 0x1234, "the handler is let go");
+    }
+
+    /// A hole is cut only where it lies on the host, and in the host's own coordinates; one beside it cuts nothing.
+    #[test]
+    fn holes_are_clipped_to_the_host_and_made_relative() {
+        use windows::Win32::Foundation::RECT;
+        let r = |left, top, right, bottom| RECT { left, top, right, bottom };
+        let at = r(1000, 200, 1400, 800);
+        // a tooltip that reaches from the toolbar into the pane's top left corner
+        assert_eq!(super::holes_in(at, &[r(800, 180, 1100, 230)]), vec![r(0, 0, 100, 30)]);
+        // wholly inside
+        assert_eq!(super::holes_in(at, &[r(1100, 300, 1200, 330)]), vec![r(100, 100, 200, 130)]);
+        // above the pane, and touching its edge only: nothing
+        assert!(super::holes_in(at, &[r(1000, 150, 1100, 200), r(900, 300, 1000, 400)]).is_empty());
     }
 
     /// A window that is gone does not count as hung.

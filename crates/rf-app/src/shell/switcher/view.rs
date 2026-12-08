@@ -9,18 +9,22 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
+use gpui_kit::assets::IconName as L;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rf_win::dock::icons::icon_bgra_chain;
+use rf_win::dock::panel as geo;
+use rf_win::dock::winmove::Screen;
 use rf_win::switcher::chord::{Chord, Effect};
 use rf_win::switcher::layout::Layout;
-use rf_win::dock::panel as geo;
 use rf_win::switcher::session::{Session, Step};
 use rf_win::switcher::thumbs::{Dwm, Picture, ThumbSet};
 use rf_win::switcher::watch;
 
 use super::{Closing, keys};
+use crate::fluent_menu::{self, Item, Menu, MenuIcon};
 use crate::glass_watch::{self, PopupGlass};
 use crate::t;
 use crate::theme::Palette as ThemePalette;
@@ -64,6 +68,8 @@ const WATCH_EVERY: std::time::Duration = std::time::Duration::from_millis(50);
 
 pub struct SwitcherView {
     hwnd: isize,
+    wid: WindowId,
+    window_handle: AnyWindowHandle,
     session: Session,
     layout: Layout,
     /// The work area of the monitor the switcher is on: the cards are laid out in it again when a window is closed from here.
@@ -82,6 +88,8 @@ pub struct SwitcherView {
     _guard: Option<Task<()>>,
     /// The keys come from the host's keyboard hook: only a click outside puts the window away on its own.
     hooked: bool,
+    /// While a target window is being moved on a background thread, ignore transient deactivation until this deadline.
+    moving_until: Option<Instant>,
     /// The side, in px, the icons are asked for (part of their key: another monitor's scale is another bitmap).
     icon_px: u32,
     icons: HashMap<String, Arc<RenderImage>>,
@@ -89,9 +97,60 @@ pub struct SwitcherView {
     focus: FocusHandle,
     /// The window has been the active one at least once (losing the activation closes it only after that).
     been_active: bool,
+    /// Settings › Dock › "Alt+Tab: the mouse chooses a card" (`dock_switcher_hover_selects`), read when the switcher opens.
+    hover_selects: bool,
+    /// Where the pointer rested (screen px) when the switcher opened or when a key last moved the selection, and whether it has
+    /// gone away from there since. With `hover_selects` a card is chosen by hovering only once the pointer has really gone
+    /// somewhere: Windows tells a window that appears under a still pointer that the mouse moved over it (issue 431), and a hand
+    /// resting on the mouse moves it a pixel or two; neither is a choice. Each step by a key starts the measure anew.
+    pointer_rest: Option<(i32, i32)>,
+    pointer_free: bool,
     /// Closing has been asked for; further keys and clicks do nothing.
     closing: bool,
     _subs: Vec<gpui_kit::Subscription>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CardMenuRow {
+    MoveToMonitor { number: u32, primary: bool, current: bool },
+    Separator,
+    CloseWindow,
+}
+
+/// Builds the card context menu items: when 2+ monitors are connected, lists them in stable order with current/primary indicators;
+/// with 1 monitor, omits move-to-monitor items.
+fn card_menu_plan(screens: &[Screen], current_monitor: Option<isize>) -> Vec<CardMenuRow> {
+    let mut rows = Vec::new();
+    if screens.len() >= 2 {
+        for s in screens {
+            rows.push(CardMenuRow::MoveToMonitor {
+                number: s.number,
+                primary: s.primary,
+                current: Some(s.handle) == current_monitor,
+            });
+        }
+        rows.push(CardMenuRow::Separator);
+    }
+    rows.push(CardMenuRow::CloseWindow);
+    rows
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MenuChordAction {
+    /// Alt was released while the context menu is open: drop held mode and keep the switcher open in sticky mode.
+    ReleaseToSticky,
+    /// Escape was pressed while Alt was held with the context menu open: close the menu and drop held mode.
+    CloseMenu,
+    /// Ignore navigation/close chord effects while the context menu is open.
+    Ignore,
+}
+
+fn effect_while_menu_open(effect: Effect) -> MenuChordAction {
+    match effect {
+        Effect::Choose => MenuChordAction::ReleaseToSticky,
+        Effect::Cancel => MenuChordAction::CloseMenu,
+        Effect::Open { .. } | Effect::Step { .. } | Effect::Move(_) | Effect::Close => MenuChordAction::Ignore,
+    }
 }
 
 impl SwitcherView {
@@ -104,7 +163,7 @@ impl SwitcherView {
         let sub = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.been_active = true;
-            } else if this.been_active {
+            } else if this.been_active && !this.hold_open(cx) {
                 this.finish(Closing::LostForeground, cx);
             }
         });
@@ -115,8 +174,11 @@ impl SwitcherView {
         });
         let count = session.items().len();
         let icon_px = layout.large_icon().max(32) as u32;
+        let window_handle = window.window_handle();
         SwitcherView {
             hwnd: crate::look::window::hwnd_of(window),
+            wid: window_handle.window_id(),
+            window_handle,
             session,
             layout,
             work,
@@ -129,14 +191,22 @@ impl SwitcherView {
             _watch: None,
             _guard: None,
             hooked,
+            moving_until: None,
             icon_px,
             icons: HashMap::new(),
             _tasks: Vec::new(),
             focus: cx.focus_handle(),
             been_active: false,
             closing: false,
+            hover_selects: cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_switcher_hover_selects),
+            pointer_rest: rf_win::dock::panel::cursor(),
+            pointer_free: false,
             _subs: vec![sub],
         }
+    }
+
+    fn hold_open(&self, cx: &App) -> bool {
+        fluent_menu::is_open_for(self.wid, cx) || self.moving_until.is_some_and(|t| Instant::now() < t)
     }
 
     pub fn hwnd(&self) -> isize {
@@ -181,33 +251,36 @@ impl SwitcherView {
     /// the foreground was refused (or that lost it) goes after the same grace the dock's panels have, which is what keeps a
     /// switcher that never got the keyboard from sitting over the monitor for ever. (The decision is `watch::should_dismiss`.)
     fn start_guard(&mut self, cx: &mut Context<Self>) {
-        let opened = std::time::Instant::now();
-        let (hwnd, rect, hooked) = (self.hwnd, self.layout.window, self.hooked);
+        let mut grace_since = std::time::Instant::now();
+        let (hwnd, rect) = (self.hwnd, self.layout.window);
         self._guard = Some(cx.spawn(async move |this, cx| {
             let mut was_down = geo::any_button_down();
             let mut been_front = false;
             loop {
                 cx.background_executor().timer(WATCH_EVERY).await;
+                let Ok((hooked, held)) = this.update(cx, |this, cx| (this.hooked, this.hold_open(cx))) else {
+                    break;
+                };
+                if held {
+                    been_front = false;
+                    grace_since = std::time::Instant::now();
+                }
                 let foreground = rf_win::dock::foreground_root();
-                been_front |= foreground == hwnd;
+                been_front |= !held && foreground == hwnd;
                 let down = geo::any_button_down();
                 let look = watch::Look {
                     hwnd,
                     foreground,
                     been_front,
-                    since_open_ms: opened.elapsed().as_millis() as u64,
+                    since_open_ms: grace_since.elapsed().as_millis() as u64,
                     was_down,
                     down,
                     cursor: geo::cursor(),
                     rect,
                 };
                 was_down = down;
-                if watch::should_dismiss(&look, hooked) {
+                if watch::should_dismiss_for(&look, hooked, held) {
                     let _ = this.update(cx, |this, cx| this.finish(Closing::LostForeground, cx));
-                    break;
-                }
-                // (the window is gone: the task is dropped with the view, but a view that is gone ends the loop here too)
-                if this.update(cx, |_, _| ()).is_err() {
                     break;
                 }
             }
@@ -266,9 +339,26 @@ impl SwitcherView {
         if self.closing {
             return;
         }
+        if fluent_menu::is_open_for(self.wid, cx) {
+            match effect_while_menu_open(effect) {
+                MenuChordAction::ReleaseToSticky => self.hooked = false,
+                MenuChordAction::CloseMenu => {
+                    self.hooked = false;
+                    let wh = self.window_handle;
+                    cx.defer(move |cx| {
+                        let _ = wh.update(cx, |_, window, cx| fluent_menu::close(window, cx));
+                    });
+                }
+                MenuChordAction::Ignore => {}
+            }
+            return;
+        }
         match self.session.apply(effect) {
             Step::Nothing => {}
             Step::Redraw => {
+                // a key moved the selection: the pointer has to go somewhere again before hovering takes it back
+                self.pointer_rest = rf_win::dock::panel::cursor();
+                self.pointer_free = false;
                 cx.notify();
             }
             Step::Choose(hwnd) => self.finish(Closing::Chosen(hwnd), cx),
@@ -285,6 +375,79 @@ impl SwitcherView {
         if let Step::Close(hwnd, pid) = self.session.close_at(i) {
             self.after_close(hwnd, pid, cx);
         }
+    }
+
+    fn close_hwnd(&mut self, hwnd: isize, cx: &mut Context<Self>) {
+        if let Some(i) = self.session.items().iter().position(|it| it.hwnd == hwnd) {
+            self.close_card(i, cx);
+        }
+    }
+
+    fn move_window_to_monitor(&mut self, hwnd: isize, number: u32, cx: &mut Context<Self>) {
+        if self.closing {
+            return;
+        }
+        let Some(win) = rf_win::dock::winops::WinRef::of(hwnd) else { return };
+        let me = self.hwnd;
+        self.moving_until = Some(Instant::now() + Duration::from_millis(600));
+        let task = cx.spawn(async move |this, cx| {
+            let moved = cx.background_executor().spawn(async move { rf_win::dock::winmove::move_to_screen(win, number) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.moving_until = None;
+                if this.closing {
+                    return;
+                }
+                rf_win::window::bring_to_front_quietly(me);
+                if moved {
+                    this.show_pictures();
+                    cx.notify();
+                } else {
+                    log::info!("switcher: could not move window {hwnd:#x} to display {number}");
+                }
+            });
+        });
+        self._tasks.push(task);
+    }
+
+    fn right_click(&mut self, i: usize, pos: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closing {
+            return;
+        }
+        let Some(hwnd) = self.session.items().get(i).map(|it| it.hwnd) else { return };
+        let screens = rf_win::dock::winmove::screens();
+        let current = rf_win::dock::monitors::monitor_of_window(hwnd);
+        let me = cx.entity().downgrade();
+        let items: Vec<Item> = card_menu_plan(&screens, current)
+            .into_iter()
+            .map(|row| match row {
+                CardMenuRow::MoveToMonitor { number, primary, current } => {
+                    let me2 = me.clone();
+                    let label = t!("{n}. ekrana taşı").replace("{n}", &number.to_string());
+                    let item = Item::action(label, MenuIcon::Lucide(L::Monitor), move |_, cx| {
+                        let _ = me2.update(cx, |this, cx| this.move_window_to_monitor(hwnd, number, cx));
+                    })
+                    .checked(current)
+                    .enabled(!current);
+                    if primary { item.hint(t!("Ana ekran")) } else { item }
+                }
+                CardMenuRow::Separator => Item::Separator,
+                CardMenuRow::CloseWindow => {
+                    let me2 = me.clone();
+                    Item::action(t!("Pencereyi kapat"), MenuIcon::Lucide(L::X), move |_, cx| {
+                        let _ = me2.update(cx, |this, cx| this.close_hwnd(hwnd, cx));
+                    })
+                }
+            })
+            .collect();
+        fluent_menu::show_on_glass(Menu { quick: Vec::new(), items }, pos, window, cx);
+        let me2 = me;
+        fluent_menu::on_dismiss_for(
+            self.wid,
+            move |cx| {
+                let _ = me2.update(cx, |this, cx| this.finish(Closing::LostForeground, cx));
+            },
+            cx,
+        );
     }
 
     /// A card went out of the session: its window is asked to close the way its own close button asks (the program may still ask
@@ -331,8 +494,25 @@ impl SwitcherView {
         }
     }
 
+    /// The pointer moved over card `i`: with `hover_selects` it becomes the selection once the pointer has left where it rested.
+    fn hover(&mut self, i: usize, cx: &mut Context<Self>) {
+        if !self.hover_selects || self.closing {
+            return;
+        }
+        if !self.pointer_free {
+            let slack = (POINTER_SLACK * self.layout.scale).round() as i32;
+            if pointer_rests(self.pointer_rest, rf_win::dock::panel::cursor(), slack) {
+                return;
+            }
+            self.pointer_free = true;
+        }
+        if self.session.hover(i) == Step::Redraw {
+            cx.notify();
+        }
+    }
+
     fn click(&mut self, i: usize, cx: &mut Context<Self>) {
-        if self.closing {
+        if self.closing || fluent_menu::is_open_for(self.wid, cx) {
             return;
         }
         if let Step::Choose(hwnd) = self.session.click(i) {
@@ -445,12 +625,18 @@ impl Render for SwitcherView {
                     .rounded(px(12.))
                     .bg(if is_selected { with_alpha(theme.accent, 0.22) } else { wash })
                     .group("switcher-card")
-                    // the pointer only lights a card up; the selection is the keys' (Discord, 2026-12-06: "while switching it keeps
-                    // interrupted by the mouse, while default explorer don't do that"), a click chooses
+                    // by default the pointer only lights a card up; the selection is the keys' (Discord, 2026-12-06: "while switching it
+                    // keeps interrupted by the mouse, while default explorer don't do that"), a click chooses. With `hover_selects` the
+                    // card under the pointer becomes the selection (Discord, 2026-12-07: pointing at a card and letting go of Alt).
                     .when(!is_selected, |d| d.hover(|s| s.bg(with_alpha(theme.accent, 0.10))))
+                    .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| this.hover(i, cx)))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| this.click(i, cx)))
                     .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, _, cx| this.close_card(i, cx)))
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.right_click(i, ev.position, window, cx);
+                    }))
                     .child(picture_box)
                     .child(row)
                     // (the ring is a layer of its own: a border on the card would move its children, and the live pictures sit at
@@ -459,5 +645,76 @@ impl Render for SwitcherView {
             );
         }
         root.into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rf_win::dock::Rect;
+    use rf_win::dock::winmove::Screen;
+    use rf_win::switcher::chord::{Dir, Effect, Scope};
+
+    use super::{CardMenuRow, MenuChordAction, card_menu_plan, effect_while_menu_open};
+
+    #[test]
+    fn card_menu_lists_monitors_only_with_two_or_more_and_marks_current() {
+        let s = |number, handle, primary| Screen {
+            number,
+            handle,
+            rect: Rect::new(0, 0, 1920, 1080),
+            work: Rect::new(0, 0, 1920, 1032),
+            primary,
+        };
+        assert_eq!(card_menu_plan(&[s(1, 10, true)], Some(10)), vec![CardMenuRow::CloseWindow]);
+        assert_eq!(
+            card_menu_plan(&[s(1, 10, true), s(2, 20, false)], Some(20)),
+            vec![
+                CardMenuRow::MoveToMonitor { number: 1, primary: true, current: false },
+                CardMenuRow::MoveToMonitor { number: 2, primary: false, current: true },
+                CardMenuRow::Separator,
+                CardMenuRow::CloseWindow,
+            ]
+        );
+    }
+
+    #[test]
+    fn releasing_alt_while_menu_is_open_transitions_to_sticky_without_choosing() {
+        assert_eq!(effect_while_menu_open(Effect::Choose), MenuChordAction::ReleaseToSticky);
+        assert_eq!(effect_while_menu_open(Effect::Cancel), MenuChordAction::CloseMenu);
+        assert_eq!(effect_while_menu_open(Effect::Step { backwards: false }), MenuChordAction::Ignore);
+        assert_eq!(effect_while_menu_open(Effect::Move(Dir::Right)), MenuChordAction::Ignore);
+        assert_eq!(effect_while_menu_open(Effect::Close), MenuChordAction::Ignore);
+        assert_eq!(effect_while_menu_open(Effect::Open { scope: Scope::AllWindows, backwards: false }), MenuChordAction::Ignore);
+    }
+}
+
+/// How far (px at 100 % scale, along either axis) the pointer may drift from where it rested and still count as resting: more than
+/// a hand lying on the mouse moves it, far less than the way to another card.
+const POINTER_SLACK: f32 = 12.0;
+
+/// Whether the pointer still rests where it did (`None` for either: it cannot be told, so it counts as moved).
+fn pointer_rests(rest: Option<(i32, i32)>, now: Option<(i32, i32)>, slack: i32) -> bool {
+    matches!((rest, now), (Some(a), Some(b)) if (a.0 - b.0).abs() <= slack && (a.1 - b.1).abs() <= slack)
+}
+
+#[cfg(test)]
+mod pointer_tests {
+    use super::pointer_rests;
+
+    #[test]
+    fn a_card_under_a_pointer_that_never_moved_is_not_chosen_by_hovering() {
+        assert!(pointer_rests(Some((800, 500)), Some((800, 500)), 12), "the window appeared under a still pointer");
+        assert!(!pointer_rests(None, Some((800, 500)), 12), "unknown at the start: hovering works as before");
+        assert!(!pointer_rests(Some((800, 500)), None, 12));
+    }
+
+    /// A hand lying on the mouse moves the pointer a little: that is not a choice. Going on towards a card is.
+    #[test]
+    fn a_pointer_that_only_trembles_is_resting_and_one_that_goes_somewhere_is_not() {
+        assert!(pointer_rests(Some((800, 500)), Some((803, 498)), 12), "a pixel or two");
+        assert!(pointer_rests(Some((800, 500)), Some((788, 512)), 12), "up to the slack, either way");
+        assert!(!pointer_rests(Some((800, 500)), Some((813, 500)), 12), "past the slack, across");
+        assert!(!pointer_rests(Some((800, 500)), Some((800, 487)), 12), "past the slack, up");
+        assert!(!pointer_rests(Some((800, 500)), Some((801, 500)), 0), "with no slack any move counts");
     }
 }

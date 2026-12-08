@@ -31,12 +31,19 @@ const PAGE: usize = 8;
 pub struct Choice {
     pub label: SharedString,
     pub selected: bool,
+    pub disabled: bool,
     pub run: Rc<dyn Fn(&mut Window, &mut App)>,
 }
 
 impl Choice {
     pub fn new(label: impl Into<SharedString>, selected: bool, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        Self { label: label.into(), selected, run: Rc::new(run) }
+        Self { label: label.into(), selected, disabled: false, run: Rc::new(run) }
+    }
+
+    /// Marks this choice as unavailable (dimmed, unclickable, skipped by keyboard navigation).
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
     }
 }
 
@@ -146,6 +153,43 @@ fn filter(labels: &[SharedString], query: &str) -> Vec<usize> {
     starts
 }
 
+fn first_enabled_index(shown: &[usize], choices: &[Choice]) -> usize {
+    shown.iter().position(|&ix| !choices[ix].disabled).unwrap_or(0)
+}
+
+fn initial_hl(shown: &[usize], choices: &[Choice]) -> usize {
+    shown.iter().position(|&ix| choices[ix].selected && !choices[ix].disabled).unwrap_or_else(|| first_enabled_index(shown, choices))
+}
+
+fn next_enabled(shown: &[usize], choices: &[Choice], from: usize, dir: isize) -> Option<usize> {
+    let n = shown.len();
+    if n == 0 || dir == 0 {
+        return None;
+    }
+    let step = if dir > 0 { 1 } else { n - 1 };
+    let mut pos = from.min(n - 1);
+    for _ in 0..n {
+        pos = (pos + step) % n;
+        if !choices[shown[pos]].disabled {
+            return Some(pos);
+        }
+    }
+    None
+}
+
+fn nearest_enabled(shown: &[usize], choices: &[Choice], target: usize, forward: bool) -> Option<usize> {
+    let n = shown.len();
+    if n == 0 {
+        return None;
+    }
+    let target = target.min(n - 1);
+    if forward {
+        (target..n).chain((0..target).rev()).find(|&pos| !choices[shown[pos]].disabled)
+    } else {
+        (0..=target).rev().chain((target + 1)..n).find(|&pos| !choices[shown[pos]].disabled)
+    }
+}
+
 fn open(key: SharedString, field: Bounds<Pixels>, choices: Vec<Choice>, window: &mut Window, cx: &mut App) {
     if choices.is_empty() {
         return;
@@ -251,7 +295,8 @@ impl SelectView {
     #[allow(clippy::too_many_arguments)]
     fn new(key: SharedString, choices: Vec<Choice>, search: bool, main: AnyWindowHandle, liquid: Option<bool>, opaque: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let labels: Vec<SharedString> = choices.iter().map(|c| c.label.clone()).collect();
-        let hl = choices.iter().position(|c| c.selected).unwrap_or(0);
+        let shown: Vec<usize> = (0..choices.len()).collect();
+        let hl = initial_hl(&shown, &choices);
         let focus = cx.focus_handle();
         let mut subs = vec![cx.observe_window_activation(window, |this: &mut Self, window, cx| {
             if !window.is_window_active() {
@@ -276,11 +321,11 @@ impl SelectView {
                 if let InputEvent::Change = ev {
                     let q = input.read(cx).value().to_string();
                     this.shown = filter(&this.labels, &q);
-                    this.hl = 0;
-                    this.scroll.scroll_to_item(this.item_ix(0));
-                    // the list changed under the capsule: it appears at the first row, it does not glide there
+                    this.hl = first_enabled_index(&this.shown, &this.choices);
+                    this.scroll.scroll_to_item(this.item_ix(this.hl));
+                    // the list changed under the capsule: it appears at the first enabled row, it does not glide there
                     let m = liquid::metrics(this.liquid);
-                    this.glide.jump(liquid::highlight_top(0., &m));
+                    this.glide.jump(liquid::highlight_top(this.hl as f32 * m.row_h, &m));
                     cx.notify();
                 }
             }));
@@ -292,8 +337,9 @@ impl SelectView {
         }
         let scroll = ScrollHandle::new();
         let is_liquid = liquid.is_some();
+        let has_capsule = is_liquid && shown.get(hl).is_some_and(|&ix| !choices[ix].disabled);
         // (the highlight capsule is the list's first child in the liquid look: the rows come one place later)
-        scroll.scroll_to_item(hl + usize::from(is_liquid));
+        scroll.scroll_to_item(hl + usize::from(has_capsule));
         let m = liquid::metrics(is_liquid);
         let glide = Glide::at(liquid::highlight_top(hl as f32 * m.row_h, &m));
         // the glass of the popup: attached to its window, which is marked as a liquid one so its controls look the part
@@ -301,7 +347,7 @@ impl SelectView {
         let watch = glass.is_some().then(|| glass_watch::watch(cx, |this: &mut Self| this.glass.as_mut()));
         Self {
             key,
-            shown: (0..choices.len()).collect(),
+            shown,
             choices: Rc::new(choices),
             labels,
             hl,
@@ -319,9 +365,13 @@ impl SelectView {
         }
     }
 
+    fn has_capsule(&self) -> bool {
+        self.liquid && self.shown.get(self.hl).is_some_and(|&ix| !self.choices[ix].disabled)
+    }
+
     /// The scroll handle's index of the list's child for the row at `pos` (the highlight capsule is the first child in the liquid look).
     fn item_ix(&self, pos: usize) -> usize {
-        pos + usize::from(self.liquid)
+        pos + usize::from(self.has_capsule())
     }
 
     /// Closes without choosing (Esc, a click elsewhere).
@@ -336,6 +386,9 @@ impl SelectView {
 
     fn pick(&mut self, pos: usize, cx: &mut Context<Self>) {
         let Some(&ix) = self.shown.get(pos) else { return };
+        if self.choices[ix].disabled {
+            return;
+        }
         let run = self.choices[ix].run.clone();
         let main = self.main;
         self.dismiss(cx);
@@ -373,13 +426,37 @@ impl SelectView {
         match ev.keystroke.key.as_str() {
             "escape" => self.dismiss(cx),
             "enter" => self.pick(self.hl, cx),
-            "down" => self.move_hl(if self.hl + 1 < n { self.hl + 1 } else { 0 }, cx),
-            "up" => self.move_hl(if self.hl > 0 { self.hl - 1 } else { n.saturating_sub(1) }, cx),
-            "pagedown" => self.move_hl(self.hl + PAGE, cx),
-            "pageup" => self.move_hl(self.hl.saturating_sub(PAGE), cx),
+            "down" => {
+                if let Some(to) = next_enabled(&self.shown, &self.choices, self.hl, 1) {
+                    self.move_hl(to, cx);
+                }
+            }
+            "up" => {
+                if let Some(to) = next_enabled(&self.shown, &self.choices, self.hl, -1) {
+                    self.move_hl(to, cx);
+                }
+            }
+            "pagedown" => {
+                if let Some(to) = nearest_enabled(&self.shown, &self.choices, self.hl.saturating_add(PAGE), true) {
+                    self.move_hl(to, cx);
+                }
+            }
+            "pageup" => {
+                if let Some(to) = nearest_enabled(&self.shown, &self.choices, self.hl.saturating_sub(PAGE), false) {
+                    self.move_hl(to, cx);
+                }
+            }
             // with a search box, Home/End move in the text
-            "home" if self.search.is_none() => self.move_hl(0, cx),
-            "end" if self.search.is_none() => self.move_hl(n.saturating_sub(1), cx),
+            "home" if self.search.is_none() => {
+                if let Some(to) = nearest_enabled(&self.shown, &self.choices, 0, true) {
+                    self.move_hl(to, cx);
+                }
+            }
+            "end" if self.search.is_none() => {
+                if let Some(to) = nearest_enabled(&self.shown, &self.choices, n.saturating_sub(1), false) {
+                    self.move_hl(to, cx);
+                }
+            }
             _ => return,
         }
         cx.stop_propagation();
@@ -396,7 +473,7 @@ impl Render for SelectView {
             list = list.child(div().h(px(m.row_h)).flex().items_center().justify_center().text_sm().text_color(p.text_secondary).child(t!("Eşleşen öğe yok")));
         }
         let column = liquid::has_tick_column(liquid, self.choices.iter().any(|c| c.selected));
-        if liquid && !self.shown.is_empty() {
+        if self.has_capsule() {
             // One capsule for the highlight (the first child: behind the rows, and before them for the scroll handle's indices). It
             // glides to the row the pointer or the keyboard is on over about 120 ms; a frame is asked for only while it moves.
             let (now, animate) = (Instant::now(), crate::settings::animations());
@@ -409,6 +486,7 @@ impl Render for SelectView {
         }
         for (pos, &ix) in self.shown.iter().enumerate() {
             let c = &self.choices[ix];
+            let disabled = c.disabled;
             let row = h_flex()
                 .id(("opt", ix))
                 .flex_shrink_0()
@@ -416,24 +494,40 @@ impl Render for SelectView {
                 .gap_2()
                 .items_center()
                 .text_sm()
-                .on_hover(cx.listener(move |this, on: &bool, _, cx| {
-                    if *on && this.hl != pos {
-                        this.hl = pos;
-                        cx.notify();
-                    }
-                }))
-                .on_click(cx.listener(move |this, _, _, cx| this.pick(pos, cx)));
-            let label = div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(c.label.clone());
+                .when(!disabled, |d| {
+                    d.on_hover(cx.listener(move |this, on: &bool, _, cx| {
+                        if *on && this.hl != pos {
+                            this.hl = pos;
+                            cx.notify();
+                        }
+                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick(pos, cx)))
+                });
+            let label = div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .when(disabled, |d| d.text_color(p.text_tertiary))
+                .child(c.label.clone());
             list = list.child(if liquid {
                 // the tick at the leading edge, the others make room for it; no fill of its own: the capsule behind is the highlight
-                row.px(px(12.)).children(liquid::tick_cell(liquid::tick_slot(column, c.selected), p.text)).child(label)
+                row.px(px(12.))
+                    .children(liquid::tick_cell(liquid::tick_slot(column, c.selected), if disabled { p.text_tertiary } else { p.text }))
+                    .child(label)
             } else {
                 row.px_3()
                     .rounded(px(4.))
-                    .when(pos == self.hl, |d| d.bg(p.hover))
-                    .active(|s| s.bg(p.pressed))
+                    .when(!disabled && pos == self.hl, |d| d.bg(p.hover))
+                    .when(!disabled, |d| d.active(|s| s.bg(p.pressed)))
                     .child(label)
-                    .child(div().w(px(16.)).flex_shrink_0().when(c.selected, |d| d.child(Icon::new(L::Check).size(px(16.)).text_color(p.accent))))
+                    .child(
+                        div()
+                            .w(px(16.))
+                            .flex_shrink_0()
+                            .when(c.selected, |d| d.child(Icon::new(L::Check).size(px(16.)).text_color(if disabled { p.text_tertiary } else { p.accent }))),
+                    )
             });
         }
         // the panel: over glass a wash (or the plain fill until the glass runs); the Acrylic list has no fill of its own
@@ -465,7 +559,7 @@ impl Render for SelectView {
 
 #[cfg(test)]
 mod tests {
-    use super::{filter, fold};
+    use super::{Choice, filter, first_enabled_index, fold, initial_hl, nearest_enabled, next_enabled};
     use gpui_kit::SharedString;
 
     #[test]
@@ -479,5 +573,65 @@ mod tests {
         assert_eq!(filter(&labels, "p"), vec![3]);
         assert_eq!(filter(&labels, ""), vec![0, 1, 2, 3]);
         assert_eq!(filter(&labels, "e"), vec![0, 1, 2, 3]); // "English" starts, the rest contain
+    }
+
+    #[test]
+    fn disabled_choices_are_skipped_by_initial_highlight_and_navigation() {
+        let choice = |label: &'static str, selected: bool, disabled: bool| Choice::new(label, selected, |_, _| {}).disabled(disabled);
+        assert!(!Choice::new("Enabled", false, |_, _| {}).disabled);
+
+        let choices = vec![
+            choice("Off", false, true),
+            choice("MergeBar", false, false),
+            choice("Blur", true, false),
+            choice("Solid", false, false),
+        ];
+        let shown = vec![0, 1, 2, 3];
+
+        assert_eq!(first_enabled_index(&shown, &choices), 1);
+        assert_eq!(initial_hl(&shown, &choices), 2);
+
+        // Selected item that is disabled falls back to the first enabled item
+        let disabled_selected = vec![
+            choice("Off", true, true),
+            choice("MergeBar", false, false),
+            choice("Blur", false, false),
+            choice("Solid", false, false),
+        ];
+        assert_eq!(initial_hl(&shown, &disabled_selected), 1);
+
+        // Circular stepping wraps over the disabled first choice in both directions
+        assert_eq!(next_enabled(&shown, &choices, 1, 1), Some(2));
+        assert_eq!(next_enabled(&shown, &choices, 3, 1), Some(1));
+        assert_eq!(next_enabled(&shown, &choices, 1, -1), Some(3));
+        assert_eq!(next_enabled(&shown, &choices, 2, -1), Some(1));
+
+        // Home/End and PageUp/PageDown skip disabled edges and fall back to the opposite direction
+        assert_eq!(nearest_enabled(&shown, &choices, 0, true), Some(1));
+        assert_eq!(nearest_enabled(&shown, &choices, 3, false), Some(3));
+        let disabled_edges = vec![
+            choice("Off", false, true),
+            choice("MergeBar", false, false),
+            choice("Blur", false, false),
+            choice("Solid", false, true),
+        ];
+        assert_eq!(nearest_enabled(&shown, &disabled_edges, 0, true), Some(1));
+        assert_eq!(nearest_enabled(&shown, &disabled_edges, 0, false), Some(1));
+        assert_eq!(nearest_enabled(&shown, &disabled_edges, 3, false), Some(2));
+        assert_eq!(nearest_enabled(&shown, &disabled_edges, 9, true), Some(2));
+
+        // All-disabled and empty fallback
+        let all_disabled = vec![choice("Off", true, true), choice("Solid", false, true)];
+        let two = vec![0, 1];
+        assert_eq!(first_enabled_index(&two, &all_disabled), 0);
+        assert_eq!(initial_hl(&two, &all_disabled), 0);
+        assert_eq!(next_enabled(&two, &all_disabled, 0, 1), None);
+        assert_eq!(next_enabled(&two, &all_disabled, 0, -1), None);
+        assert_eq!(nearest_enabled(&two, &all_disabled, 0, true), None);
+        assert_eq!(nearest_enabled(&two, &all_disabled, 1, false), None);
+        assert_eq!(first_enabled_index(&[], &choices), 0);
+        assert_eq!(initial_hl(&[], &choices), 0);
+        assert_eq!(next_enabled(&[], &choices, 0, 1), None);
+        assert_eq!(nearest_enabled(&[], &choices, 0, true), None);
     }
 }

@@ -66,6 +66,7 @@ pub trait HostPort: Send + Sync + 'static {
     fn click(&self, req: &ClickRequest, expect: OwnerRef) -> ClickOutcome;
     /// The rectangles (screen coordinates) the interface has drawn the icons at, for `Shell_NotifyIconGetRect`.
     fn set_icon_rects(&self, rects: &[(IconId, wire::Rect)]);
+    fn set_fallback_rect(&self, rect: Option<wire::Rect>);
 }
 
 impl HostPort for TrayView {
@@ -80,6 +81,9 @@ impl HostPort for TrayView {
     }
     fn set_icon_rects(&self, rects: &[(IconId, wire::Rect)]) {
         TrayView::set_icon_rects(self, rects)
+    }
+    fn set_fallback_rect(&self, rect: Option<wire::Rect>) {
+        TrayView::set_fallback_rect(self, rect)
     }
 }
 
@@ -573,6 +577,13 @@ impl Feed {
             .collect();
         port.set_icon_rects(&list);
     }
+
+    pub fn report_fallback_rect(&self, rect: Option<Rect>) {
+        let port = self.lock().port.clone();
+        if let Some(port) = port {
+            port.set_fallback_rect(rect.map(wire_rect));
+        }
+    }
 }
 
 impl Default for Feed {
@@ -658,6 +669,10 @@ pub(super) fn deliver_click(key: IconKey, click: TrayClick) -> bool {
 
 pub(super) fn report_icon_rects(rects: &[(IconKey, Rect)]) {
     global().report_icon_rects(rects);
+}
+
+pub(super) fn report_fallback_rect(rect: Option<Rect>) {
+    global().report_fallback_rect(rect);
 }
 
 #[cfg(test)]

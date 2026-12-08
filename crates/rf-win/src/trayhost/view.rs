@@ -59,6 +59,10 @@ impl TrayView {
         self.shared.set_icon_rects(rects);
     }
 
+    pub fn set_fallback_rect(&self, rect: Option<Rect>) {
+        self.shared.set_fallback_rect(rect);
+    }
+
     /// A click, hover or key on one of our pictures. Call it from the thread that received the input (it hands the foreground to the
     /// icon's owner first, which only that thread may do).
     pub fn click(&self, req: &ClickRequest) -> ClickOutcome {

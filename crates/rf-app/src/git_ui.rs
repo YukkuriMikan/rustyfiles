@@ -287,7 +287,7 @@ fn checkout(view: View, root: PathBuf, branch: String, mode: CheckoutMode, windo
         let r = task.await;
         let _ = cx.update_window(handle, |_, window, cx| match r {
             Ok(()) => refresh(&view, cx),
-            Err(e) if e.starts_with("Dal değiştirilemedi: yerel değişiklikler") && matches!(mode, CheckoutMode::Normal) => {
+            Err(e) if e.starts_with(t!("Dal değiştirilemedi: yerel değişiklikler çakışıyor. Değişiklikleri saklayın ya da atın.")) && matches!(mode, CheckoutMode::Normal) => {
                 // Files asks what to do with uncommitted changes
                 let (v1, r1, b1) = (view.clone(), root.clone(), branch.clone());
                 let (v2, r2, b2) = (view.clone(), root.clone(), branch.clone());

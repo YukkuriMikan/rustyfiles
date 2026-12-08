@@ -145,6 +145,8 @@ enum Msg {
     Level { volume: f32, muted: bool },
     /// A write is waiting in a slot.
     Write,
+    /// Play the Windows volume-slider preview sound once any pending volume/mute write has been applied.
+    Feedback,
     /// The user chose this device (its id) as the default output.
     Default(String),
 }
@@ -225,6 +227,17 @@ pub fn set_muted(muted: bool) {
     if e.mute.push(muted) {
         let _ = e.tx.send(Msg::Write);
     }
+}
+
+/// Plays Windows' Default Beep at the current output volume, as Windows' own volume slider does. Runs on the audio thread after
+/// any pending volume or mute write so the sound is heard at the new level, and stays silent when there is no output device, it is
+/// muted, or it is at 0 %.
+pub fn play_volume_feedback() {
+    let _ = engine().tx.send(Msg::Feedback);
+}
+
+fn should_play_feedback(flow: Flow, snap: &AudioSnapshot) -> bool {
+    flow == Flow::Output && snap.available && !snap.muted && percent(snap.volume) > 0
 }
 
 /// The user chose an output device in the panel's list: asks Windows to make it the default output. Returns at once; the picture
@@ -391,6 +404,7 @@ fn run(flow: Flow, rx: Receiver<Msg>, tx: Sender<Msg>, hub: Hub<AudioSnapshot>, 
     let mut snap = build(flow, &en, ep.as_ref());
     hub.publish(snap.clone());
     while let Ok(msg) = rx.recv() {
+        let mut feedback = false;
         match msg {
             Msg::Devices => {
                 // wait for the burst to end, keeping the last level that was reported meanwhile
@@ -409,6 +423,7 @@ fn run(flow: Flow, rx: Receiver<Msg>, tx: Sender<Msg>, hub: Hub<AudioSnapshot>, 
                 }
             }
             Msg::Write => {}
+            Msg::Feedback => feedback = true,
             Msg::Default(id) => {
                 if can_switch_to(&snap, &id) {
                     match make_default(&id) {
@@ -449,6 +464,9 @@ fn run(flow: Flow, rx: Receiver<Msg>, tx: Sender<Msg>, hub: Hub<AudioSnapshot>, 
                     snap.muted = muted;
                     hub.publish(snap.clone());
                 }
+            }
+            if feedback && should_play_feedback(flow, &snap) {
+                crate::sound::default_beep();
             }
         } else {
             volume_q.take();
@@ -663,5 +681,15 @@ mod tests {
     fn our_own_writes_are_told_from_the_system_s() {
         // the context is a fixed non-null GUID: a write by another program carries none or its own
         assert_ne!(OWN_CONTEXT, GUID::zeroed());
+    }
+
+    #[test]
+    fn volume_feedback_plays_only_for_an_audible_output() {
+        assert!(should_play_feedback(Flow::Output, &snap(true, 0.4, false)));
+        assert!(!should_play_feedback(Flow::Output, &snap(true, 0.0, false)));
+        assert!(!should_play_feedback(Flow::Output, &snap(true, 0.004, false)), "rounds to 0 %");
+        assert!(!should_play_feedback(Flow::Output, &snap(true, 0.5, true)), "muted stays silent");
+        assert!(!should_play_feedback(Flow::Output, &snap(false, 0.5, false)), "no device");
+        assert!(!should_play_feedback(Flow::Input, &snap(true, 0.5, false)), "microphone never beeps");
     }
 }

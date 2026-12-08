@@ -1,4 +1,4 @@
-//! The dock's size as a continuous value (a slider from %75 to %150) and how a running dock follows it while the slider is dragged.
+//! The dock's size as a continuous value (a slider from %50 to %150) and how a running dock follows it while the slider is dragged.
 //!
 //! The value is kept in thousandths of the default ("permille"): 1000 is the dock as it always was, 850 / 1000 / 1200 / 1400 are what
 //! the four names of the older setting (small, medium, large, xlarge) meant. A whole number keeps the value comparable (`Eq`, no float
@@ -19,8 +19,8 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-/// The smallest size the slider offers (%75).
-pub const MIN: u16 = 750;
+/// The smallest size the slider offers (%50).
+pub const MIN: u16 = 500;
 /// The biggest (%150).
 pub const MAX: u16 = 1500;
 /// The slider's step (%5).
@@ -450,25 +450,26 @@ mod tests {
 
     #[test]
     fn the_range_the_step_and_the_default() {
-        assert_eq!((MIN, MAX, STEP, DEFAULT, POSITIONS), (750, 1500, 50, 1000, 15));
-        assert_eq!(at_position(0), 750);
+        assert_eq!((MIN, MAX, STEP, DEFAULT, POSITIONS), (500, 1500, 50, 1000, 20));
+        assert_eq!(at_position(0), 500);
         assert_eq!(at_position(POSITIONS), 1500);
-        assert_eq!(at_position(5), DEFAULT, "the default is a step of the slider");
+        assert_eq!(at_position(10), DEFAULT, "the default is a step of the slider");
         assert_eq!(at_position(200), 1500);
         for p in 0..=POSITIONS {
             assert_eq!(position_of(at_position(p)), p);
         }
         assert_eq!(factor(1000), 1.0);
         assert_eq!(factor(850), 0.85);
+        assert_eq!(factor(500), 0.5);
         assert_eq!(factor(1250), 1.25);
     }
 
     #[test]
     fn a_value_between_two_steps_shows_at_the_nearer_one_and_the_ends_cut() {
-        assert_eq!(position_of(1000), 5);
-        assert_eq!(position_of(1024), 5);
-        assert_eq!(position_of(1025), 6);
-        assert_eq!(position_of(1230), 10);
+        assert_eq!(position_of(1000), 10);
+        assert_eq!(position_of(1024), 10);
+        assert_eq!(position_of(1025), 11);
+        assert_eq!(position_of(1230), 15);
         assert_eq!(position_of(0), 0);
         assert_eq!(position_of(u16::MAX), POSITIONS);
     }
@@ -478,13 +479,14 @@ mod tests {
         assert_eq!(from_number(1.0), 1000);
         assert_eq!(from_number(1.25), 1250);
         assert_eq!(from_number(1.23), 1230, "a number between two steps is kept as it is");
+        assert_eq!(from_number(0.5), 500);
         assert_eq!(from_number(0.75), 750);
         assert_eq!(from_number(1.5), 1500);
-        assert_eq!(from_number(0.7), 750);
-        assert_eq!(from_number(0.0), 750, "zero is cut to the smallest size");
-        assert_eq!(from_number(-0.0), 750);
-        assert_eq!(from_number(-3.0), 750);
-        assert_eq!(from_number(f64::NEG_INFINITY), 750);
+        assert_eq!(from_number(0.4), 500);
+        assert_eq!(from_number(0.0), 500, "zero is cut to the smallest size");
+        assert_eq!(from_number(-0.0), 500);
+        assert_eq!(from_number(-3.0), 500);
+        assert_eq!(from_number(f64::NEG_INFINITY), 500);
         assert_eq!(from_number(1.51), 1500);
         assert_eq!(from_number(2.0), 1500);
         assert_eq!(from_number(1e300), 1500);
@@ -532,7 +534,7 @@ mod tests {
         assert_eq!(message(msg(7, 1250, true)), "size 7 1250 1");
         // a value outside the range is cut, not refused
         assert_eq!(parse_message("size 5 3000 0").map(|m| m.permille), Some(1500));
-        assert_eq!(parse_message("size 5 10 0").map(|m| m.permille), Some(750));
+        assert_eq!(parse_message("size 5 10 0").map(|m| m.permille), Some(500));
         for bad in ["", "size", "size 5", "size 5 1000", "size 5 1000 2", "size x 1000 0", "size 5 -3 0", "size 5 1000 0 extra", "reload", "stop", "ping", "sizes 5 1000 0", "size 5 1e3 0"] {
             assert_eq!(parse_message(bad), None, "{bad:?}");
         }

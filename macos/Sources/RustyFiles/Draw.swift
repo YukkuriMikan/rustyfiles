@@ -125,7 +125,10 @@ class HoverView: FlippedView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        trackingAreas.forEach(removeTrackingArea)
+        // only our own: a toolTip is a tracking area of the view too (owned by AppKit's
+        // NSToolTipManager), and removing it left every IconButton, the toolbar's buttons among
+        // them, without its tooltip
+        trackingAreas.filter { $0.owner === self }.forEach(removeTrackingArea)
         addTrackingArea(
             NSTrackingArea(
                 rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeInActiveApp, .inVisibleRect],

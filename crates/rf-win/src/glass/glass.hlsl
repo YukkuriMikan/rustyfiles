@@ -43,6 +43,10 @@ cbuffer CB : register(b0)
     float4 uLensC;  // x: dark line gain  y: shadow opacity (0 = none)  z: shadow offset y CSS px  w: shadow blur CSS px
     float4 uLensT;  // tint rgb, a
     float4 uLens[24]; // lens i: [i] centre xy + half size zw, device px   [MAX_LENSES + i] clip rectangle x0 y0 x1 y1, device px   [2 * MAX_LENSES + i] x: radius device px  y: opacity
+    float4 uRimEdge; // per-edge rim & border intensity [left, top, right, bottom] in 0..1 (default 1,1,1,1; 0 = borderless)
+    float4 uClip;    // optional window-local clip rect [x0, y0, x1, y1] device px; x < 0 means unclipped
+    float4 uEffect;  // x: overall opacity multiplier in 0..1 (default 1.0)  y: acrylic frosted-blur intensity in 0..1 (default 0.0)
+                     // z: blur-bar underlay blend in 0..1 (default 0.0)  w: blur-bar underlay tone (1.0 = dark, 0.0 = light)
 };
 
 static const float IOR = 1.5;                                  // refraction index, constant in all three modes
@@ -194,6 +198,51 @@ float SigmaToLod(float sigmaDevice)
     return min(log2(max(1.0, 1.2 * sigmaDevice)), MAX_LOD);
 }
 
+// Creamy Acrylic 4-tap tent sample at `uv` (effective sigma ~19 CSS px at sigmaCss = 20, strength = 1.0, no mip grid creases).
+float3 SampleAcrylicTent(float2 uv, float lod, float strength)
+{
+    float lodTap = max(lod - 0.35 * strength, 0.0);
+    float2 off = (0.55 * exp2(lodTap) * strength) / uWin.zw;
+    return 0.25 * (
+        tA.SampleLevel(sLin, uv + float2(-off.x, -off.y), lodTap).rgb +
+        tA.SampleLevel(sLin, uv + float2( off.x, -off.y), lodTap).rgb +
+        tA.SampleLevel(sLin, uv + float2(-off.x,  off.y), lodTap).rgb +
+        tA.SampleLevel(sLin, uv + float2( off.x,  off.y), lodTap).rgb
+    );
+}
+
+// Shared translucent Acrylic frosted grade & tint parameters (`darkMix`: 1.0 = dark Acrylic, 0.0 = light Acrylic).
+// Lighter, clearer frost veil than Solid while staying distinctly softer and blurrier than regular HyperGlass (issue 1065).
+void AcrylicGradeParams(float darkMix, out float sat, out float lum, out float con, out float4 acTint)
+{
+    static const float4 DARK_TINT  = float4( 30.0 / 255.0,  34.0 / 255.0,  42.0 / 255.0, 0.32);
+    static const float4 LIGHT_TINT = float4(248.0 / 255.0, 250.0 / 255.0, 253.0 / 255.0, 0.42);
+    sat = 1.28;
+    if (darkMix >= 1.0)
+    {
+        lum = 0.80; con = 0.85; acTint = DARK_TINT;
+    }
+    else if (darkMix <= 0.0)
+    {
+        lum = 1.06; con = 0.84; acTint = LIGHT_TINT;
+    }
+    else
+    {
+        lum = lerp(1.06, 0.80, darkMix);
+        con = lerp(0.84, 0.85, darkMix);
+        acTint = lerp(LIGHT_TINT, DARK_TINT, darkMix);
+    }
+}
+
+// STEP 4 + 5: saturation, then lum * contrast linear transfer (clamped), then tint.
+float3 ApplyGradeTint(float3 c, float sat, float lum, float con, float4 tint)
+{
+    float luma = dot(c, LUMA_W);
+    c = saturate(lerp(float3(luma, luma, luma), c, sat));
+    c = saturate(c * (lum * con) + 0.5 * (1.0 - con));
+    return lerp(c, tint.rgb, tint.a);
+}
+
 // ---------------------------------------------------------------------------------------------------------------------------------
 // LENSES: pieces of clear glass on the window's glass (the selection pill of a list). Drawn after the window's own colour, in slot order.
 // The same optics as the window (HeightProfile / RimShift), reading the same backdrop pyramid, but nearly without frost: the lens is the
@@ -317,15 +366,36 @@ float4 PSGlass(float4 pos : SV_Position) : SV_Target
     float2 nE;                                      // outline: coverage, rim light and shadow use the outline's own centre (uSub.zw, zero in normal use); its normal is not used
     float2 pE = (pw - uSub.zw) / s;
     float DE = -ShapeDist(pE, h, r, nE);
+    // Per-edge rim intensity (default [1,1,1,1] = 1.0 everywhere; 0 along an edge dissolves its highlight, dark line, and edge bend).
+    float wx = (nTrue.x < 0.0) ? uRimEdge.x : uRimEdge.z;
+    float wy = (nTrue.y < 0.0) ? uRimEdge.y : uRimEdge.w;
+    float2 nw = nTrue * nTrue;
+    float edgeRim = saturate(nw.x * wx + nw.y * wy);
     // STEP 7: edge coverage. Point mode: crisp, a pixel whose centre is 0.5 px or more inside is fully covered (the screenshot's clip).
     // Smooth mode: a ramp one pixel wide centred on the contour (the pixel's covered share), so the outline has no steps.
-    float cov = (uExt.w > 0.5) ? saturate(DE * s * 2.0) : saturate(DE * s + 0.5);
+    float shapeCov = (uExt.w > 0.5) ? saturate(DE * s * 2.0) : saturate(DE * s + 0.5);
     // A window: the system cuts the corners itself, to its own curve. Cutting them here too leaves the pixels between the two curves empty.
-    if (uOpt.x > 0.5) cov = 1.0;
+    if (uOpt.x > 0.5) shapeCov = 1.0;
+    // Optional progressive clip rectangle (window device px; x < 0 disables). Applied to BOTH glass coverage and outer drop shadow.
+    float clipCov = 1.0;
+    if (uClip.x >= 0.0)
+    {
+        if (uClip.z <= uClip.x || uClip.w <= uClip.y)
+        {
+            clipCov = 0.0;
+        }
+        else
+        {
+            float2 cMin = pos.xy - uClip.xy;
+            float2 cMax = uClip.zw - pos.xy;
+            clipCov = saturate(min(min(cMin.x, cMax.x), min(cMin.y, cMax.y)) + 0.5);
+        }
+    }
+    float cov = shapeCov * clipCov;
 
     // The read position without dispersion and its footprint (how far it moves per output pixel). Taken here, outside every branch,
     // for all pixels: screen derivatives are not allowed inside varying flow control. Outside the shape t = 0, so v stays continuous.
-    float2 v0 = -n * ((uExt.y == 2.0) ? 0.0 : RimShift(saturate(D / B), B, B * uA.x));
+    float2 v0 = -n * ((uExt.y == 2.0) ? 0.0 : RimShift(saturate(D / B), B, B * uA.x) * edgeRim);
     if (uA.w != 1.0) v0 += -p * (1.0 - 1.0 / uA.w);
     float2 q0 = pos.xy + uExt.z + v0 * s;
     // ddx_fine / ddy_fine (the pixel's own row pair / column pair), not ddx / ddy: those are allowed to take one value for the whole 2 x 2
@@ -339,16 +409,20 @@ float4 PSGlass(float4 pos : SV_Position) : SV_Target
     // STEP 7: outer drop shadow, for a glass that is a shape inside a larger transparent window (a dock island; an ordinary window has the
     // system's own). The shape moved down by uD.z px; d2 is the distance of this pixel from that outline (negative inside it). The shadow
     // is uD.y (the opacity AT the outline) up to the outline and falls to nothing over uD.w px outside it, along a smoothstep, so it has no
-    // visible edge at either end. It is only ever drawn outside the glass: (1 - cov) takes it off the covered pixels, so the glass is as
-    // clear as without it. With uD.y = 0 (everything but a dock island) none of this runs. Mirrored on the CPU by `Shadow::alpha` (tests).
+    // visible edge at either end. It is only ever drawn outside the glass: (1 - shapeCov) takes it off the covered pixels, so the glass is
+    // as clear as without it. Dissolved seam edges (`uRimEdge == 0`) and clipped regions (`clipCov == 0`) also suppress the shadow cleanly.
     float sh = 0.0;
     // (a real branch: left to itself the compiler flattens it and every pixel of an ordinary window pays for the shadow's maths)
     [branch] if (uD.y > 0.0)
     {
         float2 n2;
         float d2 = ShapeDist(pE - float2(0.0, uD.z), h, r, n2);
+        float swx = (n2.x < 0.0) ? uRimEdge.x : uRimEdge.z;
+        float swy = (n2.y < 0.0) ? uRimEdge.y : uRimEdge.w;
+        float2 n2w = n2 * n2;
+        float shadowEdge = saturate(n2w.x * swx + n2w.y * swy);
         float t = saturate(d2 / max(uD.w, 0.01));
-        sh = uD.y * (1.0 - t * t * (3.0 - 2.0 * t)) * (1.0 - cov);
+        sh = uD.y * (1.0 - t * t * (3.0 - 2.0 * t)) * (1.0 - shapeCov) * shadowEdge * clipCov;
     }
 
     float3 col = 0;
@@ -359,51 +433,102 @@ float4 PSGlass(float4 pos : SV_Position) : SV_Target
         float t = saturate(D / B);
 
         // STEP 2 + 3: rim shift (inward) and zoom term; dispersion scales the WHOLE vector per channel
-        float rim = (uExt.y == 2.0) ? 0.0 : RimShift(t, B, T);
+        float rim = (uExt.y == 2.0) ? 0.0 : RimShift(t, B, T) * edgeRim;
         float2 v = -n * rim;
         if (uA.w != 1.0) v += -p * (1.0 - 1.0 / uA.w);
         if (uExt.y == 1.0) return float4(v.x, v.y, rim, B);
 
         float2 rp = pos.xy + uExt.z;                // this pixel in region px
         // STEP 4: frost, the blur is in the region pyramid, taken before the displacement.
-        // Deviation from the sheet: the outermost ring samples a sharper mip (factor uOpt.y at the edge, 1 where the band ends) so the rim bending stays visible.
-        float lod = SigmaToLod(uB.y * s) * lerp(uOpt.y, 1.0, smoothstep(0.0, 1.0, t));
-        float3 k = float3(1.0 + uB.x, 1.0, 1.0 - uB.x);
-        float3 c;
-        if (uExt.w > 0.5 && lod < 0.001)
+        // Deviation from the sheet: the outermost ring samples a sharper mip (factor uOpt.y at the edge, 1 where the band ends) so the rim bending stays visible;
+        // dissolved/borderless edges (`edgeRim == 0`) keep uniform full frost all the way to the edge.
+        float edgeFrost = lerp(1.0, lerp(uOpt.y, 1.0, smoothstep(0.0, 1.0, t)), edgeRim);
+        float ac = saturate(uEffect.y);
+        float bu = saturate(uEffect.z);
+        float3 c = 0;
+        [branch] if (bu < 1.0 || ac > 0.0)
         {
-            // POINT sampling: the displacement filter of the browser reads the source pixel that holds the displaced position (rounded to a
-            // whole pixel), per channel. The screenshot shows it: 1 px lines stay 1 px crisp and the colour fringe is made of pure channel steps
-            // ((39,255,255) next to (60,60,255)), which bilinear taps cannot give. With a blurred backdrop (lod > 0) bilinear is used.
-            int2 hi = int2(uWin.zw) - 1;
-            // the browser's 8-bit map cannot show a red/blue gap under about half a pixel (0.25 px per side) is dropped (identical taps)
-            float2 dd = v * (uB.x * s);
-            dd = float2(abs(dd.x) < 0.25 ? 0.0 : dd.x, abs(dd.y) < 0.25 ? 0.0 : dd.y);
-            float2 vs = v * s;
-            c.r = tA.Load(int3(clamp(int2(floor(rp + vs + dd)), int2(0, 0), hi), 0)).r;
-            c.g = tA.Load(int3(clamp(int2(floor(rp + vs)), int2(0, 0), hi), 0)).g;
-            c.b = tA.Load(int3(clamp(int2(floor(rp + vs - dd)), int2(0, 0), hi), 0)).b;
-        }
-        else if (uExt.w > 0.5)
-        {
-            // point mode with frost: plain trilinear taps of the blur level, as before
-            c.r = tA.SampleLevel(sLin, (rp + v * (k.r * s)) / uWin.zw, lod).r;
-            c.g = tA.SampleLevel(sLin, (rp + v * (k.g * s)) / uWin.zw, lod).g;
-            c.b = tA.SampleLevel(sLin, (rp + v * (k.b * s)) / uWin.zw, lod).b;
-        }
-        else
-        {
-            c.r = TapSmooth(rp + v * (k.r * s), gx, gy, major, lod).r;
-            c.g = TapSmooth(rp + v * (k.g * s), gx, gy, major, lod).g;
-            c.b = TapSmooth(rp + v * (k.b * s), gx, gy, major, lod).b;
-        }
+            float sigmaCss = (ac > 0.0) ? lerp(uB.y, 20.0, ac) : uB.y;
+            float lod = SigmaToLod(sigmaCss * s) * edgeFrost;
+            float3 k = float3(1.0 + uB.x, 1.0, 1.0 - uB.x);
+            if (ac > 0.0 && uExt.w <= 0.5 && lod >= 0.5)
+            {
+                c = SampleAcrylicTent((rp + v * s) / uWin.zw, lod, ac);
+            }
+            else if (uExt.w > 0.5 && lod < 0.001)
+            {
+                // POINT sampling: the displacement filter of the browser reads the source pixel that holds the displaced position (rounded to a
+                // whole pixel), per channel. The screenshot shows it: 1 px lines stay 1 px crisp and the colour fringe is made of pure channel steps
+                // ((39,255,255) next to (60,60,255)), which bilinear taps cannot give. With a blurred backdrop (lod > 0) bilinear is used.
+                int2 hi = int2(uWin.zw) - 1;
+                // the browser's 8-bit map cannot show a red/blue gap under about half a pixel (0.25 px per side) is dropped (identical taps)
+                float2 dd = v * (uB.x * s);
+                dd = float2(abs(dd.x) < 0.25 ? 0.0 : dd.x, abs(dd.y) < 0.25 ? 0.0 : dd.y);
+                float2 vs = v * s;
+                c.r = tA.Load(int3(clamp(int2(floor(rp + vs + dd)), int2(0, 0), hi), 0)).r;
+                c.g = tA.Load(int3(clamp(int2(floor(rp + vs)), int2(0, 0), hi), 0)).g;
+                c.b = tA.Load(int3(clamp(int2(floor(rp + vs - dd)), int2(0, 0), hi), 0)).b;
+            }
+            else if (uExt.w > 0.5)
+            {
+                // point mode with frost: plain trilinear taps of the blur level, as before
+                c.r = tA.SampleLevel(sLin, (rp + v * (k.r * s)) / uWin.zw, lod).r;
+                c.g = tA.SampleLevel(sLin, (rp + v * (k.g * s)) / uWin.zw, lod).g;
+                c.b = tA.SampleLevel(sLin, (rp + v * (k.b * s)) / uWin.zw, lod).b;
+            }
+            else
+            {
+                c.r = TapSmooth(rp + v * (k.r * s), gx, gy, major, lod).r;
+                c.g = TapSmooth(rp + v * (k.g * s), gx, gy, major, lod).g;
+                c.b = TapSmooth(rp + v * (k.b * s), gx, gy, major, lod).b;
+            }
 
-        // STEP 4: saturation, then lum * contrast as one linear transfer (SVG feColorMatrix + feComponentTransfer, each clamped)
-        float luma = dot(c, LUMA_W);
-        c = saturate(lerp(float3(luma, luma, luma), c, uB.z));
-        c = saturate(c * (uB.w * uC.x) + 0.5 * (1.0 - uC.x));
-        // STEP 5: tint
-        c = lerp(c, uTint.rgb, uTint.a);
+            // STEP 4: saturation, then lum * contrast as one linear transfer (SVG feColorMatrix + feComponentTransfer, each clamped)
+            // STEP 5: tint
+            float sat = uB.z;
+            float lum = uB.w;
+            float con = uC.x;
+            float4 tint = uTint;
+            if (ac > 0.0)
+            {
+                float acSat, acLum, acCon;
+                float4 acTint;
+                AcrylicGradeParams((dot(uTint.rgb, LUMA_W) < 0.5) ? 1.0 : 0.0, acSat, acLum, acCon, acTint);
+                sat = lerp(sat, acSat, ac);
+                lum = lerp(lum, acLum, ac);
+                con = lerp(con, acCon, ac);
+                tint = lerp(tint, acTint, ac);
+            }
+            c = ApplyGradeTint(c, sat, lum, con, tint);
+            if (ac > 0.0)
+            {
+                // Subtle monochrome Acrylic micro-noise (+/- 1.0%, Interleaved Gradient Noise)
+                float grain = frac(52.9829189 * frac(dot(floor(pos.xy), float2(0.06711056, 0.00583715))));
+                c = saturate(c + (grain - 0.5) * (0.020 * ac));
+            }
+        }
+        [branch] if (bu > 0.0)
+        {
+            float2 uvUnder = (rp + v * s) / uWin.zw;
+            float lodBar = SigmaToLod(20.0 * s);
+            float3 cBar = (uExt.w > 0.5)
+                ? tA.SampleLevel(sLin, uvUnder, lodBar).rgb
+                : SampleAcrylicTent(uvUnder, lodBar, 1.0);
+            float underDark = saturate(uEffect.w);
+            float uSat, uLum, uCon;
+            float4 uTintBar;
+            AcrylicGradeParams(underDark, uSat, uLum, uCon, uTintBar);
+            float3 cUnder = ApplyGradeTint(cBar, uSat, uLum, uCon, uTintBar);
+            // Gentle richness lift so colored wallpapers stay vivid under the glass capsule
+            float uLuma = dot(cUnder, LUMA_W);
+            cUnder = saturate(lerp(float3(uLuma, uLuma, uLuma), cUnder, 1.08));
+            // Physical glass-over-Blur capsule treatment: dark glass subtly deepens the Blur bar's exact tone,
+            // light glass adds a soft luminous veil while staying harmonized with the Blur bar.
+            float3 cPillDark = saturate(cUnder * 0.90 + float3(20.0 / 255.0, 20.0 / 255.0, 24.0 / 255.0) * 0.08);
+            float3 cPillLight = lerp(cUnder, float3(1.0, 1.0, 1.0), 0.14);
+            float3 cPill = lerp(cPillLight, cPillDark, underDark);
+            c = (bu >= 1.0 && ac <= 0.0) ? cPill : lerp(c, cPill, bu);
+        }
 
         // STEP 6: rim light and the inner dark line
         float ang = radians(uD.x);
@@ -417,17 +542,21 @@ float4 PSGlass(float4 pos : SV_Position) : SV_Target
         float aa = saturate(Dd + 1.0);
         float ln = exp(-(Dd / rw) * (Dd / rw)) * (0.22 + 0.78 * (lit + back));
         float soft = exp(-Dd / glow) * 0.22 * (lit + 0.6 * back);
-        float alpha = min(1.0, (ln + soft) * aa * uC.y);
+        float alpha = min(1.0, (ln + soft) * aa * uC.y) * edgeRim;
         float dz = (Dd - 1.6 * rw) / (0.9 * rw);
-        float shade = exp(-dz * dz) * uC.w * aa * (1.0 - lit);
+        float lightUnder = bu * (1.0 - saturate(uEffect.w));
+        float shadeGain = (lightUnder > 0.0) ? (uC.w * lerp(1.0, 2.5, lightUnder)) : uC.w;
+        float shadeDir = (lightUnder > 0.0) ? lerp(1.0 - lit, 0.25 + 0.75 * (1.0 - lit), lightUnder) : (1.0 - lit);
+        float shade = exp(-dz * dz) * shadeGain * aa * shadeDir * edgeRim;
         c = lerp(c, float3(1, 1, 1), alpha);
         c = lerp(c, float3(0, 0, 0), shade);
         col = c;
     }
 
-    float a = cov + sh;                             // the shadow is black: premultiplied colour = glass * coverage
+    float op = saturate(uEffect.x);
+    float a = (cov + sh) * op;                      // the shadow is black: premultiplied colour = glass * coverage
     if (uExt.x > 0.5 && (any(isnan(col)) || any(isinf(col)) || isnan(a))) return float4(1, 0, 1, 1);
-    float4 o = float4(col * cov, a);
+    float4 o = float4(col * (cov * op), a);
     // the lenses, in slot order; with none (count 0) the picture is exactly the window's own
     // A real loop, not unrolled: ApplyLens is large and eight copies of it would make the shader slow to compile for no gain (the count
     // is a constant of the draw, so every pixel takes the same path). With none the loop does not run at all.

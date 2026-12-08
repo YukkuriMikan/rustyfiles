@@ -18,8 +18,9 @@ final class SidebarView: FlippedView {
         /// The folder tree: how deep, and whether it has folders inside (a chevron).
         var depth = 0
         var expandable = false
-        /// The "Pinned" header: folders dropped on it get pinned (workspace.rs `pin_dropped`).
-        var pinHeader = false
+        /// Only headings have a section. Pinned also takes drops while folded (issue 1050).
+        var section: AppSettings.SidebarSection? = nil
+        var pinHeader: Bool { section == .pinned }
         var expanded = false
         /// A drive: how full it is (0…1) and "used / total", for its bar.
         var used: Double? = nil
@@ -180,7 +181,7 @@ final class SidebarView: FlippedView {
     }
 
     @objc private func settingsChanged(_ note: Notification) {
-        if ["sidebarHidden", "sidebarTree", "tagList", "hiddenPlaces", "sidebarDriveSpace", "compactSidebar", "sidebarTextPercent"].contains(AppSettings.changedKey(note)) { reload() }
+        if ["sidebarHidden", "sidebarFolded", "sidebarTree", "tagList", "hiddenPlaces", "sidebarDriveSpace", "compactSidebar", "sidebarTextPercent"].contains(AppSettings.changedKey(note)) { reload() }
     }
 
     @available(*, unavailable)
@@ -203,6 +204,13 @@ final class SidebarView: FlippedView {
     func reload() {
         let fm = FileManager.default
         var items: [Item] = [Item(kind: .home, title: String(localized: "Home"), icon: "house", url: BrowserTab.homeURL)]
+
+        func addSection(_ section: AppSettings.SidebarSection, _ title: String, rows: () -> [Item]) {
+            let expanded = !AppSettings.isSidebarSectionFolded(section)
+            items.append(Item(kind: .header, title: title, icon: "", url: nil, section: section, expanded: expanded))
+            if expanded { items += rows() }
+        }
+
         // under Home, the two folders a Mac user goes to that Finder's sidebar hides or buries
         if AppSettings.showsSection(.libraries) {
             if !AppSettings.hidesPlace(URL(fileURLWithPath: "/Applications")) {
@@ -213,17 +221,17 @@ final class SidebarView: FlippedView {
             }
         }
         if AppSettings.showsSection(.pinned) {
-            items.append(Item(kind: .header, title: String(localized: "Pinned"), icon: "", url: nil, pinHeader: true))
-            for url in Pins.load() {
-                items.append(Item(kind: .pinned, title: fm.displayName(atPath: url.path), icon: Self.placeIcon(url), url: url))
+            addSection(.pinned, String(localized: "Pinned")) {
+                Pins.load().map { Item(kind: .pinned, title: fm.displayName(atPath: $0.path), icon: Self.placeIcon($0), url: $0) }
             }
         }
         // iCloud Drive and the File Provider folders (Dropbox, Google Drive, OneDrive, Box…)
         if AppSettings.showsSection(.cloud) {
             let clouds = Self.cloudPlaces()
             if !clouds.isEmpty {
-                items.append(Item(kind: .header, title: String(localized: "Cloud"), icon: "", url: nil))
-                items += clouds.map { Item(kind: .cloud, title: $0.title, icon: "cloud", url: $0.url) }
+                addSection(.cloud, String(localized: "Cloud")) {
+                    clouds.map { Item(kind: .cloud, title: $0.title, icon: "cloud", url: $0.url) }
+                }
             }
         }
         let keys: [URLResourceKey] = [.volumeLocalizedNameKey, .volumeIsLocalKey, .volumeTotalCapacityKey, .volumeAvailableCapacityKey]
@@ -232,32 +240,36 @@ final class SidebarView: FlippedView {
         let volumes = (fm.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: []) ?? [])
             .filter { (try? $0.resourceValues(forKeys: [.volumeIsBrowsableKey]))?.volumeIsBrowsable ?? false }
         if !volumes.isEmpty, AppSettings.showsSection(.drives) {
-            items.append(Item(kind: .header, title: String(localized: "Drives"), icon: "", url: nil))
-            for v in volumes where !AppSettings.hidesPlace(v) {
-                let values = try? v.resourceValues(forKeys: Set(keys))
-                let icon = values?.volumeIsLocal == false ? "server" : "hard-drive"
-                var item = Item(kind: .drive, title: values?.volumeLocalizedName ?? v.lastPathComponent, icon: icon, url: v)
-                // a usage bar under the name (red above 90 %); a server that does not answer gets none
-                if values?.volumeIsLocal != false, let total = values?.volumeTotalCapacity, total > 0, let free = values?.volumeAvailableCapacity {
-                    let used = max(total - free, 0)
-                    item.used = Double(used) / Double(total)
-                    item.space = "\(formatSize(bytes: UInt64(used))) / \(formatSize(bytes: UInt64(total)))"
+            addSection(.drives, String(localized: "Drives")) {
+                volumes.filter { !AppSettings.hidesPlace($0) }.map { v in
+                    let values = try? v.resourceValues(forKeys: Set(keys))
+                    let icon = values?.volumeIsLocal == false ? "server" : "hard-drive"
+                    var item = Item(kind: .drive, title: values?.volumeLocalizedName ?? v.lastPathComponent, icon: icon, url: v)
+                    // a usage bar under the name (red above 90 %); a server that does not answer gets none
+                    if values?.volumeIsLocal != false, let total = values?.volumeTotalCapacity, total > 0, let free = values?.volumeAvailableCapacity {
+                        let used = max(total - free, 0)
+                        item.used = Double(used) / Double(total)
+                        item.space = "\(formatSize(bytes: UInt64(used))) / \(formatSize(bytes: UInt64(total)))"
+                    }
+                    item.ejectable = Self.isEjectable(v)
+                    return item
                 }
-                item.ejectable = Self.isEjectable(v)
-                items.append(item)
             }
         }
         // the folder tree (Settings › Appearance › Sidebar sections)
         if AppSettings.showsSection(.tree) {
-            items.append(Item(kind: .header, title: String(localized: "Folders"), icon: "", url: nil))
-            items += treeItems(fm.homeDirectoryForCurrentUser, depth: 0, icon: "house")
-            items += treeItems(URL(fileURLWithPath: "/"), depth: 0, title: (try? URL(fileURLWithPath: "/").resourceValues(forKeys: [.volumeLocalizedNameKey]).volumeLocalizedName) ?? "/", icon: "hard-drive")
+            addSection(.tree, String(localized: "Folders")) {
+                treeItems(fm.homeDirectoryForCurrentUser, depth: 0, icon: "house")
+                    + treeItems(URL(fileURLWithPath: "/"), depth: 0, title: (try? URL(fileURLWithPath: "/").resourceValues(forKeys: [.volumeLocalizedNameKey]).volumeLocalizedName) ?? "/", icon: "hard-drive")
+            }
         }
         // Tags (Settings › Appearance › Sidebar sections): a click lists what has the tag
-        if AppSettings.showsSection(.tags), !TagStore.all.isEmpty {
-            items.append(Item(kind: .header, title: String(localized: "Tags"), icon: "", url: nil))
-            for t in TagStore.all {
-                items.append(Item(kind: .tag, title: t.name, icon: "tag", url: TagStore.url(t.name), color: TagStore.color(t.color)))
+        if AppSettings.showsSection(.tags) {
+            let tags = TagStore.all
+            if !tags.isEmpty {
+                addSection(.tags, String(localized: "Tags")) {
+                    tags.map { Item(kind: .tag, title: $0.name, icon: "tag", url: TagStore.url($0.name), color: TagStore.color($0.color)) }
+                }
             }
         }
         defer { needsLayout = true }
@@ -404,7 +416,7 @@ final class SidebarListView: HoverView {
         let urls = FileListController.droppedURLs(info)
         fileDrag = !urls.isEmpty
         // on the "Pinned" header, folders get pinned (files are ignored, as in Explorer)
-        if let h = rects().firstIndex(where: { $0.contains(pt) }), items[h].pinHeader {
+        if let h = rowIndex(at: pt), items[h].pinHeader {
             dropIndex = Self.folders(urls).isEmpty ? nil : h
             return dropIndex == nil ? [] : .link
         }
@@ -487,13 +499,17 @@ final class SidebarListView: HoverView {
         return zip(items, rects()).first { $0.0.url.map(SidebarView.norm) == selected && $0.0.kind != .header }?.1
     }
 
+    private func rowIndex(at p: NSPoint) -> Int? {
+        rects().firstIndex { $0.contains(p) }
+    }
+
     private func index(at p: NSPoint) -> Int? {
-        rects().firstIndex { $0.contains(p) }.flatMap { items[$0].kind == .header ? nil : $0 }
+        rowIndex(at: p).flatMap { items[$0].kind == .header ? nil : $0 }
     }
 
     override func draw(_ dirtyRect: NSRect) {
         let p = Palette.of(self)
-        let hot = hoverPoint.flatMap(index(at:))
+        let hot = hoverPoint.flatMap(rowIndex(at:))
         let selected = owner?.selectedURL.map(SidebarView.norm)
         for (i, (item, r)) in zip(items, rects()).enumerated() {
             if item.kind == .header {
@@ -504,8 +520,11 @@ final class SidebarListView: HoverView {
                               font: Metrics.textXsSemibold, color: p.accent)
                     continue
                 }
-                // px_2, pt_3, pb_1, text_xs semibold, tertiary
-                Draw.text(item.title, in: NSRect(x: r.minX + 8, y: r.minY + (AppSettings.compactSidebar ? 6 : 12), width: r.width - 16, height: 16), font: Metrics.textXsSemibold, color: p.textTertiary)
+                let y = r.minY + (AppSettings.compactSidebar ? 6 : 12)
+                let color = hot == i ? p.textSecondary : p.textTertiary
+                Draw.text(item.title, in: NSRect(x: r.minX + 8, y: y, width: r.width - 32, height: 16), font: Metrics.textXsSemibold, color: color)
+                Draw.icon(item.expanded ? "chevron-down" : "chevron-right",
+                          in: NSRect(x: r.maxX - 20, y: y, width: 12, height: 16), size: 12, color: color)
                 continue
             }
             // a pin being moved: a line where it will go (after the target moving down, before it moving up)
@@ -593,12 +612,15 @@ final class SidebarListView: HoverView {
 
     /// Where the pointer went down on a pinned folder, and the pin it is over once it moved.
     private var pinPress: (index: Int, at: NSPoint)?
+    private var pressedSection: AppSettings.SidebarSection?
     override var mouseDownCanMoveWindow: Bool { false }
     private var pinTarget: Int? { didSet { if pinTarget != oldValue { needsDisplay = true } } }
 
     override func mouseDown(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
-        pinPress = index(at: p).flatMap { items[$0].kind == .pinned ? ($0, p) : nil }
+        let i = rowIndex(at: p)
+        pressedSection = i.flatMap { items[$0].section }
+        pinPress = i.flatMap { items[$0].kind == .pinned ? ($0, p) : nil }
         pinTarget = nil
     }
 
@@ -614,13 +636,21 @@ final class SidebarListView: HoverView {
     }
 
     override func mouseUp(with event: NSEvent) {
-        defer { pinPress = nil; pinTarget = nil }
+        defer {
+            pinPress = nil
+            pinTarget = nil
+            pressedSection = nil
+        }
         if let press = pinPress, let to = pinTarget {
             if to != press.index, let from = items[press.index].url, let onto = items[to].url { Pins.move(from, onto: onto) }
             return
         }
         let p = convert(event.locationInWindow, from: nil)
-        guard let i = index(at: p) else { return }
+        guard let i = rowIndex(at: p) else { return }
+        if let section = items[i].section {
+            if pressedSection == section { AppSettings.toggleSidebarSection(section) }
+            return
+        }
         if items[i].ejectable, let url = items[i].url, ejectRect(i).insetBy(dx: -4, dy: -4).contains(p) {
             owner?.onEject?(url)
             return

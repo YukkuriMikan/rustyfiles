@@ -1,4 +1,13 @@
 {
+"Rename with a slow second click": "천천히 두 번째 클릭해 이름 변경",
+"A click on the name of the item already selected starts renaming it, as in Finder.": "이미 선택된 항목의 이름을 클릭하면 Finder처럼 이름 변경이 시작됩니다.",
+"Torrents and magnet links are downloaded with HyperDownload": "토렌트와 마그넷 링크는 HyperDownload로 다운로드됩니다",
+"HyperDownload is a free add-on of rustyfiles. Install it in Settings › Add-ons, then open the link again.": "HyperDownload는 rustyfiles의 무료 애드온입니다. 설정 › 애드온에서 설치한 다음 링크를 다시 여세요.",
+"Open Add-ons": "애드온 열기",
+"“%@” can’t be moved to the Trash because its volume doesn’t have one.": "‘%@’의 볼륨에 휴지통이 없어 휴지통으로 이동할 수 없습니다.",
+"%lld items can’t be moved to the Trash because their volume doesn’t have one.": "%lld개 항목의 볼륨에 휴지통이 없어 휴지통으로 이동할 수 없습니다.",
+"Do you want to delete them immediately? This can’t be undone.": "즉시 삭제하시겠습니까? 이 작업은 실행 취소할 수 없습니다.",
+"Delete Immediately": "즉시 삭제",
 "Package Folder Extensions": "패키지 폴더 확장자",
 "Add Package Extension": "패키지 확장자 추가",
 "Edit Package Extension": "패키지 확장자 편집",

@@ -19,14 +19,14 @@
 //!    sends no mask key.
 //! 7. Stood down (or switched off) in the middle of a chord: the chord is closed and the interface is told (`Lost`) so that it closes
 //!    the switcher; the releases of what was swallowed are still swallowed.
-//! 8. Win+E, Win+D and Win+Shift+S (`Shared::combos_on`, only while no Explorer is the shell): the press of E or D, with a Windows key
+//! 8. Win+E, Win+D, Win+., Win+V and Win+Shift+S (`Shared::combos_on`, only while no Explorer is the shell): the press of E, D, . or V, with a Windows key
 //!    alone down before it (or of S, with Shift also down and nothing else), is swallowed and posted; its auto-repeats are swallowed; its release is swallowed because its press was (also after the
 //!    layer stood down); ONE mask key is sent for the hold, so that Windows' own Start does not open when the Windows key comes up
 //!    (the system never saw a key between the press and the release). The Windows key itself is still never swallowed.
 
 use std::sync::Arc;
 
-use super::machine::{VK_D, VK_E, VK_LWIN, VK_RWIN, VK_S, WinMachine, WinOutcome};
+use super::machine::{VK_D, VK_E, VK_LWIN, VK_OEM_PERIOD, VK_RWIN, VK_S, VK_V, WinMachine, WinOutcome};
 use super::mask::MaskSender;
 use super::queue::Posted;
 use super::service::KeyProbe;
@@ -59,8 +59,8 @@ pub struct KeyLayer {
     /// The switcher could not be opened: Alt+Tab passes until Alt is released.
     given_up: bool,
     held: Held,
-    /// The keys of Win+E, Win+D and Win+Shift+S whose press was swallowed and whose release is still to come: `[E, D, S]`.
-    combo_down: [bool; 12],
+    /// The keys whose press was swallowed and whose release is still to come, indexed by `combo_slot`.
+    combo_down: [bool; 14],
     /// The mask key was sent for the current Windows-key hold because a chord of ours took a key.
     combo_masked: bool,
     /// The keyboard's own state, asked once at the press of E or D (see `on_event`); `None` in the layer's unit tests that do not need it.
@@ -78,7 +78,7 @@ impl KeyLayer {
             seq: 0,
             given_up: false,
             held: Held { lwin: win_left, rwin: win_right, ..Held::default() },
-            combo_down: [false; 12],
+            combo_down: [false; 14],
             combo_masked: false,
             probe: None,
         }
@@ -130,9 +130,11 @@ impl KeyLayer {
         // (with only Win+E wanted the Windows key is watched for that chord alone: its tap stays Windows')
         let win_key = self.shared.win_on();
         if (win_key || self.shared.win_e_on()) && !stale {
-            // About to decide on E or D with a Windows key believed down: ask the keyboard once (a cheap read, only on these two keys).
-            // If it says neither Windows key is down, the belief is stale: drop it, so the letter passes as the typing it is.
-            if k.down && !k.injected() && combo_slot(k.vk).is_some() && self.win.any_down() && let Some(p) = &self.probe && !p.down(VK_LWIN) && !p.down(VK_RWIN) {
+            let shell_combos = win_key && self.shared.combos_on();
+            // About to decide on a chord with a Windows key believed down: ask the keyboard once.
+            // If neither Windows key is down, the belief is stale, so let the typing pass.
+            if k.down && !k.injected() && combo_slot(k.vk).is_some() && (shell_combos || !matches!(k.vk, VK_OEM_PERIOD | VK_V)) &&
+                self.win.any_down() && let Some(p) = &self.probe && !p.down(VK_LWIN) && !p.down(VK_RWIN) {
                 self.win.forget_held();
                 self.held.lwin = false;
                 self.held.rwin = false;
@@ -142,14 +144,14 @@ impl KeyLayer {
             let modifier_held = k.mods.shift() || k.mods.ctrl() || alt;
             // (Win+Shift+S needs to know that Shift is the ONLY modifier held)
             let shift_only = k.mods.shift() && !k.mods.ctrl() && !alt;
-            match self.win.feed_ex(k.vk, k.down, k.injected(), modifier_held, shift_only) {
+            match self.win.feed_ex(k.vk, k.down, k.injected(), modifier_held, shift_only, shell_combos) {
                 WinOutcome::Tap if win_key => {
                     // the mask goes in BEFORE the release is let through; in log-only mode nothing is sent
                     self.send_mask(log_only);
                     self.shared.post(Posted::StartTap);
                 }
                 WinOutcome::Combo(c)
-                    if (win_key && self.shared.combos_on())
+                    if shell_combos
                         || (c == super::machine::Combo::Explorer && self.shared.win_e_on())
                         || (matches!(c, super::machine::Combo::App(_)) && win_key && self.shared.digits_on()) =>
                 {
@@ -253,7 +255,7 @@ impl KeyLayer {
     }
 }
 
-/// Which of the three taken keys a virtual key is: `[E, D, S]`.
+/// Where a taken virtual key's press is tracked.
 fn combo_slot(vk: u32) -> Option<usize> {
     match vk {
         VK_E => Some(0),
@@ -261,6 +263,8 @@ fn combo_slot(vk: u32) -> Option<usize> {
         VK_S => Some(2),
         // (Win+1 .. Win+9)
         0x31..=0x39 => Some(3 + (vk - 0x31) as usize),
+        VK_OEM_PERIOD => Some(12),
+        VK_V => Some(13),
         _ => None,
     }
 }
@@ -840,6 +844,35 @@ mod tests {
         let r = rig_with(true, false, log_only);
         r.shared.set_combos(true);
         r
+    }
+
+    #[test]
+    fn both_input_panel_shortcuts_are_taken_once_only_in_shell_mode() {
+        use crate::shellhost::input_panel::View;
+        use crate::winkey::Combo;
+
+        for (key, scan, view) in [(VK_OEM_PERIOD, 0x34, View::Emoji), (VK_V, 0x2F, View::Clipboard)] {
+            for shell in [false, true] {
+                let mut r = combo_rig(false);
+                r.shared.set_combos(shell);
+                assert!(!r.win_down(VK_LWIN));
+                assert_eq!(r.feed.push_raw(key, scan, 0, true), shell);
+                assert_eq!(r.feed.push_raw(key, scan, 0, true), shell, "repeat follows the press");
+                assert_eq!(r.feed.push_raw(key, scan, 0, false), shell, "release follows the press");
+                if !shell {
+                    r.shared.set_digits(true);
+                    assert!(!r.feed.push_raw(0x33, 0x04, 0, true), "the same Windows-key hold cannot start a dock chord");
+                    assert!(!r.feed.push_raw(0x33, 0x04, 0, false));
+                }
+                assert!(!r.win_up(VK_LWIN));
+                if shell {
+                    assert_eq!(r.posted(), vec![Posted::WinCombo(Combo::InputPanel(view))]);
+                } else {
+                    assert!(r.posted().is_empty());
+                }
+                assert_eq!(r.mask.sent(), u32::from(shell));
+            }
+        }
     }
 
     #[test]

@@ -6,6 +6,7 @@ pub mod entry;
 pub mod format;
 pub mod history;
 pub mod hotkey;
+pub mod media_duration;
 pub mod tr;
 pub mod namefilter;
 pub mod navtree;

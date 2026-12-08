@@ -214,10 +214,19 @@ pub fn get_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<Bgra> {
     let icon_sz = SIZE { cx: icon_px as i32, cy: icon_px as i32 };
     let hbmp = match kind {
         Kind::Icon => unsafe { factory.GetImage(icon_sz, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK)? },
-        Kind::Thumbnail => unsafe {
-            factory
-                .GetImage(sz, SIIGBF(SIIGBF_THUMBNAILONLY.0 | SIIGBF_RESIZETOFIT.0 | SIIGBF_BIGGERSIZEOK.0))
-                .or_else(|_| factory.GetImage(sz, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK))?
+        Kind::Thumbnail => match unsafe { factory.GetImage(sz, SIIGBF(SIIGBF_THUMBNAILONLY.0 | SIIGBF_RESIZETOFIT.0 | SIIGBF_BIGGERSIZEOK.0)) } {
+            Ok(h) => h,
+            Err(_) => {
+                // A common picture the shell gives no thumbnail for is decoded here before it falls back to its icon (issue 1440:
+                // some JPGs and PNGs showed only their icon on one PC, where Windows' own thumbnail of them failed: thumbnails
+                // switched off in Explorer, or a broken codec installed over Windows' own). The same file gets a thumbnail here.
+                if is_common_picture(path)
+                    && let Some(b) = crate::look::decode::own_picture_thumbnail(path, size)
+                {
+                    return Ok(b);
+                }
+                unsafe { factory.GetImage(sz, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK)? }
+            }
         },
         Kind::ThumbnailOnly => unsafe { factory.GetImage(sz, SIIGBF(SIIGBF_THUMBNAILONLY.0 | SIIGBF_RESIZETOFIT.0 | SIIGBF_BIGGERSIZEOK.0))? },
     };
@@ -243,6 +252,13 @@ pub fn get_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<Bgra> {
         return r;
     }
     r
+}
+
+/// The picture types every PC can show, which our own decoders read without Windows' codecs. Pure.
+fn is_common_picture(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        ["jpg", "jpeg", "jfif", "png", "bmp", "gif", "webp", "tif", "tiff"].iter().any(|x| e.eq_ignore_ascii_case(x))
+    })
 }
 
 /// The sizes icons come in (Windows' image lists and the usual .ico sizes): an icon asked at another size is asked at the next one up.
@@ -592,6 +608,22 @@ impl ThumbPool {
 
 #[cfg(test)]
 mod tests {
+    /// Issue 1440: a JPG the shell gave no thumbnail for showed its icon. Our own decoders make one from the file alone, at the asked
+    /// size, upright, whatever Windows' codecs do; only picture types every PC reads are tried this way.
+    #[test]
+    fn a_picture_the_shell_cannot_thumbnail_is_decoded_here() {
+        use std::path::Path;
+        let dir = std::env::temp_dir().join(format!("rf-own-thumb-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("Armadura 59656325.jpg");
+        image::RgbImage::from_fn(192, 268, |x, y| image::Rgb([(x % 256) as u8, (y % 256) as u8, 90])).save(&file).unwrap();
+        let b = super::super::look::decode::own_picture_thumbnail(&file, 64).expect("a thumbnail");
+        assert!(b.width.max(b.height) <= 64 && b.height > b.width, "{}x{}", b.width, b.height);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(super::is_common_picture(Path::new("a.JPG")) && super::is_common_picture(Path::new("b.png")));
+        assert!(!super::is_common_picture(Path::new("c.mp4")) && !super::is_common_picture(Path::new("d")));
+    }
+
     #[test]
     fn an_icon_is_asked_at_the_next_size_it_comes_in() {
         use super::icon_step;

@@ -128,7 +128,10 @@ When the layer stands down in the middle of a chord it closes the chord and post
 
 Alt+Tab stands down while a full-screen program is in front: a game that is asked to leave full screen by Alt+Tab would lose its own,
 and Windows' switcher knows how to take it out of full screen. The test is the dock's, stamped with the beat, so it can be up to
-250 ms late.
+250 ms late. That switcher lives in Explorer: with rustyfiles as the shell there is none, and a stand-down left Alt+Tab with no
+panel at all over a game (Windows then moves the foreground to the next window without showing anything). So the host stamps
+"full screen" only while Explorer is there (`keylayer::windows_switcher_takes_full_screen`); as the shell our switcher opens over
+the program like the Start panel does.
 
 The Windows key stood down there too until 2026-11-14, because our panels did not open above a full-screen window, so a swallowed tap
 would have done nothing. The user's report ("oyundayken windows tuşuna basınca hala normal başlat açılıyor bizimki değil") changed

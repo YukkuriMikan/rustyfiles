@@ -373,6 +373,8 @@ pub struct BarContents {
     pub items: bool,
     /// "3 öğe seçili · 12,3 MB".
     pub selected: bool,
+    /// Total duration of selected media files (" · Total duration 1:24:15") beside the selection summary.
+    pub duration: bool,
     /// "Yükleniyor…" or a property being read.
     pub busy: bool,
     /// The git controls (changes, sync, branch).
@@ -390,7 +392,15 @@ const BAR_FRAME_W: f32 = 48.0;
 /// the sidebar is not part of it).
 pub fn strip_room(bar_w: f32, c: BarContents) -> f32 {
     let mut used = BAR_FRAME_W;
-    for (on, w) in [(c.items, 80.0), (c.selected, 170.0), (c.busy, 90.0), (c.git, 250.0), (c.ide, 64.0), (c.update, 140.0)] {
+    for (on, w) in [
+        (c.items, 80.0),
+        (c.selected, 170.0),
+        (c.duration, 160.0),
+        (c.busy, 90.0),
+        (c.git, 250.0),
+        (c.ide, 64.0),
+        (c.update, 140.0),
+    ] {
         if on {
             used += w + GAP_W;
         }
@@ -1192,6 +1202,15 @@ mod tests {
         let a = strip_room(900.0, BarContents { items: true, ..empty });
         let b = strip_room(900.0, BarContents { items: true, git: true, ..empty });
         assert!(b < a);
+    }
+
+    #[test]
+    fn strip_room_accounts_for_selected_media_duration() {
+        let empty = BarContents::default();
+        let without = strip_room(1000.0, BarContents { items: true, selected: true, ..empty });
+        let with_duration = strip_room(1000.0, BarContents { items: true, selected: true, duration: true, ..empty });
+        assert!(with_duration < without);
+        assert_eq!(without - with_duration, 160.0 + GAP_W);
     }
 
     // ---- the picture of the arc ----

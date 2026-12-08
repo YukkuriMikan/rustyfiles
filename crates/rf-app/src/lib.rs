@@ -41,6 +41,7 @@ mod layout_panel;
 mod git_ui;
 mod prompt;
 mod text_menu;
+mod hover_tip;
 mod prop_chooser;
 mod hash_panel;
 mod i18n;
@@ -1187,6 +1188,10 @@ pub fn main() {
         // updates from GitHub Releases (installed copies only)
         installer::set_beta_updates(cx.global::<settings::Settings>().beta_updates);
         installer::spawn_checks(cx, |cx| cx.refresh_windows());
+        // add-on updates: looked for in the background, offered in the status bar (or installed, when the user wants that)
+        if !bar_preview {
+            addons_page::start_checks(cx);
+        }
         // HyperDownload's browser registration, when an older rustyfiles wrote it without an extension id this one knows
         if std::env::var_os("RUSTYFILES_MULTI_INSTANCE").is_none() && !bar_preview {
             let _ = std::thread::Builder::new().name("hd-host".into()).spawn(hyperdownload::refresh_host_if_stale);

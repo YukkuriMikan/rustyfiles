@@ -178,6 +178,11 @@ mod tests {
         assert_eq!(pick(&probe("setup.exe", b"MZ\x90\0\x03\0\0\0")).name(), "info");
         assert_eq!(pick(&probe("notlar.unknownext", b"metin")).name(), "text");
         assert_eq!(pick(&probe("klip.mp4", b"\0\0\0\x18ftypmp42")).name(), "video");
+        // more table and Markdown extensions, notebooks, font collections
+        assert_eq!(pick(&probe("veri.psv", b"a|b\n1|2\n")).name(), "csv");
+        assert_eq!(pick(&probe("analiz.qmd", b"# Title\n")).name(), "markdown");
+        assert_eq!(pick(&probe("defter.ipynb", b"{\"cells\": []}")).name(), "markdown");
+        assert_eq!(pick(&probe("yazi.otc", b"ttcf\0\x02\0\0")).name(), "font");
         assert_eq!(pick(&probe("rapor.pdf", b"%PDF-1.7\n")).name(), "pdf");
         // a PDF with the wrong extension is still a PDF
         assert_eq!(pick(&probe("rapor.dat", b"%PDF-1.4\n")).name(), "pdf");

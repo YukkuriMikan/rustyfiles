@@ -92,6 +92,23 @@ unsafe extern "system" fn collect(h: HMONITOR, _: HDC, _: *mut RECT, data: LPARA
     BOOL(1)
 }
 
+/// Ensures no two monitors share a `device_key`, leaving unique keys untouched.
+pub fn ensure_unique_keys(monitors: &mut [MonitorInfo]) {
+    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for m in monitors.iter_mut() {
+        let count = seen.entry(m.device_key.clone()).or_insert(0);
+        *count += 1;
+        if *count > 1 {
+            m.device_key = format!("{}#{}", m.device_key, m.adapter_name);
+            let count2 = seen.entry(m.device_key.clone()).or_insert(0);
+            *count2 += 1;
+            if *count2 > 1 {
+                m.device_key = format!("{}#{count2}", m.device_key);
+            }
+        }
+    }
+}
+
 /// The monitors, primary first, then left to right.
 pub fn list() -> Vec<MonitorInfo> {
     let mut v: Vec<MonitorInfo> = Vec::new();
@@ -99,6 +116,7 @@ pub fn list() -> Vec<MonitorInfo> {
         let _ = EnumDisplayMonitors(None, None, Some(collect), LPARAM(&mut v as *mut Vec<MonitorInfo> as isize));
     }
     v.sort_by_key(|m| (!m.primary, m.rect.left, m.rect.top));
+    ensure_unique_keys(&mut v);
     v
 }
 
@@ -138,5 +156,23 @@ mod tests {
         };
         let s = m.spec();
         assert_eq!((s.size, s.work, s.scale_percent, s.rect), (Size::new(1440, 2560), Rect::new(0, 0, 1440, 2460), 125, m.rect));
+    }
+
+    #[test]
+    fn duplicate_device_keys_are_disambiguated_while_unique_keys_stay_intact() {
+        let mk = |key: &str, adapter: &str, left: i32| MonitorInfo {
+            device_key: key.into(),
+            adapter_name: adapter.into(),
+            rect: Rect::new(left, 0, left + 1920, 1080),
+            work: Rect::new(left, 0, left + 1920, 1040),
+            primary: left == 0,
+            dpi: 96,
+            scale_percent: 100,
+        };
+        let mut ms = vec![mk("SAME", r"\\.\DISPLAY1", 0), mk("SAME", r"\\.\DISPLAY2", 1920), mk("UNIQUE", r"\\.\DISPLAY3", 3840)];
+        ensure_unique_keys(&mut ms);
+        assert_eq!(ms[0].device_key, "SAME");
+        assert_ne!(ms[1].device_key, ms[0].device_key);
+        assert_eq!(ms[2].device_key, "UNIQUE");
     }
 }

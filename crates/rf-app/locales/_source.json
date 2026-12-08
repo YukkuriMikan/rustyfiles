@@ -4250,12 +4250,6 @@
   "en": "Large folders can increase disk and CPU usage; calculation runs in the background and the interface stays responsive."
  },
  {
-  "id": "8f1f6d93",
-  "key": "Değiştirmek için bir komuta tıklayıp yeni tuşlara basın (Esc: vazgeç). ↺ varsayılana döndürür.",
-  "tr": "Değiştirmek için bir komuta tıklayıp yeni tuşlara basın (Esc: vazgeç). ↺ varsayılana döndürür.",
-  "en": "To change a shortcut, click a command and press the new keys (Esc: cancel). ↺ restores the default."
- },
- {
   "id": "85dd58d7",
   "key": "Etiket silinsin mi?",
   "tr": "Etiket silinsin mi?",
@@ -14027,12 +14021,6 @@
   "en": "Always show every command in the right-click menu"
  },
  {
-  "id": "9519dc7d",
-  "key": "Kapalıyken seyrek kullanılan komutlar (Çoğalt, Kullanan programlar, Kalıcı olarak sil, Kısayol oluştur, takma ad, disk kullanımı…) Shift basılıyken gelir: Shift+sağ tık ya da Shift+F10.",
-  "tr": "Kapalıyken seyrek kullanılan komutlar (Çoğalt, Kullanan programlar, Kalıcı olarak sil, Kısayol oluştur, takma ad, disk kullanımı…) Shift basılıyken gelir: Shift+sağ tık ya da Shift+F10.",
-  "en": "Off, the commands needed less often (Duplicate, Programs using it, Delete permanently, Create shortcut, alias, disk usage…) come with Shift held: Shift+right click or Shift+F10."
- },
- {
   "id": "e9d341f7",
   "key": "Sağ tık menüsünde yönetici olarak çalıştırma, yeni sekmede açma, sola döndürme ve diğer panele taşıma, ana komutun satırının solunda küçük bir düğmedir. Kapalıyken her biri ayrı bir satırdır.",
   "tr": "Sağ tık menüsünde yönetici olarak çalıştırma, yeni sekmede açma, sola döndürme ve diğer panele taşıma, ana komutun satırının solunda küçük bir düğmedir. Kapalıyken her biri ayrı bir satırdır.",
@@ -15155,12 +15143,6 @@
   "en": "Drives to index"
  },
  {
-  "id": "e0782fe3",
-  "key": "Ağ sürücüleri (SMB paylaşımları) buradan seçilirse dizine alınır: değişiklikler izlenir ve dizin arada bir yeniden taranır. Hiçbir sürücü seçilmemişse yerel diskler otomatik dizine alınır.",
-  "tr": "Ağ sürücüleri (SMB paylaşımları) buradan seçilirse dizine alınır: değişiklikler izlenir ve dizin arada bir yeniden taranır. Hiçbir sürücü seçilmemişse yerel diskler otomatik dizine alınır.",
-  "en": "Network drives (SMB shares) are indexed when picked here: changes are watched and the index is walked again now and then. With no drive picked, local drives are indexed automatically."
- },
- {
   "id": "c37c3a51",
   "key": "Her yerde ara",
   "tr": "Her yerde ara",
@@ -15332,10 +15314,10 @@
   "note": "followed by a version number: the version of the browser extension that was unpacked and is ready to load"
  },
  {
-  "id": "eebdebd9",
-  "key": "Chrome, Edge ya da Brave bulunamadı.",
-  "tr": "Chrome, Edge ya da Brave bulunamadı.",
-  "en": "Chrome, Edge or Brave was not found."
+  "id": "0717a9fc",
+  "key": "Chrome, Edge, Brave, Yandex Browser, Vivaldi ya da Opera bulunamadı.",
+  "tr": "Chrome, Edge, Brave, Yandex Browser, Vivaldi ya da Opera bulunamadı.",
+  "en": "Chrome, Edge, Brave, Yandex Browser, Vivaldi or Opera was not found."
  },
  {
   "id": "9c4bfa5e",
@@ -17235,5 +17217,437 @@
   "key": "İşe yarayacağı anda pencerenin altında tek satırlık bir öneri: her biri bir kez, günde en fazla bir tane",
   "tr": "İşe yarayacağı anda pencerenin altında tek satırlık bir öneri: her biri bir kez, günde en fazla bir tane",
   "en": "A one-line suggestion at the window's foot when it would help: each once, at most one a day"
+ },
+ {
+  "id": "19595131",
+  "key": "Kısayolları burada oluştur",
+  "tr": "Kısayolları burada oluştur",
+  "en": "Create shortcuts here"
+ },
+ {
+  "id": "390404ff",
+  "key": "Kenar çubuğunda Windows simgeleri",
+  "tr": "Kenar çubuğunda Windows simgeleri",
+  "en": "Windows icons in the sidebar"
+ },
+ {
+  "id": "523f5292",
+  "key": "Kenar çubuğunun satırlarında Windows Dosya Gezgini'nin simgeleri",
+  "tr": "Kenar çubuğunun satırlarında Windows Dosya Gezgini'nin simgeleri",
+  "en": "Windows File Explorer's icons on the sidebar's rows"
+ },
+ {
+  "id": "2fd3de4f",
+  "key": "Değiştirmek için bir komuta tıklayıp yeni tuşlara basın (Esc: vazgeç, Delete: kısayolu kaldırır). ↺ varsayılana döndürür.",
+  "tr": "Değiştirmek için bir komuta tıklayıp yeni tuşlara basın (Esc: vazgeç, Delete: kısayolu kaldırır). ↺ varsayılana döndürür.",
+  "en": "To change a shortcut, click a command and press the new keys (Esc: cancel, Delete: no shortcut). ↺ restores the default."
+ },
+ {
+  "id": "082093c7",
+  "key": "Kapalıyken seyrek kullanılan komutlar (Çoğalt, Kullanan programlar, Kalıcı olarak sil, Kısayol oluştur, takma ad, disk kullanımı…) menüde gösterilmez. Shift+sağ tık Windows'un klasik menüsünü açar.",
+  "tr": "Kapalıyken seyrek kullanılan komutlar (Çoğalt, Kullanan programlar, Kalıcı olarak sil, Kısayol oluştur, takma ad, disk kullanımı…) menüde gösterilmez. Shift+sağ tık Windows'un klasik menüsünü açar.",
+  "en": "Off, the commands needed less often (Duplicate, Programs using it, Delete permanently, Create shortcut, alias, disk usage…) are left out of the menu. Shift+right-click opens Windows' classic menu."
+ },
+ {
+  "id": "dd1f0ca0",
+  "key": "Küçük resimlerde uygulamanın simgesi",
+  "tr": "Küçük resimlerde uygulamanın simgesi",
+  "en": "The app's icon on thumbnails"
+ },
+ {
+  "id": "a3f1d4dd",
+  "key": "Izgarada küçük resmin köşesinde, dosyayı açan uygulamanın küçük simgesi",
+  "tr": "Izgarada küçük resmin köşesinde, dosyayı açan uygulamanın küçük simgesi",
+  "en": "In the grid, the small icon of the app that opens the file, in the corner of its thumbnail"
+ },
+ {
+  "id": "38cf426a",
+  "key": "Yeni sekme  (Ctrl+T) · sağ tık: tüm sekmeler",
+  "tr": "Yeni sekme  (Ctrl+T) · sağ tık: tüm sekmeler",
+  "en": "New tab  (Ctrl+T) · right-click: all tabs"
+ },
+ {
+  "id": "af10a426",
+  "key": "Tırnak içinde kopyala",
+  "tr": "Tırnak içinde kopyala",
+  "en": "Copy in quotation marks",
+  "note": "Right-click command: copy the file's path wrapped in quotation marks."
+ },
+ {
+  "id": "8df1dab5",
+  "key": "Küçük (≤ 1 MB)",
+  "tr": "Küçük (≤ 1 MB)",
+  "en": "Small (≤ 1 MB)",
+  "note": "A group when files are grouped by size."
+ },
+ {
+  "id": "2ea3e5f9",
+  "key": "Orta (≤ 128 MB)",
+  "tr": "Orta (≤ 128 MB)",
+  "en": "Medium (≤ 128 MB)",
+  "note": "A group when files are grouped by size."
+ },
+ {
+  "id": "137f1835",
+  "key": "Büyük (≤ 1 GB)",
+  "tr": "Büyük (≤ 1 GB)",
+  "en": "Large (≤ 1 GB)",
+  "note": "A group when files are grouped by size."
+ },
+ {
+  "id": "95d726a4",
+  "key": "Çok büyük (≤ 4 GB)",
+  "tr": "Çok büyük (≤ 4 GB)",
+  "en": "Huge (≤ 4 GB)",
+  "note": "A group when files are grouped by size."
+ },
+ {
+  "id": "787bb827",
+  "key": "Devasa (> 4 GB)",
+  "tr": "Devasa (> 4 GB)",
+  "en": "Gigantic (> 4 GB)",
+  "note": "A group when files are grouped by size."
+ },
+ {
+  "id": "d216ebe9",
+  "key": "Toplam süre",
+  "tr": "Toplam süre",
+  "en": "Total duration"
+ },
+ {
+  "id": "46aa1ff3",
+  "key": "Programların komutları",
+  "tr": "Programların komutları",
+  "en": "Programs' commands",
+  "note": "Settings card title: the commands that other programs add to the right-click menu."
+ },
+ {
+  "id": "d6fec7d6",
+  "key": "Windows 11'in yeni menüsündekiler, klasik menüdekiler ya da ikisi birden. Klasik menünün tamamı Shift+sağ tıkla açılmaya devam eder.",
+  "tr": "Windows 11'in yeni menüsündekiler, klasik menüdekiler ya da ikisi birden. Klasik menünün tamamı Shift+sağ tıkla açılmaya devam eder.",
+  "en": "Those of Windows 11's new menu, those of the classic one, or both. The whole classic menu still opens with Shift+right-click."
+ },
+ {
+  "id": "6f715488",
+  "key": "İkisi de",
+  "tr": "İkisi de",
+  "en": "Both",
+  "note": "A choice in Settings > Context menu > Programs' commands: show the commands of both right-click menus (Windows 11's new one and the classic one)."
+ },
+ {
+  "id": "6f797008",
+  "key": "Yalnızca yeni menü",
+  "tr": "Yalnızca yeni menü",
+  "en": "Only the new menu",
+  "note": "A choice: only the commands of Windows 11's new right-click menu."
+ },
+ {
+  "id": "549937d0",
+  "key": "Yalnızca klasik menü",
+  "tr": "Yalnızca klasik menü",
+  "en": "Only the classic menu",
+  "note": "A choice: only the commands of the classic right-click menu (Show more options)."
+ },
+ {
+  "id": "83a6ce1e",
+  "key": "Gizlenen komutlar",
+  "tr": "Gizlenen komutlar",
+  "en": "Hidden commands",
+  "note": "Settings card title: right-click menu commands that the user chose to hide."
+ },
+ {
+  "id": "fa2a11b7",
+  "key": "Bir komuta tıklayınca sağ tık menüsünde gösterilmez; yeniden tıklayınca yine gösterilir. Burada rustyfiles açıldığından beri menülerde görülen komutlar ve gizlenenler var.",
+  "tr": "Bir komuta tıklayınca sağ tık menüsünde gösterilmez; yeniden tıklayınca yine gösterilir. Burada rustyfiles açıldığından beri menülerde görülen komutlar ve gizlenenler var.",
+  "en": "Click a command to leave it out of the right-click menu, and again to show it. Listed: the commands seen in menus since rustyfiles started, and the hidden ones."
+ },
+ {
+  "id": "1510c24a",
+  "key": "Henüz bir menü açılmadı",
+  "tr": "Henüz bir menü açılmadı",
+  "en": "No menu has been opened yet"
+ },
+ {
+  "id": "bdb70359",
+  "key": "Windows 11'in yeni menüsünden",
+  "tr": "Windows 11'in yeni menüsünden",
+  "en": "From Windows 11's new menu"
+ },
+ {
+  "id": "510f9b40",
+  "key": "Klasik menüden",
+  "tr": "Klasik menüden",
+  "en": "From the classic menu"
+ },
+ {
+  "id": "b561918a",
+  "key": "Ağ sürücüleri (SMB paylaşımları) buradan seçilirse dizine alınır: değişiklikler izlenir ve dizin arada bir yeniden taranır. Bulut klasörleri (OneDrive ve benzeri) de buradan seçilir. Hiçbir sürücü seçilmemişse yerel diskler otomatik dizine alınır.",
+  "tr": "Ağ sürücüleri (SMB paylaşımları) buradan seçilirse dizine alınır: değişiklikler izlenir ve dizin arada bir yeniden taranır. Bulut klasörleri (OneDrive ve benzeri) de buradan seçilir. Hiçbir sürücü seçilmemişse yerel diskler otomatik dizine alınır.",
+  "en": "Network drives (SMB shares) are indexed when picked here: changes are watched and the index is walked again now and then. Cloud folders (OneDrive and the like) are picked here too. With no drive picked, local drives are indexed automatically."
+ },
+ {
+  "id": "ecf46472",
+  "key": "Daha fazla yer imi",
+  "tr": "Daha fazla yer imi",
+  "en": "More bookmarks",
+  "note": "Button on the bookmarks bar that lists the bookmarks that don't fit."
+ },
+ {
+  "id": "8e7e5e09",
+  "key": "Durum çubuğunda toplam medya süresi",
+  "tr": "Durum çubuğunda toplam medya süresi",
+  "en": "Total media duration in the status bar"
+ },
+ {
+  "id": "7ab2d8ec",
+  "key": "Video veya ses dosyaları seçildiğinde durum çubuğunda toplam süreyi gösterir",
+  "tr": "Video veya ses dosyaları seçildiğinde durum çubuğunda toplam süreyi gösterir",
+  "en": "Shows the combined duration in the status bar when video or audio files are selected"
+ },
+ {
+  "id": "813350b7",
+  "key": "Kullanıcı klasörleri",
+  "tr": "Kullanıcı klasörleri",
+  "en": "User folders",
+  "note": "Sidebar section listing the user's folders: Documents, Downloads, Pictures, Music, Videos, Desktop."
+ },
+ {
+  "id": "a2134cbb",
+  "key": "Masaüstü, İndirilenler, Belgeler, Resimler, Müzik ve Videolar sabitlenenlerden ayrı, kendi bölümlerinde",
+  "tr": "Masaüstü, İndirilenler, Belgeler, Resimler, Müzik ve Videolar sabitlenenlerden ayrı, kendi bölümlerinde",
+  "en": "Desktop, Downloads, Documents, Pictures, Music and Videos in a section of their own, apart from the pinned folders"
+ },
+ {
+  "id": "3b972af0",
+  "key": "Bu klasörü süzer ve ok tuşlarıyla gezinir",
+  "tr": "Bu klasörü süzer ve ok tuşlarıyla gezinir",
+  "en": "Filters with direct navigation",
+  "note": "Setting: while typing to filter the file list, the arrow keys move through the matches at once."
+ },
+ {
+  "id": "6884cb15",
+  "key": "Varsayılan profil",
+  "tr": "Varsayılan profil",
+  "en": "Default profile",
+  "note": "Windows Terminal's default profile (which shell opens)."
+ },
+ {
+  "id": "615d3368",
+  "key": "Jupyter defteri okunamadı",
+  "tr": "Jupyter defteri okunamadı",
+  "en": "Couldn't read the Jupyter notebook"
+ },
+ {
+  "id": "d821cbd2",
+  "key": "Büyütülmüş pencerede dock arka planı",
+  "tr": "Büyütülmüş pencerede dock arka planı",
+  "en": "Dock backdrop when maximized",
+  "note": "Settings: what the Dock draws behind itself when a window is maximized."
+ },
+ {
+  "id": "be34bd15",
+  "key": "Pencereler dock'un altına girmediğinde büyütülmüş bir pencere varken dock adalarının arkasına tam genişlikte bir şerit koyar.",
+  "tr": "Pencereler dock'un altına girmediğinde büyütülmüş bir pencere varken dock adalarının arkasına tam genişlikte bir şerit koyar.",
+  "en": "Places a full-width blurred, solid, or merged glass bar behind the dock when space is reserved and a window is maximized."
+ },
+ {
+  "id": "1ffe7c0b",
+  "key": "Birleşik cam çubuk",
+  "tr": "Birleşik cam çubuk",
+  "en": "Merged glass bar",
+  "note": "A Dock backdrop style: the islands join into one glass bar."
+ },
+ {
+  "id": "3b7db618",
+  "key": "Her zaman tek çubuk",
+  "tr": "Her zaman tek çubuk",
+  "en": "Always one bar",
+  "note": "A Dock backdrop style: always shown as one bar."
+ },
+ {
+  "id": "8bb727d9",
+  "key": "Bir arka plan biçimi seçiliyken büyütülmüş pencere olmasa bile dock'un arkasında tam genişlikte çubuk hep kalır (tam ekranda ve otomatik gizlenince yine gizlenir).",
+  "tr": "Bir arka plan biçimi seçiliyken büyütülmüş pencere olmasa bile dock'un arkasında tam genişlikte çubuk hep kalır (tam ekranda ve otomatik gizlenince yine gizlenir).",
+  "en": "When a backdrop style is chosen, keeps the full-width bar behind the dock even without a maximized window (still hides in full screen and when auto-hidden)."
+ },
+ {
+  "id": "2866f2b3",
+  "key": "Bulanık (Acrylic)",
+  "tr": "Bulanık (Acrylic)",
+  "en": "Blur (Acrylic)",
+  "note": "A Dock backdrop style: blurred translucent background (Windows' Acrylic material)."
+ },
+ {
+  "id": "ae9eeb18",
+  "key": "Düz şerit",
+  "tr": "Düz şerit",
+  "en": "Solid bar",
+  "note": "A Dock backdrop style: an opaque (non-transparent) bar."
+ },
+ {
+  "id": "4956a443",
+  "key": "{n}. ekrana taşı",
+  "tr": "{n}. ekrana taşı",
+  "en": "Move to Display {n}"
+ },
+ {
+  "id": "f4b2c564",
+  "key": "Ana ekran",
+  "tr": "Ana ekran",
+  "en": "Primary",
+  "note": "The primary display (monitor), in a menu that moves a window to another display."
+ },
+ {
+  "id": "a0d0967f",
+  "key": "Önizlemede orta tıkla pencereyi kapat",
+  "tr": "Önizlemede orta tıkla pencereyi kapat",
+  "en": "Middle click closes a window in the preview"
+ },
+ {
+  "id": "7adfc4fa",
+  "key": "Pencere önizlemesinde bir pencerenin üzerine farenin orta tuşuyla (tekerlek) tıklamak, Windows görev çubuğundaki gibi o pencereyi kapatmasını ister.",
+  "tr": "Pencere önizlemesinde bir pencerenin üzerine farenin orta tuşuyla (tekerlek) tıklamak, Windows görev çubuğundaki gibi o pencereyi kapatmasını ister.",
+  "en": "A middle click (the wheel) on a window in the preview asks that window to close, as on the Windows taskbar."
+ },
+ {
+  "id": "c935867b",
+  "key": "Hazırlanıyor…",
+  "tr": "Hazırlanıyor…",
+  "en": "Preparing…",
+  "note": "Shown while something is being set up (in progress)."
+ },
+ {
+  "id": "edacf19c",
+  "key": "Küçük resimler",
+  "tr": "Küçük resimler",
+  "en": "Thumbnails",
+  "note": "A switch in the View panel: show picture previews (thumbnails) of files instead of icons."
+ },
+ {
+  "id": "5493c6db",
+  "key": "Diğer menüsünden gizlenenler",
+  "tr": "Diğer menüsünden gizlenenler",
+  "en": "Hidden from the More menu",
+  "note": "Toolbar settings: commands the user removed from the toolbar's More (…) menu."
+ },
+ {
+  "id": "c4d17ab4",
+  "key": "Bir komuta tıklayınca Diğer menüsünde gösterilmez; yeniden tıklayınca yine gösterilir. Çubuktan kaldırılan komutlar Diğer'e düşer.",
+  "tr": "Bir komuta tıklayınca Diğer menüsünde gösterilmez; yeniden tıklayınca yine gösterilir. Çubuktan kaldırılan komutlar Diğer'e düşer.",
+  "en": "Click a command to leave it out of the More menu; click it again to bring it back. Commands taken off the bar go into More."
+ },
+ {
+  "id": "906e3a2f",
+  "key": "Alt+Tab'da fare kartı seçsin",
+  "tr": "Alt+Tab'da fare kartı seçsin",
+  "en": "Alt+Tab: the mouse chooses a card",
+  "note": "Dock setting for its own Alt+Tab window switcher: the card under the mouse pointer becomes the selected window."
+ },
+ {
+  "id": "cd4f5205",
+  "key": "Alt+Tab açıkken fareyle üzerine gelinen kart seçilir ve Alt bırakılınca o pencereye geçilir. Kapalıyken fare kartı yalnızca aydınlatır, seçim tuşlarda kalır.",
+  "tr": "Alt+Tab açıkken fareyle üzerine gelinen kart seçilir ve Alt bırakılınca o pencereye geçilir. Kapalıyken fare kartı yalnızca aydınlatır, seçim tuşlarda kalır.",
+  "en": "While Alt+Tab is open, the card under the pointer is selected and letting go of Alt goes to that window. Off, the mouse only lights a card and the selection stays with the keys."
+ },
+ {
+  "id": "e581cf27",
+  "key": "Ses değişince örnek ses çal",
+  "tr": "Ses değişince örnek ses çal",
+  "en": "Play a sound when the volume changes"
+ },
+ {
+  "id": "b66c063f",
+  "key": "Denetim merkezinde ses düzeyi değiştirilince Windows'un varsayılan uyarı sesi yeni düzeyde bir kez çalar.",
+  "tr": "Denetim merkezinde ses düzeyi değiştirilince Windows'un varsayılan uyarı sesi yeni düzeyde bir kez çalar.",
+  "en": "When the volume is changed in the control centre, Windows' default beep plays once at the new level."
+ },
+ {
+  "id": "b374494b",
+  "key": "Windows görev çubuğu tamamen gizli kalsın",
+  "tr": "Windows görev çubuğu tamamen gizli kalsın",
+  "en": "Keep the Windows taskbar fully hidden"
+ },
+ {
+  "id": "a131be82",
+  "key": "İmleç ekranın kenarına gelince Windows görev çubuğu çıkmaz. Kapalıyken Windows'un otomatik gizlemesi açılır ve görev çubuğu kenarda belirebilir.",
+  "tr": "İmleç ekranın kenarına gelince Windows görev çubuğu çıkmaz. Kapalıyken Windows'un otomatik gizlemesi açılır ve görev çubuğu kenarda belirebilir.",
+  "en": "The Windows taskbar does not come up when the pointer reaches the screen's edge. When off, Windows' auto-hide is turned on and the taskbar can appear at the edge."
+ },
+ {
+  "id": "b42c9bc1",
+  "key": "Arşiv",
+  "tr": "Arşiv",
+  "en": "Archive",
+  "note": "the default file name given to a new archive (a .zip or .7z file) when no better name is known"
+ },
+ {
+  "id": "160cec17",
+  "key": "Sıkıştırılmış arşiv",
+  "tr": "Sıkıştırılmış arşiv",
+  "en": "Compressed archive",
+  "note": "the file type name Windows shows for .zip/.7z files that rustyfiles opens (Explorer's Type column)"
+ },
+ {
+  "id": "01a0b751",
+  "key": "Hızlı dosya yöneticisi",
+  "tr": "Hızlı dosya yöneticisi",
+  "en": "Fast file manager",
+  "note": "the app's one-line description in Windows Settings > Default apps"
+ },
+ {
+  "id": "84161060",
+  "key": "Dal değiştirilemedi: yerel değişiklikler çakışıyor. Değişiklikleri saklayın ya da atın.",
+  "tr": "Dal değiştirilemedi: yerel değişiklikler çakışıyor. Değişiklikleri saklayın ya da atın.",
+  "en": "Could not switch branches: local changes conflict. Stash or discard them first."
+ },
+ {
+  "id": "f8db3c6a",
+  "key": "Geri dönüşüm kutusu bunu almıyor:",
+  "tr": "Geri dönüşüm kutusu bunu almıyor:",
+  "en": "The Recycle Bin won't take this:"
+ },
+ {
+  "id": "03d27126",
+  "key": "Geri Dönüşüm Kutusu ve HyperDownload listede",
+  "tr": "Geri Dönüşüm Kutusu ve HyperDownload listede",
+  "en": "Recycle Bin and HyperDownload in the list"
+ },
+ {
+  "id": "1864b635",
+  "key": "Eklenti güncelleniyor:",
+  "tr": "Eklenti güncelleniyor:",
+  "en": "Updating add-on:",
+  "note": "a progress card title, followed by the add-on's name and version"
+ },
+ {
+  "id": "86c584d4",
+  "key": "Eşler aranıyor…",
+  "tr": "Eşler aranıyor…",
+  "en": "Looking for peers…",
+  "note": "a BitTorrent magnet link is still looking for peers to get its file list from"
+ },
+ {
+  "id": "595daa0f",
+  "key": "Eklentileri kendiliğinden güncelle",
+  "tr": "Eklentileri kendiliğinden güncelle",
+  "en": "Update add-ons automatically"
+ },
+ {
+  "id": "e83df133",
+  "key": "Yeni sürüm çıkınca kendiliğinden kurulur; HyperDownload bir şey indiriyorsa indirme bitene kadar bekler. Kapalıyken yeni sürüm durum çubuğunda haber verilir.",
+  "tr": "Yeni sürüm çıkınca kendiliğinden kurulur; HyperDownload bir şey indiriyorsa indirme bitene kadar bekler. Kapalıyken yeni sürüm durum çubuğunda haber verilir.",
+  "en": "A new version is installed by itself; while HyperDownload is downloading something, it waits until the download ends. When off, the status bar tells you a new version is there."
+ },
+ {
+  "id": "4554d7a9",
+  "key": "Eklentinin yeni sürümünü kur",
+  "tr": "Eklentinin yeni sürümünü kur",
+  "en": "Install the add-on's new version"
+ },
+ {
+  "id": "b6e9b0bd",
+  "key": "En altta, Ayarlar'ın üstünde durmak yerine Etiketler'in altında, listeyle birlikte kayar",
+  "tr": "En altta, Ayarlar'ın üstünde durmak yerine Etiketler'in altında, listeyle birlikte kayar",
+  "en": "Under the tags, scrolling with the list, instead of at the bottom above Settings"
  }
 ]

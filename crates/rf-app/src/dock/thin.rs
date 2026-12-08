@@ -98,8 +98,13 @@ impl MonThin {
 
 struct ThinHost {
     mons: Vec<MonThin>,
-    /// The setting is on.
+    /// The thin-dock setting (`dock_thin_when_maximized`) is on.
     enabled: bool,
+    /// Either the thin dock OR the maximised backdrop needs maximised-window tracking (`ZoomWatch`).
+    watch_maximized: bool,
+    /// True after `watch_maximized` turns on until the first `read_maximized` walk completes (`apply_maximized`), so
+    /// `band_backdrop` holds its active state while the initial walk runs (issue 1065).
+    first_read_pending: bool,
     t0: Instant,
     watch: Option<ZoomWatch>,
     reading: bool,
@@ -138,6 +143,16 @@ pub fn squeeze(mon: MonId, cx: &App) -> Squeeze {
 /// The island is growing or shrinking: another frame is wanted.
 pub fn animating(mon: MonId, cx: &App) -> bool {
     cx.try_global::<ThinHost>().and_then(|h| h.mon(mon).map(|m| !m.grow.settled(h.now_ms()))).unwrap_or(false)
+}
+
+/// Whether a maximised (or edge-docked) window is currently seen on this monitor.
+pub fn is_maximized_on(mon: MonId, cx: &App) -> bool {
+    cx.try_global::<ThinHost>().and_then(|h| h.mon(mon).map(|m| m.model.inputs.maximized)).unwrap_or(false)
+}
+
+/// Whether the initial maximised-window walk after enabling tracking is still in flight (issue 1065).
+pub fn is_read_pending(cx: &App) -> bool {
+    cx.try_global::<ThinHost>().is_some_and(|h| h.first_read_pending)
 }
 
 /// The band the dock reserves is the thin one right now. The band is the home dock's.
@@ -205,6 +220,8 @@ pub fn start(cx: &mut App) {
     cx.set_global(ThinHost {
         mons,
         enabled: false,
+        watch_maximized: false,
+        first_read_pending: false,
         // (a clock that started long ago: the full dock is settled, not just arrived)
         t0: Instant::now().checked_sub(Duration::from_secs(5)).unwrap_or_else(Instant::now),
         watch: None,
@@ -240,54 +257,75 @@ pub fn docks_changed(cx: &mut App) {
     let ids: Vec<MonId> = host::dock_monitors(cx).into_iter().map(|(id, _)| id).collect();
     let Some(h) = me(cx) else { return };
     let enabled = h.enabled;
+    let watch_maximized = h.watch_maximized;
     h.mons.retain(|m| ids.contains(&m.mon));
     let have: Vec<MonId> = h.mons.iter().map(|m| m.mon).collect();
     for id in rf_win::dock::monitors::new_ids(&have, &ids) {
         h.mons.push(MonThin::new(id, enabled));
     }
     layout_applied(cx);
-    if enabled {
+    if watch_maximized {
         // (the new dock's monitor may have a maximised window already)
         read_maximized(cx);
     }
 }
 
-/// The settings were read: follow the switch.
+/// The settings were read: follow the thin-dock and maximised-backdrop switches.
 pub fn on_settings(cx: &mut App) {
-    let want = cx.try_global::<Settings>().is_some_and(|s| s.dock_thin_when_maximized);
+    let (want_thin, want_backdrop) = cx.try_global::<Settings>().map_or((false, false), |s| {
+        (s.dock_thin_when_maximized, s.dock_maximized_backdrop.needs_maximized_watch(s.dock_backdrop_always))
+    });
+    let want_watch = want_thin || want_backdrop;
     let Some(h) = me(cx) else { return };
-    if h.enabled == want {
+    if h.enabled == want_thin && h.watch_maximized == want_watch {
         return;
     }
-    h.enabled = want;
+    let was_thin = h.enabled;
+    let was_watch = h.watch_maximized;
+    h.enabled = want_thin;
+    h.watch_maximized = want_watch;
     for m in &mut h.mons {
-        m.model.inputs.enabled = want;
+        m.model.inputs.enabled = want_thin;
     }
-    ENABLED.store(want, Ordering::Relaxed);
-    if want {
+    ENABLED.store(want_watch, Ordering::Relaxed);
+    if want_watch && !was_watch {
+        h.first_read_pending = true;
         // (the watch starts its thread and returns: the UI thread does not wait for it)
         h.watch = ZoomWatch::start(task_changed).map_err(|e| log::warn!("dock: cannot watch window placement: {e:#}")).ok();
+    } else if !want_watch && was_watch {
+        h.first_read_pending = false;
+        h.watch = None;
+        for m in &mut h.mons {
+            m.model.inputs.maximized = false;
+            m.model.inputs.near = false;
+        }
+    }
+    if want_thin {
         read_maximized(cx);
         reevaluate_all(cx);
         return;
     }
-    // off: the dock of today, at once
-    h.watch = None;
-    h.poller = None;
-    h.poll_alive = false;
-    let (mut home, mut other) = (false, false);
-    for m in &mut h.mons {
-        let thin_band = m.model.switch_off();
-        home |= thin_band && m.mon.is_home();
-        other |= thin_band && !m.mon.is_home();
+    if was_thin {
+        // thin dock turned off: restore full dock and bands at once
+        h.poller = None;
+        h.poll_alive = false;
+        let (mut home, mut other) = (false, false);
+        for m in &mut h.mons {
+            let thin_band = m.model.switch_off();
+            home |= thin_band && m.mon.is_home();
+            other |= thin_band && !m.mon.is_home();
+        }
+        reevaluate_all(cx);
+        // the full bands are back: the home dock's is the desktop toolbar's, a second monitor's is told to the host that holds the taskbar hidden
+        if home {
+            host::apply_reserve(cx);
+        }
+        if other {
+            host::apply_secondary_bands(cx);
+        }
     }
-    reevaluate_all(cx);
-    // the full bands are back: the home dock's is the desktop toolbar's, a second monitor's is told to the host that holds the taskbar hidden
-    if home {
-        host::apply_reserve(cx);
-    }
-    if other {
-        host::apply_secondary_bands(cx);
+    if want_watch {
+        read_maximized(cx);
     }
 }
 
@@ -345,7 +383,7 @@ fn what_to_ask(cx: &mut App) -> Vec<(MonId, isize, Option<rf_win::dock::layout::
 /// A walk over the windows, off the UI thread; at most one at a time. One question for each dock's monitor.
 fn read_maximized(cx: &mut App) {
     let Some(h) = me(cx) else { return };
-    if !h.enabled {
+    if !h.watch_maximized {
         return;
     }
     if h.reading {
@@ -383,12 +421,14 @@ fn read_maximized(cx: &mut App) {
 fn apply_maximized(seen: Vec<(MonId, bool)>, cx: &mut App) -> bool {
     let Some(h) = me(cx) else { return false };
     let again = std::mem::take(&mut h.read_again);
-    if !again || !h.enabled {
+    if !again || !h.watch_maximized {
         h.reading = false;
     }
-    if !h.enabled {
+    if !h.watch_maximized {
         return false;
     }
+    let was_initial = std::mem::replace(&mut h.first_read_pending, false);
+    let thin_on = h.enabled;
     let mut changed = Vec::new();
     for (id, now) in seen {
         if let Some(m) = h.mon_mut(id)
@@ -402,11 +442,14 @@ fn apply_maximized(seen: Vec<(MonId, bool)>, cx: &mut App) -> bool {
             changed.push(id);
         }
     }
-    if !changed.is_empty() {
-        sync_poller(cx);
-        for id in changed {
-            reevaluate(id, cx);
+    if !changed.is_empty() || was_initial {
+        if !changed.is_empty() && thin_on {
+            sync_poller(cx);
+            for id in changed {
+                reevaluate(id, cx);
+            }
         }
+        super::band_backdrop::refresh(cx);
     }
     again
 }

@@ -198,6 +198,9 @@ pub fn close(how: Closing, cx: &mut App) {
         let gone = cx.update(|cx| {
             active
                 .update(cx, |v, window, cx| {
+                    if crate::fluent_menu::is_open_for(window.window_handle().window_id(), cx) {
+                        crate::fluent_menu::close(window, cx);
+                    }
                     let ids = (v.hwnd(), v.previous());
                     v.teardown(cx);
                     window.remove_window();

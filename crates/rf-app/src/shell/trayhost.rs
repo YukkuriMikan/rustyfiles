@@ -66,12 +66,14 @@ pub fn visible_from(value: Option<&str>) -> bool {
     value.map(str::trim) == Some("1")
 }
 
-/// The packing named by [`ENV_RECT_PACKING`]; anything else is "not answered" (the careful default).
+/// The packing named by [`ENV_RECT_PACKING`]: shell32's own reading unless another one is named, or "off" to leave the queries to
+/// Explorer (issue 1424).
 pub fn rect_packing_from(value: Option<&str>) -> Option<RectPacking> {
     match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
         Some("axes") => Some(RectPacking::Axes),
         Some("corners") => Some(RectPacking::Corners),
-        _ => None,
+        Some("off") => None,
+        _ => Some(RectPacking::OriginSize),
     }
 }
 
@@ -262,15 +264,17 @@ mod tests {
     fn the_packing_is_named_or_not_answered() {
         assert_eq!(rect_packing_from(Some("axes")), Some(RectPacking::Axes));
         assert_eq!(rect_packing_from(Some(" Corners ")), Some(RectPacking::Corners));
-        assert_eq!(rect_packing_from(Some("")), None);
-        assert_eq!(rect_packing_from(Some("1")), None);
-        assert_eq!(rect_packing_from(None), None);
+        assert_eq!(rect_packing_from(Some(" OFF ")), None);
+        assert_eq!(rect_packing_from(Some("")), Some(RectPacking::OriginSize));
+        assert_eq!(rect_packing_from(Some("1")), Some(RectPacking::OriginSize));
+        assert_eq!(rect_packing_from(None), Some(RectPacking::OriginSize));
     }
 
     #[test]
     fn the_default_configuration_is_the_careful_one() {
         let c = config_from(None, None, None, None);
-        assert!(!c.log_only && !c.visible && c.rect_packing.is_none());
+        assert!(!c.log_only && !c.visible);
+        assert_eq!(c.rect_packing, Some(RectPacking::OriginSize));
         assert!(c.broadcast_on_start, "the default asks programs to add their icons again, as the model needs");
         let c = config_from(Some("1"), Some("axes"), None, Some("1"));
         assert!(c.log_only);

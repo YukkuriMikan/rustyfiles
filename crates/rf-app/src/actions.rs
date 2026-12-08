@@ -174,6 +174,10 @@ fn bind_user(cx: &mut App) {
     let map = cx.global::<crate::settings::Settings>().keybindings.clone();
     let mut bindings = Vec::new();
     for (keys, action) in map {
+        // a command whose shortcut was taken away: no key (its built-in keys are left out by `bind_defaults`)
+        if crate::keymap_editor::is_cleared(&keys) {
+            continue;
+        }
         let name = if action.contains("::") { action.clone() } else { format!("rustyfiles::{action}") };
         match cx.build_action(&name, None) {
             Ok(a) => match user_binding(&keys, a, cx) {

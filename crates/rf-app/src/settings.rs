@@ -46,6 +46,17 @@ pub enum DualPaneClose {
     Inactive,
 }
 
+/// Which programs' commands the right-click menu lists: those of Windows 11's new menu (packaged apps: Terminal, Notepad, NanaZip…),
+/// those of the classic menu (the shell extensions "Show more options" lists, Windows' own among them), or both, as before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ProgramCommands {
+    #[default]
+    Both,
+    NewMenu,
+    Classic,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum DefaultView {
@@ -168,6 +179,38 @@ pub enum DockMagnify {
     /// To 1.55 times, like the Mac's dock.
     #[default]
     Full,
+}
+
+/// Backdrop strip behind the Dock in the reserved screen band while a maximised window is on that monitor (or always when `dock_backdrop_always` is on; issue 984).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DockMaximizedBackdrop {
+    /// No backdrop strip behind the floating islands.
+    #[default]
+    Off,
+    /// Liquid HyperGlass bar stretching from the middle island's rounded glass to fill the reserved band borderlessly.
+    MergeBar,
+    /// Live DWM Acrylic blur with a subtle theme tint.
+    Blur,
+    /// Seamless opaque theme bar with smooth fade.
+    Solid,
+}
+
+impl DockMaximizedBackdrop {
+    /// Whether the backdrop host's background tasks should run (nothing runs while Off; issue 1065).
+    pub fn is_on(self) -> bool {
+        self != DockMaximizedBackdrop::Off
+    }
+
+    /// Whether this choice depends on watching for maximised windows (`ZoomWatch` in `dock::thin`; unnecessary while `always` keeps the bar shown).
+    pub fn needs_maximized_watch(self, always: bool) -> bool {
+        self.is_on() && !always
+    }
+
+    /// Whether this choice may be selected in Settings while `always` ("Always one bar") is on (`Off` is disabled while always-on).
+    pub fn allowed_when_always(self, always: bool) -> bool {
+        !always || self.is_on()
+    }
 }
 
 impl DockMagnify {
@@ -530,6 +573,11 @@ pub struct MenuPrefs {
     /// this on the classic entry is the one kept, else the new one, as Windows' own first menu shows it. A user on Discord,
     /// 2026-11-24: "Only one item should be present, and we need a switch to select the preference (classic vs. modern)".
     pub prefer_classic_commands: bool,
+    /// Which programs' commands are listed (Settings › Menu): both menus', Windows 11's new menu's, or the classic one's.
+    pub program_commands: ProgramCommands,
+    /// Programs' commands left out one by one (Settings › Menu › "Hidden commands"), by name: without access keys, a trailing
+    /// ellipsis or case, as `ctx_menu::plain_title` gives it.
+    pub hidden_commands: Vec<String>,
     /// A right click opens Windows' classic menu (the one Shift+right-click gives) instead of ours: for those who set Windows 11 to
     /// the classic menu everywhere (Discord, 2026-11-29).
     pub always_classic: bool,
@@ -567,6 +615,8 @@ impl Default for MenuPrefs {
             print: false,
             shell_submenu: true,
             prefer_classic_commands: false,
+            program_commands: ProgramCommands::Both,
+            hidden_commands: Vec::new(),
             always_classic: false,
             home_recent_own_menu: false,
             prepare_on_hover: false,
@@ -729,6 +779,11 @@ pub struct Settings {
     pub explorer_sidebar_width: Option<f32>,
     /// Sidebar sections the user turned off ("drives", "cloud", "libraries", "network", "tags").
     pub sidebar_hidden: Vec<String>,
+    /// Sidebar sections folded shut with a click on their heading ("pinned", "folders", "drives", "devices", "cloud", "libraries",
+    /// "network", "tags"): the heading stays, the rows under it go (issues 351 and 1050). Not a choice of Settings but where the user left the
+    /// sidebar, kept across starts like its width.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sidebar_folded: Vec<String>,
     /// The sidebar's text size, percent of the usual like `text_percent` (87, 93, 100, 112 or 125); 0 = the same as the window's
     /// (issue 266: the sidebar denser without the rest of the window changing).
     #[serde(skip_serializing_if = "is_zero_u16")]
@@ -780,6 +835,9 @@ pub struct Settings {
     pub toolbar_icon_size: ToolbarIconSize,
     /// The command bar's pictures are Windows' own (the Explorer look's) in the other look too (issue 382). Off.
     pub toolbar_windows_icons: bool,
+    /// The sidebar's rows (and the folder tree's drives) have Windows' own pictures, as in the Explorer look, in the other look
+    /// too (issue 1211). Off.
+    pub sidebar_windows_icons: bool,
     /// The command bar's pictures in the accent colour, as Files draws them (issue 413). Off.
     pub toolbar_accent_icons: bool,
     /// Windows File Explorer's pictures in the context menus without the rest of its look (issue 407). Off.
@@ -1000,6 +1058,9 @@ pub struct Settings {
     /// The play mark small, in the bottom-left corner of the video's picture instead of large in its middle (off). Discussion 928:
     /// the mark in the middle "obscures a significant portion of the thumbnail".
     pub video_badge_corner: bool,
+    /// The icon of the app that opens a file, small in the corner of its thumbnail in the grid (discussion 1282: a PSD's thumbnail
+    /// looks like a JPEG's). Off by default.
+    pub thumb_app_badge: bool,
     pub backdrop: BackdropPref,
     /// "ClearType text" with the Solid material: its windows are opaque, and so are solid menus' windows, so that GPUI draws their
     /// text with ClearType (it does only in an opaque window). Off: Mica under the palette's opaque colour, as Solid always had.
@@ -1027,6 +1088,8 @@ pub struct Settings {
     pub text_percent: u16,
     pub show_toolbar: bool,
     pub show_statusbar: bool,
+    /// Show the combined duration of selected video/audio files in the status bar. Off by default.
+    pub statusbar_media_duration: bool,
 
     // ---- Layout
     /// One layout/sort for every folder (off = each folder remembers its own).
@@ -1085,6 +1148,9 @@ pub struct Settings {
     pub tabs_fit_names: bool,
     /// The List layout fills each column from top to bottom and scrolls sideways, as Explorer's List does (issue 170).
     pub list_columns_first: bool,
+    /// How wide each item of the List (filled row by row) is: a stop of the Size slider, `folder_view::LIST_WIDTHS` and then "as wide
+    /// as the longest name". 1, the width the List always had, unless the slider was moved (issue 797).
+    pub list_item_width: u8,
     /// Ctrl+wheel steps through the layouts (Details, List, Cards, Grid, Columns) and Ctrl+Shift+wheel through the sizes of the one
     /// shown (issue 333). Off: Ctrl+wheel zooms as in Explorer, from the details list into the grid and through its sizes.
     pub ctrl_wheel_layouts: bool,
@@ -1103,9 +1169,11 @@ pub struct Settings {
     /// Typing in a folder's list filters it by name (the filter bar opens with the letters); off: typing selects the item whose
     /// name starts with them. Issue 106.
     pub type_to_filter: bool,
+    /// Opt-in filter navigation: Up/Down select results while the filter keeps keyboard focus.
+    pub filter_arrow_navigation: bool,
     /// Typing in a folder's list goes into the search box instead (Discord, 2026-11-30: "like File Pilot, start typing and it
     /// searches"): the folder is filtered live by the letters and Enter searches its subfolders too, as the search box always does.
-    /// Wins over `type_to_filter`; Settings shows the two as one three-way choice.
+    /// Wins over `type_to_filter`; Settings shows the typing modes as one choice.
     pub type_to_search: bool,
     pub double_click_up: bool,
     /// In the Details and Columns views a press on the empty space of a row starts a selection box, as in Explorer (issue 239). Off:
@@ -1159,8 +1227,18 @@ pub struct Settings {
     /// The limit of those files in MB; `None` = the default, 512 MB, and no key in the file.
     pub thumb_disk_mb: Option<u32>,
     pub show_libraries: bool,
+    /// A "Kullanıcı klasörleri" section in the sidebar, under the pinned folders: Desktop, Downloads, Documents, Pictures, Music and
+    /// Videos apart from the pins, as Explorer listed them under "This PC" before Windows 11 put them with the pins. Each is where
+    /// Windows has it now (a folder moved to another drive or into a sync folder too). Off by default; the pins stay as they are.
+    pub sidebar_user_folders: bool,
     /// HyperDownload's row stands with the pinned folders, at the top of the sidebar, instead of above the Recycle Bin.
     pub hd_pinned_top: bool,
+    /// HyperDownload and the Recycle Bin stand in the sidebar's list, under the tags, and scroll with it: where they were before
+    /// they moved to the bottom, above Settings (the user, 2026-12-08). Off: at the bottom.
+    pub sidebar_bin_in_list: bool,
+    /// A newer version of an installed add-on is installed by itself, once HyperDownload is not downloading anything (the user,
+    /// 2026-12-08). Off: the status bar says it is there and one click installs it.
+    pub addons_auto_update: bool,
     /// Each drive in the sidebar says how much of it is used, in numbers ("238 GB / 500 GB"), under its bar. Issue 167.
     pub sidebar_drive_space: bool,
     /// Each drive in the sidebar has its capacity bar under its name (on; discussion 830 asked for a switch to hide them).
@@ -1224,6 +1302,9 @@ pub struct Settings {
     pub ide_path: String,
     /// "Open in Terminal" starts this program (a path or a name such as `cmd.exe`); empty: Windows Terminal, else PowerShell (issue 224).
     pub terminal_path: String,
+    /// The Windows Terminal profile "Open in Terminal" opens (its GUID, or its name for one without), when `terminal_path` is
+    /// Windows Terminal; empty: Windows Terminal's own default profile.
+    pub terminal_profile: String,
     /// The program "Edit" (F4) opens files with: empty is Notepad (Discord, 2026-11-23: "select an alternative editor (e.g. Sublime
     /// Text, Notepad++, VS Code)").
     pub text_editor_path: String,
@@ -1262,6 +1343,10 @@ pub struct Settings {
     pub dock_enabled: bool,
     /// The dock keeps other windows from going under it (it registers as an application desktop toolbar).
     pub dock_reserve: bool,
+    /// Backdrop strip behind the Dock in the reserved screen band while a maximised window is on that monitor.
+    pub dock_maximized_backdrop: DockMaximizedBackdrop,
+    /// Keep the chosen backdrop bar active even without a maximised window (still hidden in full screen and while tucked; issue 984).
+    pub dock_backdrop_always: bool,
     /// Place the dock on the bottom or right edge.
     pub dock_position: DockPosition,
     /// The city the dock's weather is for. Empty: no weather and no network request.
@@ -1276,6 +1361,9 @@ pub struct Settings {
     /// The dock's network and volume symbols open our own control centre (on). Off: the old behaviour, they send Win+A (Windows' quick
     /// settings).
     pub dock_own_control_centre: bool,
+    /// Our control centre's volume slider plays Windows' Default Beep when the volume is changed, as Windows 10's taskbar slider did
+    /// (off; PR 1435).
+    pub dock_volume_preview_sound: bool,
     /// The parts of our control centre the user hid (Settings > Dock): names of `dock::cc_model::PARTS` (a tile, a card, the row of
     /// quick buttons) and of single quick buttons (`Quick::key`). Empty: everything the machine has is shown.
     pub dock_cc_hidden: Vec<String>,
@@ -1335,6 +1423,10 @@ pub struct Settings {
     pub dock_hide_places: bool,
     /// A line between the pinned apps and the running ones that are not pinned (off; the same request).
     pub dock_running_divider: bool,
+    /// In our Alt+Tab switcher the card under the pointer becomes the selection, and letting go of Alt goes to it (off: the pointer
+    /// only lights a card, the keys keep the selection). Both ways were asked for on Discord: a hand resting on the mouse took the
+    /// selection from the keys (2026-12-04, 2026-12-06), and pointing at a card was how others chose (2026-12-07).
+    pub dock_switcher_hover_selects: bool,
     /// The badges programs put on their taskbar buttons (a chat's unread count) are shown on their icons in the dock (off; issue 705).
     /// They come through the tray host (`rf_win::dock::badges`), so only while it runs.
     pub dock_app_badges: bool,
@@ -1365,6 +1457,8 @@ pub struct Settings {
     pub dock_magnify: DockMagnify,
     /// Resting the pointer on a running app's icon in the dock shows a preview of its windows (on; the dock itself is opt-in). Off: nothing.
     pub dock_hover_previews: bool,
+    /// A middle click on a window's card in the hover preview asks that window to close, as on Windows' taskbar (off).
+    pub dock_preview_middle_close: bool,
     /// A right click on an app's icon in the dock opens the dock's own app menu (on). Off: it does nothing, as before.
     pub dock_app_menu: bool,
     /// While a window is maximised on the dock's monitor the middle island drops to the side islands' height, the band it reserves
@@ -1403,6 +1497,9 @@ pub struct Settings {
     /// Explorer's taskbar windows (and with them its notification icons) are hidden while the dock runs and shown again when it stops;
     /// only with rustyfiles-shellguard.exe running as the safety net (see `shell/taskbar_hide.rs`).
     pub shell_hide_taskbar: bool,
+    /// With `shell_hide_taskbar`: Explorer's own auto-hide is NOT turned on, so the hidden taskbar does not slide up when the pointer
+    /// touches the screen's edge (off: the auto-hide is turned on, as before; see `shell/taskbar_hide.rs`).
+    pub shell_taskbar_fully_hidden: bool,
     /// Every screen snip is also saved to Pictures\Screenshots without asking (off: it is only copied to the clipboard, and the
     /// notice's Kaydet button saves it by hand). See `snip/`.
     pub snip_autosave: bool,
@@ -1503,6 +1600,7 @@ impl Default for Settings {
             sidebar_medium: false,
             explorer_sidebar_width: None,
             sidebar_hidden: Vec::new(),
+            sidebar_folded: Vec::new(),
             drive_places: Vec::new(),
             drive_place_icons: Vec::new(),
             home_hidden: Vec::new(),
@@ -1515,6 +1613,7 @@ impl Default for Settings {
             toolbar_look: Vec::new(),
             toolbar_icon_size: ToolbarIconSize::Medium,
             toolbar_windows_icons: false,
+            sidebar_windows_icons: false,
             toolbar_accent_icons: false,
             menu_windows_icons: false,
             toolbar_extra: Vec::new(),
@@ -1607,6 +1706,7 @@ impl Default for Settings {
             tile_size_line: false,
             video_badge: true,
             video_badge_corner: false,
+            thumb_app_badge: false,
             props_size: None,
             app_icon: None,
             backdrop: BackdropPref::Mica,
@@ -1624,6 +1724,7 @@ impl Default for Settings {
             text_percent: 100,
             show_toolbar: true,
             show_statusbar: true,
+            statusbar_media_duration: false,
             sync_layout: false,
             default_sort: rf_core::SortKey::Name,
             default_sort_desc: false,
@@ -1653,6 +1754,7 @@ impl Default for Settings {
             select_on_hover: false,
             tabs_fit_names: false,
             list_columns_first: false,
+            list_item_width: 1,
             ctrl_wheel_layouts: false,
             recent_arrivals: true,
             tab_shows_path: false,
@@ -1661,6 +1763,7 @@ impl Default for Settings {
             tab_terminal_button: true,
             preview_details: true,
             type_to_filter: false,
+            filter_arrow_navigation: false,
             type_to_search: false,
             double_click_up: true,
             row_selection_box: true,
@@ -1684,7 +1787,10 @@ impl Default for Settings {
             thumb_disk_cache: true,
             thumb_disk_mb: None,
             show_libraries: false,
+            sidebar_user_folders: false,
             hd_pinned_top: false,
+            sidebar_bin_in_list: false,
+            addons_auto_update: false,
             sidebar_drive_space: false,
             sidebar_drive_bars: true,
             sidebar_drive_free: false,
@@ -1709,6 +1815,7 @@ impl Default for Settings {
             ide_button: IdePref::GitRepos,
             ide_path: String::new(),
             terminal_path: String::new(),
+            terminal_profile: String::new(),
             text_editor_path: String::new(),
             git_path: String::new(),
             git_integration: true,
@@ -1723,11 +1830,14 @@ impl Default for Settings {
             palette_folder_history: true,
             dock_enabled: false,
             dock_reserve: true,
+            dock_maximized_backdrop: DockMaximizedBackdrop::Off,
+            dock_backdrop_always: false,
             dock_position: DockPosition::Bottom,
             dock_weather_city: String::new(),
             dock_weather_location: false,
             dock_own_start: true,
             dock_own_control_centre: true,
+            dock_volume_preview_sound: false,
             dock_cc_hidden: Vec::new(),
             dock_own_calendar: true,
             dock_own_notifications: true,
@@ -1750,6 +1860,7 @@ impl Default for Settings {
             dock_pins_left: false,
             dock_hide_places: false,
             dock_running_divider: false,
+            dock_switcher_hover_selects: false,
             dock_app_badges: false,
             dock_lively: false,
             dock_lock_icons: false,
@@ -1763,6 +1874,7 @@ impl Default for Settings {
             dock_scroll_volume: true,
             dock_magnify: DockMagnify::Full,
             dock_hover_previews: true,
+            dock_preview_middle_close: false,
             dock_app_menu: true,
             dock_thin_when_maximized: true,
             dock_start_recommended: true,
@@ -1777,6 +1889,7 @@ impl Default for Settings {
             shell_own_switcher: true,
             shell_tray_host: true,
             shell_hide_taskbar: true,
+            shell_taskbar_fully_hidden: false,
             snip_autosave: false,
             dock_one_switch: false,
             parts_unnamed_in_old_file: Vec::new(),
@@ -1988,6 +2101,14 @@ fn compute_effective_dark() -> bool {
 }
 
 /// The OS appearance changed while the app was open. Only `System` follows it; a fixed choice stays.
+/// Whether the system's light / dark is other than the last one a window reported (the first report counts as a change). Every
+/// window hears the switch, and a window also hears it when it is made: without this a new window cleared every icon cache, the
+/// shared generic icons included, so its first frame drew placeholder icons (the speed test of 2026-12-08).
+pub fn system_dark_changed(dark: bool) -> bool {
+    static LAST: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+    LAST.swap(if dark { 2 } else { 1 }, Ordering::Relaxed) != if dark { 2 } else { 1 }
+}
+
 pub fn system_appearance_changed(dark: bool) {
     if theme_override() == ThemePref::System {
         set_effective_dark(dark);
@@ -2028,6 +2149,20 @@ const DEFAULT_SIDEBAR_WIDTH: f32 = 232.;
 const DEFAULT_EXPLORER_SIDEBAR_WIDTH: f32 = 366.;
 
 impl Settings {
+    /// Whether a sidebar section is folded shut (`sidebar_folded`).
+    pub(crate) fn sidebar_section_folded(&self, key: &str) -> bool {
+        self.sidebar_folded.iter().any(|k| k == key)
+    }
+
+    /// Folds a sidebar section shut, or opens a folded one again (a click on its heading).
+    pub(crate) fn toggle_sidebar_section(&mut self, key: &str) {
+        if self.sidebar_section_folded(key) {
+            self.sidebar_folded.retain(|k| k != key);
+        } else {
+            self.sidebar_folded.push(key.to_string());
+        }
+    }
+
     /// Keep a user's existing single sidebar width when first enabling the separate Explorer width.
     pub(crate) fn sidebar_width_for_explorer_look(&self) -> f32 {
         self.explorer_sidebar_width.unwrap_or_else(|| {
@@ -2205,6 +2340,22 @@ impl Settings {
         self.windows_preview_icons.unwrap_or(self.windows_placeholder_icons)
     }
 
+    /// Toggles `dock_backdrop_always`; turning it on while `dock_maximized_backdrop` is `Off` automatically selects `MergeBar`
+    /// in the same write so the full-width bar activates immediately (issue 984).
+    pub fn set_dock_backdrop_always(&mut self, on: bool) {
+        self.dock_backdrop_always = on;
+        if on && !self.dock_maximized_backdrop.is_on() {
+            self.dock_maximized_backdrop = DockMaximizedBackdrop::MergeBar;
+        }
+    }
+
+    /// Sets `dock_maximized_backdrop`, refusing `Off` while `dock_backdrop_always` is on.
+    pub fn set_dock_maximized_backdrop(&mut self, mode: DockMaximizedBackdrop) {
+        if mode.allowed_when_always(self.dock_backdrop_always) {
+            self.dock_maximized_backdrop = mode;
+        }
+    }
+
     /// For "Import settings".
     pub fn parse_lenient_pub(text: &str) -> Result<Settings, toml::de::Error> {
         Self::parse_lenient(text)
@@ -2218,7 +2369,7 @@ impl Settings {
         crate::aliases::set(self.folder_aliases.clone());
         crate::quick_search::set_include_hidden(self.show_hidden);
         rf_win::openrules::set(self.open_rules.clone());
-        rf_win::shell::set_terminal(&self.terminal_path);
+        rf_win::shell::set_terminal(&self.terminal_path, &self.terminal_profile);
         rf_win::git_program::set(&self.git_path);
         rf_win::drives::set_hidden(rf_win::drives::mask_of_letters(&self.hidden_drives));
         // (a text that is no colour is no colour: Windows' accent)
@@ -2560,6 +2711,26 @@ show_hidden = true").unwrap();
         assert!(odd.show_hidden);
     }
 
+    /// A click on a sidebar section's heading folds it, a second click opens it; the other sections stay as they were, and the
+    /// state survives the settings file. A file from before folding has every section open and gains no key until one is folded.
+    #[test]
+    fn a_sidebar_section_folds_and_opens_again_and_is_kept() {
+        let mut s = Settings::default();
+        assert!(!s.sidebar_section_folded("drives"), "every section starts open");
+        assert!(!toml::to_string_pretty(&s).unwrap().contains("sidebar_folded"), "default settings must not gain keys");
+        s.toggle_sidebar_section("drives");
+        s.toggle_sidebar_section("tags");
+        assert!(s.sidebar_section_folded("drives") && s.sidebar_section_folded("tags"));
+        assert!(!s.sidebar_section_folded("pinned"), "folding one section leaves the others open");
+        let back: Settings = toml::from_str(&toml::to_string_pretty(&s).unwrap()).unwrap();
+        assert!(back.sidebar_section_folded("drives") && back.sidebar_section_folded("tags"), "kept across a restart");
+        s.toggle_sidebar_section("drives");
+        assert!(!s.sidebar_section_folded("drives"), "a second click opens it again");
+        assert_eq!(s.sidebar_folded, ["tags"], "opened, it leaves nothing behind");
+        let old: Settings = toml::from_str("sidebar_hidden = [\"network\"]").unwrap();
+        assert!(old.sidebar_folded.is_empty());
+    }
+
     #[test]
     fn menu_prefs_default_to_true() {
         use crate::settings::MenuPrefs;
@@ -2655,6 +2826,19 @@ mod lenient_tests {
         assert!(back.windows_file_explorer_theme);
         assert_eq!(back.explorer_sidebar_width, Some(410.));
         assert_eq!(back.sidebar_width_for_explorer_look(), 410.);
+    }
+
+    #[test]
+    fn user_folders_section_defaults_off_and_round_trips() {
+        assert!(!Settings::default().sidebar_user_folders);
+        assert!(!Settings::parse_lenient("theme = \"dark\"\n").unwrap().sidebar_user_folders, "older settings files omit the new option");
+        let on = Settings { sidebar_user_folders: true, ..Default::default() };
+        let text = toml::to_string_pretty(&on).unwrap();
+        assert!(text.contains("sidebar_user_folders = true"));
+        let back = Settings::parse_lenient(&text).unwrap();
+        assert!(back.sidebar_user_folders);
+        // the section is a switch of its own: the pins are not touched
+        assert_eq!(back.pinned, Settings::default().pinned);
     }
 
     #[test]
@@ -2802,6 +2986,24 @@ theme = \"dark\"
         assert!(split_text.contains("windows_preview_icons = false"), "{split_text}");
         let split_back = Settings::parse_lenient(&split_text).unwrap();
         assert_eq!((split_back.windows_placeholder_icons, split_back.windows_preview_icons), (P::Folders, Some(P::Off)));
+    }
+
+    #[test]
+    fn statusbar_media_duration_defaults_off_and_round_trips() {
+        assert!(!Settings::default().statusbar_media_duration);
+
+        let empty: Settings = toml::from_str("").unwrap();
+        assert!(!empty.statusbar_media_duration);
+
+        let legacy = Settings::parse_lenient("theme = \"dark\"\n").unwrap();
+        assert!(!legacy.statusbar_media_duration);
+
+        let on = Settings { statusbar_media_duration: true, ..Default::default() };
+        let text = toml::to_string_pretty(&on).unwrap();
+        let back: Settings = toml::from_str(&text).unwrap();
+        assert!(back.statusbar_media_duration);
+        let lenient_back = Settings::parse_lenient(&text).unwrap();
+        assert!(lenient_back.statusbar_media_duration);
     }
 }
 
@@ -2977,6 +3179,68 @@ dock_own_notifications = 3
         assert_eq!(back.dock_weather_city, "Erzincan");
         assert_eq!(back.dock_position, DockPosition::Right);
         assert_eq!(back.dock_position.edge(), rf_win::dock::layout::DockEdge::Right);
+        assert_eq!(Settings::default().dock_maximized_backdrop, super::DockMaximizedBackdrop::Off);
+        assert!(!Settings::default().dock_backdrop_always);
+        assert!(!super::DockMaximizedBackdrop::Off.is_on());
+        assert!(!super::DockMaximizedBackdrop::Off.needs_maximized_watch(false));
+        assert!(!super::DockMaximizedBackdrop::Off.needs_maximized_watch(true));
+        for mode in [
+            super::DockMaximizedBackdrop::MergeBar,
+            super::DockMaximizedBackdrop::Blur,
+            super::DockMaximizedBackdrop::Solid,
+        ] {
+            assert!(mode.is_on());
+            assert!(mode.needs_maximized_watch(false));
+            assert!(!mode.needs_maximized_watch(true));
+            for always in [false, true] {
+                let m = Settings { dock_maximized_backdrop: mode, dock_backdrop_always: always, ..Default::default() };
+                let back_m = Settings::parse_lenient(&toml::to_string_pretty(&m).unwrap()).unwrap();
+                assert_eq!(back_m.dock_maximized_backdrop, mode);
+                assert_eq!(back_m.dock_backdrop_always, always);
+            }
+        }
+        assert!(!Settings::parse_lenient("theme = \"dark\"\n").unwrap().dock_backdrop_always);
+        assert!(!Settings::parse_lenient("dock_backdrop_always = \"yes\"\n").unwrap().dock_backdrop_always);
+        let removed = Settings::parse_lenient("dock_maximized_backdrop = \"always_bar\"\nshow_hidden = true\n").unwrap();
+        assert_eq!(removed.dock_maximized_backdrop, super::DockMaximizedBackdrop::Off);
+        assert!(removed.show_hidden);
+    }
+
+    #[test]
+    fn dock_backdrop_always_activates_merge_bar_and_blocks_off() {
+        use super::DockMaximizedBackdrop::{Blur, MergeBar, Off, Solid};
+
+        assert!(Off.allowed_when_always(false));
+        assert!(!Off.allowed_when_always(true));
+        for mode in [MergeBar, Blur, Solid] {
+            assert!(mode.allowed_when_always(false));
+            assert!(mode.allowed_when_always(true));
+        }
+
+        let mut s = Settings::default();
+        assert_eq!((s.dock_maximized_backdrop, s.dock_backdrop_always), (Off, false));
+        s.set_dock_backdrop_always(true);
+        assert_eq!((s.dock_maximized_backdrop, s.dock_backdrop_always), (MergeBar, true));
+
+        for mode in [Blur, Solid] {
+            let mut s = Settings { dock_maximized_backdrop: mode, dock_backdrop_always: false, ..Default::default() };
+            s.set_dock_backdrop_always(true);
+            assert_eq!((s.dock_maximized_backdrop, s.dock_backdrop_always), (mode, true));
+            s.set_dock_backdrop_always(false);
+            assert_eq!((s.dock_maximized_backdrop, s.dock_backdrop_always), (mode, false));
+        }
+
+        let mut s = Settings { dock_maximized_backdrop: MergeBar, dock_backdrop_always: true, ..Default::default() };
+        s.set_dock_maximized_backdrop(Off);
+        assert_eq!(s.dock_maximized_backdrop, MergeBar);
+        for mode in [Blur, Solid, MergeBar] {
+            s.set_dock_maximized_backdrop(mode);
+            assert_eq!(s.dock_maximized_backdrop, mode);
+        }
+        s.set_dock_backdrop_always(false);
+        assert_eq!(s.dock_maximized_backdrop, MergeBar);
+        s.set_dock_maximized_backdrop(Off);
+        assert_eq!(s.dock_maximized_backdrop, Off);
     }
 
     #[test]

@@ -982,6 +982,11 @@ impl PropsView {
         .detach();
     }
 
+    /// Items inside an archive: Windows has no file to show (issue 1271), so its Properties link is not offered.
+    fn in_archive(&self) -> bool {
+        self.paths.iter().any(|p| crate::archive_view::split_inside(p).is_some())
+    }
+
     fn windows_properties(&self) {
         let paths = self.paths.clone();
         rf_win::sta::run(move |hwnd| {
@@ -1200,7 +1205,7 @@ impl PropsView {
         }
         out.push(
             link_button(p, "win-props", L::ExternalLink, t!("Windows özellikleri (önceki sürümler ve diğerleri)…"))
-                .on_click(cx.listener(|v, _, _, _| v.windows_properties()))
+                .when(self.in_archive(), |d| d.hidden()).on_click(cx.listener(|v, _, _, _| v.windows_properties()))
                 .into_any_element(),
         );
         out
@@ -1340,7 +1345,7 @@ impl PropsView {
         }
         out.push(
             link_button(p, "win-props", L::ExternalLink, t!("Windows özellikleri (araçlar, donanım, kota)…"))
-                .on_click(cx.listener(|v, _, _, _| v.windows_properties()))
+                .when(self.in_archive(), |d| d.hidden()).on_click(cx.listener(|v, _, _, _| v.windows_properties()))
                 .into_any_element(),
         );
         out
@@ -1672,7 +1677,7 @@ impl PropsView {
     }
 
     fn win_props_link(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
-        link_button(p, "win-props2", L::ExternalLink, t!("Windows özellikleri…")).on_click(cx.listener(|v, _, _, _| v.windows_properties())).into_any_element()
+        link_button(p, "win-props2", L::ExternalLink, t!("Windows özellikleri…")).when(self.in_archive(), |d| d.hidden()).on_click(cx.listener(|v, _, _, _| v.windows_properties())).into_any_element()
     }
 
     fn render_details(&self, p: &Palette) -> Vec<AnyElement> {
@@ -1883,6 +1888,12 @@ impl PropsView {
 /// Everything the window shows about one item, read on a background thread.
 fn load_one(p: &Path) -> Loaded {
     let mut l = Loaded::default();
+    // an item inside an archive has no file of its own: what the archive says about it (size, dates), nothing read from the disk
+    // (issue 1271: an error in a zip, an empty window in a 7z)
+    if let Some((archive, inner)) = crate::archive_view::split_inside(p) {
+        l.info = Some(archive_item_info(&archive, &inner));
+        return l;
+    }
     let info = rf_win::fileinfo::info(p).map_err(|e| e.to_string());
     let is_dir = info.as_ref().is_ok_and(|i| i.is_dir);
     let is_file = info.as_ref().is_ok_and(|i| !i.is_dir);
@@ -1928,6 +1939,24 @@ fn load_one(p: &Path) -> Loaded {
     }
     l.info = Some(info);
     l
+}
+
+/// The Properties of `inner` in `archive`, from the archive's own listing of the folder that holds it.
+fn archive_item_info(archive: &Path, inner: &Path) -> Result<Info, String> {
+    let parent = inner.parent().unwrap_or(Path::new(""));
+    let name = inner.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let entries = crate::archive_view::list_inside(archive, parent).map_err(|e| e.to_string())?;
+    let e = entries.into_iter().find(|e| *e.name == *name).ok_or_else(|| t!("Arşivde bulunamadı").to_string())?;
+    Ok(Info {
+        is_dir: e.is_dir(),
+        size: e.size,
+        size_on_disk: None,
+        created_ms: e.created_ms,
+        modified_ms: e.modified_ms,
+        accessed_ms: 0,
+        attrs: 0,
+        opens_with: None,
+    })
 }
 
 /// WinVerifyTrust's reason (English, from rf_win::signature) in the UI language.
@@ -2177,7 +2206,7 @@ impl Render for PropsView {
             }
         }
         let title = match (self.single(), &self.drive) {
-            (_, Some(d)) => format!("{} — {}", d.display_name(), t!("Özellikler")),
+            (_, Some(d)) => format!("{} — {}", crate::places::drive_name(d), t!("Özellikler")),
             (Some(path), None) => format!("{} — {}", file_name(path), t!("Özellikler")),
             (None, None) => format!("{} — {}", crate::i18n::items(self.paths.len()), t!("Özellikler")),
         };
@@ -2199,7 +2228,7 @@ impl Render for PropsView {
             (None, None) => Icon::new(if self.paths.len() > 1 { L::Files } else { L::File }).size(px(40.)).text_color(p.text_secondary).into_any_element(),
         };
         let name: AnyElement = match (&self.name, &self.drive) {
-            (_, Some(d)) => div().flex_1().min_w_0().text_base().font_weight(FontWeight::SEMIBOLD).child(d.display_name()).into_any_element(),
+            (_, Some(d)) => div().flex_1().min_w_0().text_base().font_weight(FontWeight::SEMIBOLD).child(crate::places::drive_name(d)).into_any_element(),
             (Some(n), None) => text_field(&p, n),
             (None, None) => div().flex_1().min_w_0().text_base().font_weight(FontWeight::SEMIBOLD).child(crate::i18n::items(self.paths.len())).into_any_element(),
         };

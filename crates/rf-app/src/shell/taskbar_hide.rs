@@ -96,6 +96,8 @@ pub fn in_force(cx: &App) -> bool {
 
 struct Hiding {
     hider: TaskbarHider,
+    /// `shell_taskbar_fully_hidden` as it was last applied.
+    fully_hidden: bool,
 }
 
 impl Global for Hiding {}
@@ -139,8 +141,21 @@ pub fn on_settings(cx: &mut App) {
             STALE_LOOKED.store(true, Ordering::SeqCst);
             stale_check();
         }
-        Action::Nothing => {}
+        Action::Nothing => follow_fully_hidden(cx),
     }
+}
+
+/// `shell_taskbar_fully_hidden` changed while the hide runs: Explorer's auto-hide is given back to the user, or turned on again.
+fn follow_fully_hidden(cx: &mut App) {
+    let now = cx.try_global::<Settings>().is_some_and(|s| s.shell_taskbar_fully_hidden);
+    if !cx.has_global::<Hiding>() || cx.global::<Hiding>().fully_hidden == now {
+        return;
+    }
+    cx.global_mut::<Hiding>().fully_hidden = now;
+    let Some(dir) = state_dir() else { return };
+    let _ = std::thread::Builder::new().name("taskbar-autohide".into()).spawn(move || {
+        if now { rf_win::taskbar_autohide::release(&dir) } else { rf_win::taskbar_autohide::engage(&dir) }
+    });
 }
 
 fn state_dir() -> Option<std::path::PathBuf> {
@@ -184,8 +199,13 @@ fn start(cx: &mut App) {
     // the next sign-in the taskbar is out of sight before rustyfiles has started, and a taskbar that hides itself reserves no strip,
     // so the dock's bands can be what Explorer itself keeps (`rf_shellguard::tbctl`, `explorer_keeps_bands`): the work areas are then
     // Explorer's own arithmetic and nothing of ours can be taken back.
-    let dir = state_dir.clone();
-    let _ = std::thread::Builder::new().name("taskbar-autohide".into()).spawn(move || rf_win::taskbar_autohide::engage(&dir));
+    // With `shell_taskbar_fully_hidden` the auto-hide is left alone (the taskbar then never slides up at the screen's edge); the
+    // dock's band is then the work area the host sets itself, as before 1.0.7, and if the user's own auto-hide is on it stays on.
+    let fully_hidden = cx.try_global::<Settings>().is_some_and(|s| s.shell_taskbar_fully_hidden);
+    if !fully_hidden {
+        let dir = state_dir.clone();
+        let _ = std::thread::Builder::new().name("taskbar-autohide".into()).spawn(move || rf_win::taskbar_autohide::engage(&dir));
+    }
     let cfg = Config { state_dir, guard_exe: taskbar_hide::guard_next_to_exe(), band_px: band.flatten(), band_known: band.is_some() };
     match TaskbarHider::start_on(cfg, crate::dock::dock_edge(cx)) {
         Ok(hider) => {
@@ -194,7 +214,7 @@ fn start(cx: &mut App) {
             if !others.is_empty() {
                 hider.set_other_bands(others);
             }
-            cx.set_global(Hiding { hider });
+            cx.set_global(Hiding { hider, fully_hidden });
             crate::dock::parts_status::note(Part::Taskbar, None);
         }
         Err(e) => {
@@ -225,7 +245,7 @@ pub fn fault(cx: &App) -> Option<taskbar_hide::Fault> {
 /// The setting went off: the taskbar comes back, off the interface thread.
 fn turn_off(cx: &mut App) {
     crate::dock::parts_status::note(Part::Taskbar, None);
-    let Hiding { hider } = cx.remove_global::<Hiding>();
+    let Hiding { hider, .. } = cx.remove_global::<Hiding>();
     hider.set_wanted(false);
     let dir = state_dir();
     std::thread::spawn(move || {
@@ -259,7 +279,7 @@ pub fn stop(cx: &mut App) {
     if !cx.has_global::<Hiding>() {
         return;
     }
-    let Hiding { hider } = cx.remove_global::<Hiding>();
+    let Hiding { hider, .. } = cx.remove_global::<Hiding>();
     hider.stop(Duration::from_secs(3));
 }
 

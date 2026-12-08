@@ -1,4 +1,13 @@
 {
+"Rename with a slow second click": "慢速再次点按以重命名",
+"A click on the name of the item already selected starts renaming it, as in Finder.": "点按已选中项目的名称即可开始重命名，与 Finder 相同。",
+"Torrents and magnet links are downloaded with HyperDownload": "种子和磁力链接使用 HyperDownload 下载",
+"HyperDownload is a free add-on of rustyfiles. Install it in Settings › Add-ons, then open the link again.": "HyperDownload 是 rustyfiles 的免费附加组件。请在“设置 › 附加组件”中安装，然后重新打开链接。",
+"Open Add-ons": "打开附加组件",
+"“%@” can’t be moved to the Trash because its volume doesn’t have one.": "“%@”无法移到废纸篓，因为它所在的宗卷没有废纸篓。",
+"%lld items can’t be moved to the Trash because their volume doesn’t have one.": "%lld 个项目无法移到废纸篓，因为它们所在的宗卷没有废纸篓。",
+"Do you want to delete them immediately? This can’t be undone.": "要立即删除它们吗？此操作无法撤销。",
+"Delete Immediately": "立即删除",
 "Terminal button on tabs": "标签页上的终端按钮",
 "A button on each folder tab that opens a terminal in that folder.": "每个文件夹标签页上的按钮，用于在该文件夹中打开终端。",
 "rustyfiles' icon in the Dock, while it runs. It stays after updates.": "rustyfiles 运行时在程序坞中的图标。更新后仍会保留。",

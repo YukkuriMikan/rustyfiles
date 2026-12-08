@@ -86,7 +86,10 @@ pub enum DnsOwner {
     Other,
 }
 
-/// The public name servers people set by hand, by their operators.
+/// The public name servers people set by hand, by their operators. The addresses added on 2026-12-08 were each read on the operator's
+/// own page (Cloudflare, Google, Quad9, AdGuard, Yandex, Control D, CleanBrowsing, DNS.SB, DNS4EU, Quad101, AliDNS, DNSPod, Comodo, CIRA);
+/// Mullvad's public DNS ended on 2026-11-02 and is not here. Internet providers' own servers are mostly handed out by the modem and not
+/// published, so they are not listed (Türk Telekom's, NextDNS's and OpenDNS's IPv6 were here before and stay).
 pub fn known_resolver(ip: &std::net::IpAddr) -> Option<&'static str> {
     use std::net::IpAddr;
     match ip {
@@ -95,19 +98,35 @@ pub fn known_resolver(ip: &std::net::IpAddr) -> Option<&'static str> {
             [8, 8, 8, 8] | [8, 8, 4, 4] => Some("Google"),
             [9, 9, 9, 9..=11] | [149, 112, 112, 9..=11] | [149, 112, 112, 112] => Some("Quad9"),
             [208, 67, 222, 222 | 123] | [208, 67, 220, 220 | 123] => Some("OpenDNS"),
-            [94, 140, 14, 14..=15] | [94, 140, 15, 15..=16] => Some("AdGuard"),
+            [94, 140, 14, 14 | 15 | 140 | 141] | [94, 140, 15, 15 | 16] => Some("AdGuard"),
             [77, 88, 8, 1 | 8 | 2 | 88 | 3 | 7] => Some("Yandex"),
             [45, 90, 28 | 30, _] => Some("NextDNS"),
             [76, 76, 2 | 10, _] => Some("Control D"),
+            [185, 228, 168, 168 | 10 | 9] | [185, 228, 169, 168 | 11 | 9] => Some("CleanBrowsing"),
+            [185, 222, 222, 222] | [45, 11, 45, 11] => Some("DNS.SB"),
+            [86, 54, 11, 1 | 201 | 12 | 212 | 13 | 213 | 11 | 211 | 100 | 200] => Some("DNS4EU"),
+            [101, 101, 101, 101] | [101, 102, 103, 104] => Some("Quad101"),
+            [223, 5, 5, 5] | [223, 6, 6, 6] => Some("AliDNS"),
+            [119, 29, 29, 29] => Some("DNSPod"),
+            [8, 26, 56, 26] | [8, 20, 247, 20] => Some("Comodo"),
+            [149, 112, 121 | 122, 10 | 20 | 30] => Some("CIRA Canadian Shield"),
             [195, 175, 39, 39 | 40 | 49 | 50] => Some("Türk Telekom"),
             _ => None,
         },
         IpAddr::V6(v6) => match v6.segments() {
             [0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1111 | 0x1001 | 0x1112 | 0x1002 | 0x1113 | 0x1003] => Some("Cloudflare"),
             [0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888 | 0x8844] => Some("Google"),
-            [0x2620, 0xfe, 0, 0, 0, 0, 0, 0xfe | 0x9 | 0x10 | 0x11] => Some("Quad9"),
+            [0x2620, 0xfe, 0, 0, 0, 0, 0, 0xfe | 0x9 | 0x10 | 0x11] | [0x2620, 0xfe, 0, 0, 0, 0, 0xfe, 0x10 | 0x11] => Some("Quad9"),
             [0x2620, 0x119, 0x35 | 0x53, 0, 0, 0, 0, 0x35 | 0x53] => Some("OpenDNS"),
-            [0x2a10, 0x50c0, 0, 0, 0, 0, 0xad1 | 0xad2, 0xff] => Some("AdGuard"),
+            [0x2a10, 0x50c0, 0, 0, 0, 0, 0xad1 | 0xad2 | 0x1 | 0x2 | 0xbad1 | 0xbad2, 0xff] => Some("AdGuard"),
+            [0x2a02, 0x6b8, 0, 0 | 1, 0, 0, 0xfeed, 0xff | 0xbad | 0xa11] => Some("Yandex"),
+            [0x2606, 0x1a40, 0 | 1, 0, 0, 0, 0, 0..=5] => Some("Control D"),
+            [0x2a0d, 0x2a00, 1 | 2, 0, 0, 0, 0, 0..=2] => Some("CleanBrowsing"),
+            [0x2a09 | 0x2a11, 0, 0, 0, 0, 0, 0, 0] => Some("DNS.SB"),
+            [0x2a13, 0x1001, 0, 0, 0x86, 0x54, 0x11, 0x1 | 0x201 | 0x12 | 0x212 | 0x13 | 0x213 | 0x11 | 0x211 | 0x100 | 0x200] => Some("DNS4EU"),
+            [0x2001, 0xde4, 0, 0, 0, 0, 0, 0x101 | 0x102] => Some("Quad101"),
+            [0x2400, 0x3200, 0 | 0xbaba, 0, 0, 0, 0, 1] => Some("AliDNS"),
+            [0x2620, 0x10a, 0x80bb | 0x80bc, 0, 0, 0, 0, 0x10 | 0x20 | 0x30] => Some("CIRA Canadian Shield"),
             _ => None,
         },
     }
@@ -154,6 +173,8 @@ pub enum NetworkGlyph {
     WiFi(u8),
     /// Connected through something else.
     Other,
+    /// Connected, but the connection reaches the local network only (issue 1325).
+    NoInternet,
 }
 
 pub fn glyph(s: &NetworkSnapshot) -> NetworkGlyph {
@@ -162,6 +183,7 @@ pub fn glyph(s: &NetworkSnapshot) -> NetworkGlyph {
     }
     match &s.link {
         Link::Disconnected => NetworkGlyph::Off,
+        _ if s.reach == Reach::Local => NetworkGlyph::NoInternet,
         Link::Ethernet => NetworkGlyph::Ethernet,
         Link::WiFi { bars, .. } => NetworkGlyph::WiFi(wifi_steps(*bars)),
         Link::Cellular | Link::Other => NetworkGlyph::Other,
@@ -403,6 +425,33 @@ fn link_of(p: &ConnectionProfile) -> Link {
 mod tests {
     use super::*;
 
+    /// Addresses as each operator's own page gives them (2026-12-08), and two that belong to no one listed.
+    #[test]
+    fn known_resolvers_by_their_published_addresses() {
+        let name = |s: &str| known_resolver(&s.parse().unwrap());
+        assert_eq!(name("94.140.14.140"), Some("AdGuard"));
+        assert_eq!(name("2a10:50c0::bad1:ff"), Some("AdGuard"));
+        assert_eq!(name("2a02:6b8:0:1::feed:a11"), Some("Yandex"));
+        assert_eq!(name("2620:fe::fe:11"), Some("Quad9"));
+        assert_eq!(name("2606:1a40:1::2"), Some("Control D"));
+        assert_eq!(name("185.228.169.11"), Some("CleanBrowsing"));
+        assert_eq!(name("2a0d:2a00:2::1"), Some("CleanBrowsing"));
+        assert_eq!(name("45.11.45.11"), Some("DNS.SB"));
+        assert_eq!(name("2a11::"), Some("DNS.SB"));
+        assert_eq!(name("86.54.11.213"), Some("DNS4EU"));
+        assert_eq!(name("2a13:1001::86:54:11:201"), Some("DNS4EU"));
+        assert_eq!(name("101.102.103.104"), Some("Quad101"));
+        assert_eq!(name("2001:de4::102"), Some("Quad101"));
+        assert_eq!(name("223.6.6.6"), Some("AliDNS"));
+        assert_eq!(name("2400:3200:baba::1"), Some("AliDNS"));
+        assert_eq!(name("119.29.29.29"), Some("DNSPod"));
+        assert_eq!(name("8.20.247.20"), Some("Comodo"));
+        assert_eq!(name("149.112.122.30"), Some("CIRA Canadian Shield"));
+        assert_eq!(name("2620:10a:80bc::20"), Some("CIRA Canadian Shield"));
+        assert_eq!(name("192.168.1.1"), None);
+        assert_eq!(name("2a10:50c0::ad3:ff"), None);
+    }
+
     fn snap(link: Link) -> NetworkSnapshot {
         NetworkSnapshot { available: true, link, reach: Reach::Internet, ..Default::default() }
     }
@@ -468,6 +517,12 @@ mod tests {
         assert_eq!(glyph(&snap(Link::WiFi { name: "x".into(), bars: 0 })), NetworkGlyph::WiFi(0));
         assert_eq!(glyph(&snap(Link::Cellular)), NetworkGlyph::Other);
         assert_eq!(glyph(&snap(Link::Other)), NetworkGlyph::Other);
+        // issue 1325: connected, but Windows says the connection reaches the local network only: the symbol says so, as Windows'
+        // own does (the network panel already wrote "No internet", the island's symbol did not change)
+        let local = |link| NetworkSnapshot { reach: Reach::Local, ..snap(link) };
+        assert_eq!(glyph(&local(Link::WiFi { name: "x".into(), bars: 5 })), NetworkGlyph::NoInternet);
+        assert_eq!(glyph(&local(Link::Ethernet)), NetworkGlyph::NoInternet);
+        assert_eq!(glyph(&local(Link::Disconnected)), NetworkGlyph::Off);
     }
 
     #[test]

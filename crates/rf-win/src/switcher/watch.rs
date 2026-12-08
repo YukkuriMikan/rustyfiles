@@ -31,6 +31,15 @@ pub struct Look {
 /// Whether to close. `hooked`: the keys come from the host's keyboard hook, so the switcher's window is not expected to be in front
 /// at all and only a click outside puts it away (the host closes it on Alt's release, Escape and so on).
 pub fn should_dismiss(look: &Look, hooked: bool) -> bool {
+    should_dismiss_for(look, hooked, false)
+}
+
+/// Like [`should_dismiss`], while `held_by_menu` keeps the switcher open (its own context menu popup has the foreground, or a
+/// window move is in flight).
+pub fn should_dismiss_for(look: &Look, hooked: bool, held_by_menu: bool) -> bool {
+    if held_by_menu {
+        return false;
+    }
     let outside = look.cursor.is_some_and(|c| panel::outside_click(look.was_down, look.down, c, look.rect, Rect::default()));
     outside || (!hooked && panel::lost_foreground(look.hwnd, look.foreground, look.been_front, look.since_open_ms))
 }
@@ -101,5 +110,14 @@ mod tests {
     fn with_the_hooks_keys_the_foreground_is_not_the_switchers_business() {
         let elsewhere = Look { foreground: OTHER, been_front: false, since_open_ms: 60_000, ..look() };
         assert!(!should_dismiss(&elsewhere, true));
+    }
+
+    #[test]
+    fn an_open_context_menu_holds_the_switcher_open() {
+        let outside = Look { down: true, cursor: Some((50, 50)), foreground: OTHER, ..look() };
+        assert!(!should_dismiss_for(&outside, false, true));
+        assert!(!should_dismiss_for(&outside, true, true));
+        assert!(should_dismiss_for(&outside, false, false));
+        assert!(should_dismiss_for(&outside, true, false));
     }
 }

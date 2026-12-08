@@ -1,4 +1,13 @@
 {
+"Rename with a slow second click": "धीमे दूसरे क्लिक से नाम बदलें",
+"A click on the name of the item already selected starts renaming it, as in Finder.": "पहले से चुने आइटम के नाम पर क्लिक करने से उसका नाम बदलना शुरू होता है, जैसे Finder में।",
+"Torrents and magnet links are downloaded with HyperDownload": "टॉरेंट और मैग्नेट लिंक HyperDownload से डाउनलोड होते हैं",
+"HyperDownload is a free add-on of rustyfiles. Install it in Settings › Add-ons, then open the link again.": "HyperDownload, rustyfiles का एक मुफ़्त ऐड-ऑन है। इसे सेटिंग्स › ऐड-ऑन में इंस्टॉल करें, फिर लिंक दोबारा खोलें।",
+"Open Add-ons": "ऐड-ऑन खोलें",
+"“%@” can’t be moved to the Trash because its volume doesn’t have one.": "“%@” को ट्रैश में नहीं ले जाया जा सकता क्योंकि उसके वॉल्यूम में ट्रैश नहीं है।",
+"%lld items can’t be moved to the Trash because their volume doesn’t have one.": "%lld आइटम को ट्रैश में नहीं ले जाया जा सकता क्योंकि उनके वॉल्यूम में ट्रैश नहीं है।",
+"Do you want to delete them immediately? This can’t be undone.": "क्या आप उन्हें तुरंत हटाना चाहते हैं? इसे पूर्ववत नहीं किया जा सकता।",
+"Delete Immediately": "तुरंत हटाएँ",
 "Package Folder Extensions": "पैकेज फ़ोल्डर एक्सटेंशन",
 "Add Package Extension": "पैकेज एक्सटेंशन जोड़ें",
 "Edit Package Extension": "पैकेज एक्सटेंशन संपादित करें",

@@ -88,6 +88,39 @@ fn size_of(p: &Path) -> u64 {
     total
 }
 
+/// [`size_of`] with a folder's subfolders shared among a few threads (20 subfolders of 1,000 files: 4.5 ms on one thread, 2.1 ms
+/// on eight).
+fn size_of_parallel(p: &Path) -> u64 {
+    let Ok(m) = std::fs::symlink_metadata(p) else { return 0 };
+    if !m.is_dir() {
+        return m.len();
+    }
+    if is_reparse(p) {
+        return 0;
+    }
+    let Ok(rd) = std::fs::read_dir(p) else { return 0 };
+    let mut total = 0;
+    let mut dirs = Vec::new();
+    for e in rd.flatten() {
+        let Ok(m) = e.metadata() else { continue };
+        if m.is_dir() && !m.file_type().is_symlink() {
+            dirs.push(e.path());
+        } else {
+            total += m.len();
+        }
+    }
+    let threads = std::thread::available_parallelism().map_or(2, |n| n.get()).min(8).min(dirs.len());
+    if threads <= 1 {
+        return total + dirs.iter().map(|d| size_of(d)).sum::<u64>();
+    }
+    let groups: Vec<&[PathBuf]> = dirs.chunks(dirs.len().div_ceil(threads)).collect();
+    total
+        + std::thread::scope(|s| {
+            let handles: Vec<_> = groups.into_iter().map(|g| s.spawn(move || g.iter().map(|d| size_of(d)).sum::<u64>())).collect();
+            handles.into_iter().map(|h| h.join().unwrap_or(0)).sum::<u64>()
+        })
+}
+
 /// `X:\` of a plain drive-letter path, `None` for anything else (a share, a device path).
 fn drive_root(p: &Path) -> Option<String> {
     let s = p.to_string_lossy();
@@ -128,7 +161,7 @@ pub fn check_selection(paths: Vec<PathBuf>) -> RecycleSelection {
         unsafe { GetVolumePathNameW(PCWSTR(parent.as_ptr()), &mut mount) }.ok()?;
         let mount = crate::wide::from_wide(&mount);
         if !mount.strip_prefix(r"\\?\").unwrap_or(&mount).eq_ignore_ascii_case(&root) { return None; }
-        Some((root, limit, size_of(p)))
+        Some((root, limit, size_of_parallel(p)))
     })
 }
 
@@ -158,6 +191,23 @@ fn classify_selection(paths: Vec<PathBuf>, mut measure: impl FnMut(&Path) -> Opt
     }
     let exceeded = groups.into_iter().map(|(root, (total, limit))| (root, total, limit)).collect();
     RecycleSelection { recyclable, oversized, exceeded, sizes }
+}
+
+/// Bytes in the bin folder `bin` (this user's on one drive), from its records: each `$I` file gives the size of its item at byte 8,
+/// as Windows writes it and reads it back (40.5 GB here, 123 KB from Windows' own count). `None` when the folder can't be read.
+fn held_in(bin: &Path) -> Option<u64> {
+    use std::io::Read;
+    let mut total = 0u64;
+    for e in std::fs::read_dir(bin).ok()?.flatten() {
+        if !e.file_name().to_string_lossy().starts_with("$I") {
+            continue;
+        }
+        let mut head = [0u8; 16];
+        if std::fs::File::open(e.path()).and_then(|mut f| f.read_exact(&mut head)).is_ok() {
+            total += u64::from_le_bytes(head[8..16].try_into().unwrap());
+        }
+    }
+    Some(total)
 }
 
 /// Bytes already in the bin of the drive `root`.
@@ -219,9 +269,12 @@ pub fn recycle_measured(paths: &[PathBuf], tracker: &Arc<Tracker>, measured: &Ha
     if paths.iter().any(|p| p.to_string_lossy().to_lowercase().starts_with(&bin_lower) || p.parent().is_none()) {
         return all();
     }
-    let sizes: Vec<u64> = paths.iter().map(|p| measured.get(p).copied().unwrap_or_else(|| size_of(p))).collect();
+    // The items' sizes (a walk of every file under them, on a few threads) and what the bin already holds, read from its own
+    // records: Windows' count of it (SHQueryRecycleBinW) took 3 to 7 ms, the longest step before the first rename, which is when the
+    // items leave the folder (Arke's Recycle Bin race, 2026-12-08: 20,000 files in 18 ms against our 27)
+    let sizes: Vec<u64> = paths.iter().map(|p| measured.get(p).copied().unwrap_or_else(|| size_of_parallel(p))).collect();
     let settings = crate::organize::bin_settings(Path::new(&root));
-    let Some(already) = bin_size(&root) else { return all() };
+    let Some(already) = held_in(&bin).or_else(|| bin_size(&root)) else { return all() };
     if !crate::organize::bin_accepts(settings, sizes.iter().copied().fold(already, u64::saturating_add)) {
         return all();
     }
@@ -250,6 +303,27 @@ pub fn recycle_measured(paths: &[PathBuf], tracker: &Arc<Tracker>, measured: &Ha
         notify_bin();
     }
     rest
+}
+
+/// Whether Windows is sure not to put an item of `size` bytes in the Recycle Bin, with the drive's bin `settings` and
+/// whether the drive is a fixed one: the bin is switched off, the item is bigger than the bin's set maximum, or the drive
+/// has no bin (a network or removable drive). Windows then asks to delete it permanently. Only what is sure: a drive
+/// without a set maximum says nothing (issue 1442).
+pub fn bin_refuses(settings: crate::organize::BinSettings, fixed: bool, size: u64) -> bool {
+    !fixed || settings.disabled || settings.max_bytes.is_some_and(|max| size > max)
+}
+
+/// Whether Windows will not recycle at least one of `paths` (see [`bin_refuses`]). Reads the items' sizes: not for the
+/// interface thread.
+pub fn bin_refuses_any(paths: &[PathBuf]) -> bool {
+    paths.iter().any(|p| {
+        let fixed = crate::organize::on_fixed_drive(p);
+        if !fixed {
+            return true;
+        }
+        let settings = crate::organize::bin_settings(p);
+        settings.disabled || settings.max_bytes.is_some_and(|_| bin_refuses(settings, true, size_of(p)))
+    })
 }
 
 struct Done {
@@ -327,6 +401,46 @@ fn notify_gone(p: &Path, is_dir: bool) {
 
 #[cfg(test)]
 mod tests {
+    /// Arke's Recycle Bin race (2026-12-08): what the bin holds is read from its records, and a folder's size is walked on several
+    /// threads; both give what the slower ways gave.
+    #[test]
+    fn the_bin_and_the_items_are_measured_from_the_disk() {
+        let dir = std::env::temp_dir().join(format!("rf-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("$IABC123.txt"), super::info_bytes(1000, 0, r"C:\a.txt")).unwrap();
+        std::fs::write(dir.join("$IDEF456"), super::info_bytes(2500, 0, r"C:\b")).unwrap();
+        std::fs::write(dir.join("$RABC123.txt"), [0u8; 77]).unwrap();
+        assert_eq!(super::held_in(&dir), Some(3500), "the sizes the $I records give, not the $R items' own");
+        let tree = dir.join("tree");
+        for f in 0..5 {
+            let d = tree.join(format!("part {f}"));
+            std::fs::create_dir_all(d.join("deeper")).unwrap();
+            std::fs::write(d.join("a.bin"), vec![1u8; 100 + f]).unwrap();
+            std::fs::write(d.join("deeper").join("b.bin"), vec![1u8; 10]).unwrap();
+        }
+        std::fs::write(tree.join("top.bin"), [1u8; 7]).unwrap();
+        assert_eq!(super::size_of_parallel(&tree), super::size_of(&tree));
+        assert_eq!(super::size_of(&tree), 7 + (100 + 101 + 102 + 103 + 104) + 5 * 10);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Issue 1442: the card said "moving to the Recycle Bin" while Windows asked to delete an item permanently.
+    #[test]
+    fn bin_refuses_only_when_sure() {
+        use super::bin_refuses;
+        use crate::organize::BinSettings;
+        let gb = 1024 * 1024 * 1024;
+        let set = BinSettings { disabled: false, max_bytes: Some(10 * gb), drive_bytes: 500 * gb };
+        assert!(!bin_refuses(set, true, 2 * gb));
+        assert!(bin_refuses(set, true, 11 * gb));
+        assert!(bin_refuses(BinSettings { disabled: true, ..set }, true, 1));
+        // no bin on a network or removable drive
+        assert!(bin_refuses(set, false, 1));
+        // no set maximum: not sure, so nothing is said
+        assert!(!bin_refuses(BinSettings { max_bytes: None, ..set }, true, 400 * gb));
+    }
+
     /// Reddit, 2026-11-30: after the icon update the bin's state in the registry (which the desktop icon and "Empty Recycle Bin"
     /// follow) is what Windows' own count says: full when it holds something, empty when not.
     #[test]

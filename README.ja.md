@@ -21,6 +21,15 @@
   Rust でゼロから書かれ、Windows、そして今では macOS のためのものです。
 </p>
 
+<table align="center">
+  <tr>
+    <td align="center" width="25%"><h3>0.1 s</h3>100,000 ファイルのフォルダーを開くまで<br><sub>File Explorer: 1.15 秒</sub></td>
+    <td align="center" width="25%"><h3>17×</h3>10,000 個の小さいファイルのコピーが速い<br><sub>1.0 秒、File Explorer: 17 秒</sub></td>
+    <td align="center" width="25%"><h3>0.02 s</h3>20,000 ファイルをごみ箱へ送るまで<br><sub>Windows のエンジン: 2.3 秒</sub></td>
+    <td align="center" width="25%"><h3>10×</h3>公式の UnRAR より速い RAR<br><sub>自前のエンジン rarchive</sub></td>
+  </tr>
+</table>
+
 <p align="center">
   <a href="https://github.com/gelenmedya/rustyfiles/releases/latest"><img alt="最新バージョン" src="https://img.shields.io/github/v/release/gelenmedya/rustyfiles?label=download&labelColor=232326&color=ff6a1a"></a>
   <a href="https://github.com/gelenmedya/rustyfiles/releases"><img alt="ダウンロード数" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fgelenmedya%2Frustyfiles%2Fbadges%2Fdownloads.json"></a>
@@ -41,6 +50,10 @@
   <br>
   <sub>一人で開発しています。rustyfiles が毎日使うファイルマネージャーになったら、ぜひ支援をご検討ください。</sub>
 </p>
+
+> [!IMPORTANT]
+> **rustyfiles は、このリポジトリの [Releases](https://github.com/gelenmedya/rustyfiles/releases)、[rustyfiles.com](https://rustyfiles.com)（ここにリンクしています）、または [Scoop バケット](https://github.com/gelenmedya/scoop-rustyfiles) からだけ入手してください。**
+> インストール済みのものは Releases から自動で更新されます。rustyfiles.org などのサイトや、別のアカウントにあるこのリポジトリのコピーは私のものではなく、rustyfiles.org が提供したダウンロードは私たちのファイルではありませんでした。rustyfiles の誰も、インストールや修正のためにコマンドを PowerShell や「ファイル名を指定して実行」に貼り付けるよう求めることはありません。そうするコメントやメッセージはマルウェアです。GitHub は各リリースファイルの SHA-256 をファイルの横に表示し、すべてのリリースのノートは VirusTotal のスキャン結果で終わります。
 
 <p align="center">
   <a href="https://trendshift.io/repositories/346358?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-346358"><img alt="rustyfiles on Trendshift: repository of the day" src="https://trendshift.io/api/badge/trendshift/repositories/346358/daily" width="250" height="55"></a>
@@ -78,8 +91,8 @@
 
 <img alt="フォルダーを開く速さ: rustyfiles と File Explorer、Files、Arke、Sigma の比較" src="docs/readme/compare-speed.png" width="100%">
 
-100,000 ファイルのフォルダーは、rustyfiles がバックグラウンドで動いていれば（設定 › 詳細設定）105 ms、アプリのコールドスタートからでも 211 ms で開きます。
-File Explorer は 1.15 秒かかります。数値はアプリに組み込まれた速度テスト（設定 › 速度テスト）から取ったもので、お使いの PC でも確かめられます。
+100,000 ファイルのフォルダーは、rustyfiles がバックグラウンドで動いていれば（設定 › 詳細設定）101 ms、アプリのコールドスタートからでも 237 ms で開きます。
+File Explorer は 1.15 秒かかります。rustyfiles は、計測したすべてのファイルマネージャーの中で最速でした。Arke も含め、すべてのフォルダーで、コールドスタートからでもバックグラウンドで動いていても。数値はアプリに組み込まれた速度テスト（設定 › 速度テスト）から取ったもので、お使いの PC でも確かめられます。
 
 <details>
 <summary><b>すべての測定値と、その取り方</b></summary>
@@ -90,14 +103,14 @@ File Explorer は 1.15 秒かかります。数値はアプリに組み込まれ
 
 | フォルダー | rustyfiles（バックグラウンド） | rustyfiles（新規起動） | File Explorer | [Files](https://files.community)（バックグラウンド） | [Arke](https://github.com/Koimsurai/Arke)（バックグラウンド） | Arke（新規起動） | [Explorer++](https://explorerplusplus.com) | [Double Commander](https://doublecmd.sourceforge.io) |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|
-| 空のフォルダー | **57 ms** | 198 ms | 973 ms | 471 ms | 95 ms | 348 ms | 494 ms | 544 ms |
-| 1,000 ファイル | 96 ms | 209 ms | 1,147 ms | 1,444 ms | **76 ms** | 334 ms | 824 ms | 590 ms |
-| 10,000 ファイル | 93 ms | 221 ms | 1,088 ms | 878 ms | **77 ms** | 336 ms | 1,986 ms | 589 ms |
-| 100,000 ファイル | **105 ms** | 211 ms | 1,148 ms | 3,661 ms | 107 ms | 358 ms | 14,913 ms | 1,395 ms |
-| 2,000 枚の写真 | 99 ms | 201 ms | 1,152 ms | 1,230 ms | **91 ms** | 352 ms | 839 ms | 548 ms |
-| 100,000 ファイルを一覧した後のメモリ | 52 MB | 62 MB | 87 MB | 301 MB | 51 MB | 64 MB | 226 MB | 140 MB |
+| 空のフォルダー | **52 ms** | 180 ms | 972 ms | 700 ms | 74 ms | 291 ms | 494 ms | 544 ms |
+| 1,000 ファイル | **52 ms** | 195 ms | 1,147 ms | 1,489 ms | 78 ms | 300 ms | 824 ms | 590 ms |
+| 10,000 ファイル | **55 ms** | 216 ms | 1,088 ms | 1,707 ms | 84 ms | 313 ms | 1,986 ms | 589 ms |
+| 100,000 ファイル | **101 ms** | 237 ms | 1,148 ms | 3,962 ms | 111 ms | 362 ms | 14,913 ms | 1,395 ms |
+| 2,000 枚の写真 | **49 ms** | 191 ms | 1,152 ms | 1,401 ms | 51 ms | 302 ms | 839 ms | 548 ms |
+| 100,000 ファイルを一覧した後のメモリ | 52 MB | 63 MB | 87 MB | 278 MB | 73 MB | 66 MB | 226 MB | 140 MB |
 
-[Sigma File Manager](https://github.com/aleksey-hoffman/sigma-file-manager) は 346 ms で起動します。開くフォルダーを指定できないため、専用の行はありません。1台のマシン（Ryzen 7 9800X3D、32 GB、NVMe SSD、Windows 11）で、2026-12-02 に計測。rustyfiles は 1.0.7、Files は 4.3、Arke は 0.11、Explorer++ と Double Commander は現行のリリースです。メモリはウィンドウ自身のプロセスのプライベートワーキングセット（タスクマネージャーの数値）で、複数のプロセスを持つアプリでは、そのプロセスだけを数えています。
+[Sigma File Manager](https://github.com/aleksey-hoffman/sigma-file-manager) は 346 ms で起動します。開くフォルダーを指定できないため、専用の行はありません。1台のマシン（Ryzen 7 9800X3D、32 GB、NVMe SSD、Windows 11）で計測。rustyfiles 1.1.5、Files 4.3、Arke 0.12 は 2026-12-08 に、File Explorer（空のフォルダーを除く）、Explorer++ と Double Commander は 2026-12-02 に計測しました。メモリはウィンドウ自身のプロセスのプライベートワーキングセット（タスクマネージャーの数値）で、複数のプロセスを持つアプリでは、そのプロセスだけを数えています。
 
 #### 変化し続ける10万ファイルのフォルダー
 
@@ -188,8 +201,10 @@ rustyfiles はローカルドライブの名前インデックスを保持し、
 
 |  | rustyfiles | Windows のエンジン（File Explorer） |
 |---|--:|--:|
-| 20,000 ファイルをごみ箱へ | **0.03 s** | 2.7 s |
+| 20,000 ファイル（2.48 GB）をごみ箱へ | **0.02 s** | 2.3 s |
 | 10,000 ファイルの ZIP を展開 | **3.2 s** | 26.2 s |
+
+ごみ箱の競争は [Arke 自身のテスト](https://github.com/Koimsurai/Arke/blob/main/docs/benchmarks.md) です: 1,000 ファイルのフォルダー 20 個を、Delete キーを押してからフォルダーが消えるまで計測。同じファイルで Arke 0.12 は 22 ms でした（3回の中央値。rustyfiles は 19 ms）。
 
 コピーエンジンは、名前の衝突を自分で処理し（置き換え、スキップ、両方残す）、一時停止と再開ができ、すべてのコピーをバイト単位で検証でき、速度に上限を設けられます。コピーのテストスクリプトは `crates/rf-win/examples/copybench.rs` です。
 

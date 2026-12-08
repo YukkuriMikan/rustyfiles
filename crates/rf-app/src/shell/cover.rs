@@ -222,17 +222,45 @@ impl Global for CoverHost {}
 
 static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Selects which wallpaper snapshot to emit: when Explorer is active (`ComThenRegistry`), a transient COM error keeps the last good
+/// COM snapshot instead of falling back to the single-wallpaper registry source (which would overwrite per-monitor wallpapers and
+/// flicker when COM answers again).
+pub fn choose_wallpaper(route: rf_core::desktop::cover::bare::Route, com: Option<Wallpaper>, last_com: &mut Option<Wallpaper>, registry: impl FnOnce() -> Wallpaper) -> Wallpaper {
+    use rf_core::desktop::cover::bare::Route;
+    match route {
+        Route::ComThenRegistry => match com {
+            Some(w) if !w.monitors.is_empty() => {
+                *last_com = Some(w.clone());
+                w
+            }
+            _ => last_com.clone().unwrap_or_else(registry),
+        },
+        Route::RegistryOnly => {
+            *last_com = None;
+            registry()
+        }
+    }
+}
+
 /// Wallpaper reads for the follower: the monitors as they are now, so that a monitor that came meanwhile has its picture.
-struct SystemWallpaper;
+#[derive(Default)]
+struct SystemWallpaper {
+    last_com: std::sync::Mutex<Option<Wallpaper>>,
+}
 
 impl WallpaperReader for SystemWallpaper {
     fn read(&self) -> Wallpaper {
         let infos = monitors::list();
         // with no shell desktop window the registry alone is read: the COM object may never answer without Explorer (see bare.rs)
-        match rf_core::desktop::cover::bare::route_for(rf_win::desktop::bare::state_now()) {
-            rf_core::desktop::cover::bare::Route::ComThenRegistry => source::read_wallpaper(&infos),
-            route => rf_win::desktop::wallpaper::current_via(route, Arc::new(rf_win::desktop::registry::SystemRegistry), &monitors::device_rects(&infos)),
-        }
+        let route = rf_core::desktop::cover::bare::route_for(rf_win::desktop::bare::state_now());
+        let reg = Arc::new(rf_win::desktop::registry::SystemRegistry);
+        let com = if matches!(route, rf_core::desktop::cover::bare::Route::ComThenRegistry) {
+            rf_win::desktop::wallpaper::read_com(reg.clone()).ok()
+        } else {
+            None
+        };
+        let mut last = self.last_com.lock().unwrap_or_else(|p| p.into_inner());
+        choose_wallpaper(route, com, &mut last, || rf_win::desktop::wallpaper::current_via(rf_core::desktop::cover::bare::Route::RegistryOnly, reg, &monitors::device_rects(&infos)))
     }
 }
 
@@ -381,7 +409,7 @@ fn start(cx: &mut App) {
     crate::dock::parts_status::note(crate::dock::parts::Part::Desktop, None);
 
     let wall_tx = parking_lot::Mutex::new(tx.clone());
-    let follower = Follower::start(&SystemWatch::standard(), Arc::new(SystemWallpaper), Arc::new(rf_win::desktop::wallpaper::DiskStamper), Duration::from_millis(400), move |wp, _| {
+    let follower = Follower::start(&SystemWatch::standard(), Arc::new(SystemWallpaper::default()), Arc::new(rf_win::desktop::wallpaper::DiskStamper), Duration::from_millis(400), move |wp, _| {
         let _ = wall_tx.lock().unbounded_send(Event::Wallpaper(Box::new(wp)));
     });
     let z_tx = parking_lot::Mutex::new(tx.clone());
@@ -524,8 +552,10 @@ fn reconcile(cx: &mut App) {
     for (key, v) in list {
         v.update(cx, |v, cx| v.monitors_changed(infos.clone(), &key, cx));
     }
-    // the wallpaper's pictures follow the monitors' order: read it again
-    if let Some(host) = cx.try_global::<CoverHost>() {
+    // only a change in monitors or their geometry (not a work-area relayout from dock settings) asks to re-read the wallpaper
+    if ops.iter().any(|op| !matches!(op, Op::Relayout(_)))
+        && let Some(host) = cx.try_global::<CoverHost>()
+    {
         host._follower.poke(rf_win::desktop::wallwatch::Cause::Manual);
     }
     // (a window made just now is not on the screen yet and gets its patches when it is: see `create`)
@@ -879,5 +909,58 @@ mod tests {
         assert!(note.is_some());
         assert!(read_only_for(&bad, &mode), "a bad scratch value never makes the real Desktop writable");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn transient_com_failure_keeps_per_monitor_wallpapers_while_shell_exists() {
+        use rf_core::desktop::cover::bare::Route;
+        use rf_core::desktop::geom::Rgb;
+        use rf_core::desktop::placement::Position;
+        use rf_core::desktop::wallpaper::{BackgroundKind, MonitorWallpaper, Source, Wallpaper};
+        use std::path::PathBuf;
+
+        let com_wp = Wallpaper {
+            source: Source::DesktopWallpaperCom,
+            monitors: vec![
+                MonitorWallpaper { device: "A".into(), rect: Rect::new(0, 0, 1920, 1080), picture: Some(PathBuf::from(r"C:\a.png")) },
+                MonitorWallpaper { device: "B".into(), rect: Rect::new(1920, 0, 3840, 1080), picture: Some(PathBuf::from(r"C:\b.png")) },
+            ],
+            position: Position::Fill,
+            position_assumed: false,
+            background: Rgb(0, 0, 0),
+            kind: BackgroundKind::Picture,
+            slideshow: None,
+            per_desktop: Vec::new(),
+        };
+        let reg_wp = Wallpaper {
+            source: Source::Registry,
+            monitors: vec![
+                MonitorWallpaper { device: "A".into(), rect: Rect::new(0, 0, 1920, 1080), picture: Some(PathBuf::from(r"C:\transcoded")) },
+                MonitorWallpaper { device: "B".into(), rect: Rect::new(1920, 0, 3840, 1080), picture: Some(PathBuf::from(r"C:\transcoded")) },
+            ],
+            ..com_wp.clone()
+        };
+
+        let mut last = None;
+        let first = super::choose_wallpaper(Route::ComThenRegistry, Some(com_wp.clone()), &mut last, || reg_wp.clone());
+        assert_eq!(first.source, Source::DesktopWallpaperCom);
+        // Transient COM timeout/busy during Dock settings relayout must NOT overwrite COM wallpapers with registry fallback.
+        let transient = super::choose_wallpaper(Route::ComThenRegistry, None, &mut last, || reg_wp.clone());
+        assert_eq!(transient, com_wp);
+        // A wallpaper changed while COM was failing must still show up on the next good read.
+        let changed = Wallpaper {
+            monitors: vec![
+                MonitorWallpaper { device: "A".into(), rect: Rect::new(0, 0, 1920, 1080), picture: Some(PathBuf::from(r"C:\a2.png")) },
+                MonitorWallpaper { device: "B".into(), rect: Rect::new(1920, 0, 3840, 1080), picture: Some(PathBuf::from(r"C:\b.png")) },
+            ],
+            ..com_wp.clone()
+        };
+        let recovered = super::choose_wallpaper(Route::ComThenRegistry, Some(changed.clone()), &mut last, || reg_wp.clone());
+        assert_eq!(recovered, changed);
+        assert_eq!(last.as_ref(), Some(&changed));
+        // When Explorer actually leaves, RegistryOnly cleanly switches to registry fallback and clears last COM cache.
+        let bare = super::choose_wallpaper(Route::RegistryOnly, None, &mut last, || reg_wp.clone());
+        assert_eq!(bare.source, Source::Registry);
+        assert!(last.is_none());
     }
 }

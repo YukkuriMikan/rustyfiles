@@ -92,6 +92,7 @@ pub(crate) struct State {
     pub rects: HashMap<IconId, Rect>,
     /// LOG-ONLY mode: the keys of the icons seen, and nothing else about them.
     pub seen_keys: HashSet<IconKey>,
+    pub fallback_rect: Option<Rect>,
 }
 
 pub struct Shared {
@@ -107,7 +108,7 @@ impl Shared {
     pub fn new() -> (Shared, Receiver<TrayEvent>) {
         let (tx, rx) = bounded(EVENT_QUEUE);
         let s = Shared {
-            state: Mutex::new(State { model: TrayModel::new(), rects: HashMap::new(), seen_keys: HashSet::new() }),
+            state: Mutex::new(State { model: TrayModel::new(), rects: HashMap::new(), seen_keys: HashSet::new(), fallback_rect: None }),
             generation: AtomicU64::new(0),
             beat: AtomicU64::new(0),
             counters: Counters::default(),
@@ -205,6 +206,10 @@ impl Shared {
         let mut st = self.state.lock();
         let ids: HashSet<IconId> = st.model.icons().iter().map(|i| i.id).collect();
         st.rects = rects.iter().filter(|(id, _)| ids.contains(id)).cloned().collect();
+    }
+
+    pub fn set_fallback_rect(&self, rect: Option<Rect>) {
+        self.state.lock().fallback_rect = rect;
     }
 
     /// Removes an icon whose owner is gone. True if it was there.

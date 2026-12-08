@@ -13,10 +13,11 @@
 //! 0x18 16 guidItem
 //! ```
 //!
-//! **How the two replies are packed is UNVERIFIED and two sources disagree** (note 2, section 1.2), so both readings are kept as
-//! [`RectPacking`] and a self-calibrating check ([`matching_packings`]) says which one reproduces a known rectangle (probe P6: call the
-//! real `Shell_NotifyIconGetRect` against a host that answers with a known rectangle). The value is returned as the `LRESULT` of the
-//! `WM_COPYDATA`; each half is a signed 16-bit coordinate.
+//! How shell32 reads the two replies (Windows 11 26300, `Shell_NotifyIconGetRect` in shell32.dll): it sends message 2 first and
+//! message 1 second, takes 0 as a failure and `0xFFFFFFFF` as "the icon is not shown" (`S_FALSE`), and builds the `RECT` as
+//! `left = LOWORD(reply 1)`, `top = HIWORD(reply 1)`, `right = left + LOWORD(reply 2)`, `bottom = top + HIWORD(reply 2)`: the
+//! origin, then the size ([`RectPacking::OriginSize`]). The two older readings are kept for the calibration check
+//! ([`matching_packings`]). The value is returned as the `LRESULT` of the `WM_COPYDATA`; each half is a signed 16-bit number.
 
 use super::bytes::{array16_at, i32_at, set_i32, set_u32, u32_at};
 use super::{IconKey, Rect, WireError, WireGuid, NOTIFY_SIGNATURE, sign_extend_handle};
@@ -108,6 +109,7 @@ pub enum RectPacking {
     Axes,
     /// Message 1 answers `MAKELONG(left, top)`, message 2 `MAKELONG(right, bottom)` (the top-left and bottom-right points).
     Corners,
+    OriginSize,
 }
 
 fn make_long(lo: i32, hi: i32) -> Option<u32> {
@@ -128,6 +130,8 @@ pub fn pack_reply(packing: RectPacking, which: RectMessage, r: Rect) -> Option<u
         (RectPacking::Axes, RectMessage::Second) => make_long(r.top, r.bottom),
         (RectPacking::Corners, RectMessage::First) => make_long(r.left, r.top),
         (RectPacking::Corners, RectMessage::Second) => make_long(r.right, r.bottom),
+        (RectPacking::OriginSize, RectMessage::First) => make_long(r.left, r.top),
+        (RectPacking::OriginSize, RectMessage::Second) => make_long(r.right.checked_sub(r.left)?, r.bottom.checked_sub(r.top)?).filter(|&v| v != 0 && v != u32::MAX),
     }
 }
 
@@ -138,6 +142,7 @@ pub fn unpack_replies(packing: RectPacking, first: u32, second: u32) -> Rect {
     match packing {
         RectPacking::Axes => Rect { left: a, right: b, top: c, bottom: d },
         RectPacking::Corners => Rect { left: a, top: b, right: c, bottom: d },
+        RectPacking::OriginSize => Rect { left: a, top: b, right: a + c, bottom: b + d },
     }
 }
 
@@ -145,7 +150,7 @@ pub fn unpack_replies(packing: RectPacking, first: u32, second: u32) -> Rect {
 /// the packing under test, which readings turn them back into `known`? One entry when the rectangle tells the readings apart, two
 /// when it does not (so pick a rectangle with `left != top` or `right != bottom`), none when the replies are neither.
 pub fn matching_packings(first: u32, second: u32, known: Rect) -> Vec<RectPacking> {
-    [RectPacking::Axes, RectPacking::Corners].into_iter().filter(|p| unpack_replies(*p, first, second) == known).collect()
+    [RectPacking::Axes, RectPacking::Corners, RectPacking::OriginSize].into_iter().filter(|p| unpack_replies(*p, first, second) == known).collect()
 }
 
 #[cfg(test)]
@@ -285,6 +290,31 @@ mod tests {
         assert_eq!(matching_packings(a, b, deg).len(), 2);
         // replies that match neither
         assert!(matching_packings(0x1234_5678, 0x9ABC_DEF0, known).is_empty());
+    }
+
+    fn shell32_reading(first: u32, second: u32) -> Rect {
+        let left = first as u16 as i16 as i32;
+        let top = (first >> 16) as u16 as i16 as i32;
+        Rect { left, top, right: left + (second as u16 as i16 as i32), bottom: top + ((second >> 16) as u16 as i16 as i32) }
+    }
+
+    #[test]
+    fn origin_size_is_what_shell32_rebuilds() {
+        for r in RECTS.into_iter().take(3) {
+            let a = pack_reply(RectPacking::OriginSize, RectMessage::First, r).unwrap();
+            let b = pack_reply(RectPacking::OriginSize, RectMessage::Second, r).unwrap();
+            assert_eq!(shell32_reading(a, b), r, "{r:?}");
+            assert_eq!(unpack_replies(RectPacking::OriginSize, a, b), r);
+        }
+        let r = Rect { left: 1, top: 2, right: 25, bottom: 26 };
+        assert_eq!(pack_reply(RectPacking::OriginSize, RectMessage::First, r), Some(0x0002_0001));
+        assert_eq!(pack_reply(RectPacking::OriginSize, RectMessage::Second, r), Some(0x0018_0018));
+    }
+
+    #[test]
+    fn an_empty_icon_rectangle_is_not_answered_as_a_failure_code() {
+        let empty = Rect { left: 100, top: 100, right: 100, bottom: 100 };
+        assert_eq!(pack_reply(RectPacking::OriginSize, RectMessage::Second, empty), None);
     }
 
     #[test]

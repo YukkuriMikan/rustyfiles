@@ -159,6 +159,12 @@ pub fn report_icon_rects(rects: &[(IconKey, Rect)]) {
     }
 }
 
+pub fn report_fallback_rect(rect: Option<Rect>) {
+    if !fake::on() {
+        super::tray_feed::report_fallback_rect(rect);
+    }
+}
+
 /// The milliseconds after which the fake source moves the keyboard to the strip (`None` when not asked, or not in fake mode).
 pub fn fake_focus_after_ms() -> Option<u64> {
     if !fake::on() {

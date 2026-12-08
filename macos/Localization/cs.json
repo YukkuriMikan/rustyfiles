@@ -1,4 +1,13 @@
 {
+"Rename with a slow second click": "Přejmenovat pomalým druhým kliknutím",
+"A click on the name of the item already selected starts renaming it, as in Finder.": "Kliknutí na název už vybrané položky zahájí její přejmenování, jako ve Finderu.",
+"Torrents and magnet links are downloaded with HyperDownload": "Torrenty a magnet odkazy se stahují pomocí HyperDownload",
+"HyperDownload is a free add-on of rustyfiles. Install it in Settings › Add-ons, then open the link again.": "HyperDownload je bezplatný doplněk rustyfiles. Nainstalujte ho v Nastavení › Doplňky a pak odkaz otevřete znovu.",
+"Open Add-ons": "Otevřít doplňky",
+"“%@” can’t be moved to the Trash because its volume doesn’t have one.": "„%@“ nelze přesunout do koše, protože jeho svazek žádný nemá.",
+"%lld items can’t be moved to the Trash because their volume doesn’t have one.": "%lld položek nelze přesunout do koše, protože jejich svazek žádný nemá.",
+"Do you want to delete them immediately? This can’t be undone.": "Chcete je okamžitě smazat? Tuto akci nelze vrátit.",
+"Delete Immediately": "Smazat okamžitě",
 "Package Folder Extensions": "Přípony složek-balíčků",
 "Add Package Extension": "Přidat příponu balíčku",
 "Edit Package Extension": "Upravit příponu balíčku",

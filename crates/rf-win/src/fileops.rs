@@ -407,6 +407,9 @@ pub struct Tracker {
     /// shows its own "in use" window (it may close the programs) and answers whether to try them again. Without it, the shell's own
     /// "File In Use" window comes up as before.
     pub in_use: Option<Box<dyn Fn(&[PathBuf], Held) -> bool + Send + Sync>>,
+    /// Gives the operation's card a new title (from any thread), when the work turns out to be other than it said: a recycle
+    /// that Windows does as a permanent delete (issue 1442).
+    pub retitle: Option<Box<dyn Fn(String) + Send + Sync>>,
 }
 
 /// What a delete or a move was doing when an item turned out to be held by another program (for the app's "in use" window).
@@ -441,6 +444,7 @@ impl Tracker {
             ask: None,
             failures: Default::default(),
             in_use: None,
+            retitle: None,
         }
     }
 }

@@ -502,7 +502,7 @@ fn source_rect(src: Source, cx: &App) -> Option<Rect> {
 
 /// What the tray host was last told about the icons' places, so that it is told again only when something moved.
 #[derive(Default)]
-struct RectMemo(Vec<(IconKey, Rect)>);
+struct RectMemo(Vec<(IconKey, Rect)>, Option<Option<Rect>>);
 
 impl RectMemo {
     /// True when `rects` is not what the host was last told (and remembers it as told).
@@ -514,9 +514,18 @@ impl RectMemo {
         true
     }
 
+    fn fallback_changed(&mut self, rect: Option<Rect>) -> bool {
+        if self.1 == Some(rect) {
+            return false;
+        }
+        self.1 = Some(rect);
+        true
+    }
+
     /// The host went away: whatever comes next is new to it.
     fn forget(&mut self) {
         self.0.clear();
+        self.1 = None;
     }
 }
 
@@ -541,6 +550,9 @@ pub fn report_rects(cx: &App) {
     for (k, &i) in st.lay.overflow.iter().enumerate() {
         let r = if overflow_rect(cx).is_some() { source_rect(Source::Overflow(k), cx).unwrap_or(chevron) } else { chevron };
         rects.push((snap.icons[i].key, r));
+    }
+    if SENT.with(|s| s.borrow_mut().fallback_changed(Some(chevron))) {
+        tray_source::report_fallback_rect(Some(chevron));
     }
     if SENT.with(|s| s.borrow_mut().changed(&rects)) {
         tray_source::report_icon_rects(&rects);

@@ -50,7 +50,8 @@ fn software_root(classes_root: &str) -> &str {
 pub fn register_app(exe: &str, classes_root: &str) -> anyhow::Result<()> {
     let base = CURRENT_USER.create(classes_root)?;
     let p = base.create(PROGID)?;
-    p.set_string("", "Sıkıştırılmış arşiv")?;
+    // (Windows shows this as the archives' type, in Explorer's Type column: in the interface's language, issue 1450's search)
+    p.set_string("", type_name())?;
     // the zip folder icon, not ours: archives must still look like archives
     base.create(format!(r"{PROGID}\DefaultIcon"))?.set_expand_string("", r"%SystemRoot%\system32\zipfldr.dll")?;
     // a plain command: `DelegateExecute` (needed above to beat HKLM's) would make Windows list
@@ -69,7 +70,7 @@ pub fn register_app(exe: &str, classes_root: &str) -> anyhow::Result<()> {
     let caps_path = format!(r"{root}\rustyfiles\Capabilities");
     let caps = CURRENT_USER.create(&caps_path)?;
     caps.set_string("ApplicationName", "rustyfiles")?;
-    caps.set_string("ApplicationDescription", "Hızlı dosya yöneticisi")?;
+    caps.set_string("ApplicationDescription", crate::tr::tr("Hızlı dosya yöneticisi"))?;
     let fa = caps.create("FileAssociations")?;
     for e in ARCHIVE_EXTS {
         fa.set_string(e, PROGID)?;
@@ -94,12 +95,19 @@ fn unregister_app(classes_root: &str) {
 }
 
 /// True when the archive app registration points at `exe`.
+/// The archives' type name as Windows shows it, in the interface's language.
+fn type_name() -> &'static str {
+    crate::tr::tr("Sıkıştırılmış arşiv")
+}
+
 fn app_registered(exe: &str, classes_root: &str) -> bool {
     verb_command(classes_root, &format!(r"{PROGID}\shell\open")).is_some_and(|c| c == format!("\"{exe}\" \"%1\""))
         && CURRENT_USER.open(format!(r"{}\RegisteredApplications", software_root(classes_root))).and_then(|k| k.get_string(APP_NAME)).is_ok()
         // registrations before the name fix had DelegateExecute and no Application key
         && CURRENT_USER.open(format!(r"{classes_root}\{PROGID}\Application")).and_then(|k| k.get_string("ApplicationName")).is_ok()
         && CURRENT_USER.open(format!(r"{classes_root}\{PROGID}\shell\open\command")).and_then(|k| k.get_string("DelegateExecute")).is_err()
+        // written in another language (before the type name was translated, or the interface's language changed since): written again
+        && CURRENT_USER.open(format!(r"{classes_root}\{PROGID}")).and_then(|k| k.get_string("")).is_ok_and(|d| d == type_name())
 }
 
 fn verb_command(classes_root: &str, verb: &str) -> Option<String> {

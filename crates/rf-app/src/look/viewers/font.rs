@@ -9,7 +9,7 @@ use gpui_kit::*;
 
 use crate::look::viewer::{Prepared, Probe, Viewer};
 
-const EXTENSIONS: &[&str] = &["ttf", "otf", "ttc"];
+const EXTENSIONS: &[&str] = &["ttf", "otf", "ttc", "otc"];
 const SIZES: &[f32] = &[12.0, 18.0, 24.0, 36.0, 48.0, 72.0];
 
 #[derive(Default)]

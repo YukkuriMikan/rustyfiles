@@ -15,8 +15,8 @@ use crate::fluent_menu::{self, Item, Menu, MenuIcon};
 use crate::select_box::{Choice, select_box};
 use crate::i18n::Lang;
 use crate::settings::{
-    self, AnimPref, BackdropPref, ClickPref, DatePref, DefaultView, DeletePref, IconThemePref, IdePref, PlaceholderIconsPref, RendererPref, Settings, StartupPref,
-    ThemePref,
+    self, AnimPref, BackdropPref, ClickPref, DatePref, DefaultView, DeletePref, IconThemePref, IdePref, PlaceholderIconsPref, ProgramCommands, RendererPref,
+    Settings, StartupPref, ThemePref,
 };
 use crate::settings_nav::{self as nav, Cat, Place, Sub};
 use crate::t;
@@ -195,9 +195,35 @@ fn never_cut(title: &str) -> bool {
 
 /// A setting's description: whole when short, else cut (`desc_cut`) with an arrow; a click on it opens or closes the rest. A setting
 /// a search result was picked for shows its description whole.
+/// `text` written so that Markdown shows it as it is: every punctuation mark Markdown could read is escaped, and a line break stays
+/// one. Pure.
+fn md_literal(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 16);
+    for c in text.chars() {
+        match c {
+            '\\' | '`' | '*' | '_' | '{' | '}' | '[' | ']' | '(' | ')' | '#' | '+' | '-' | '.' | '!' | '|' | '<' | '>' | '~' | '&' => {
+                out.push('\\');
+                out.push(c);
+            }
+            // (a backslash at the end of a line is Markdown's line break)
+            '\n' => out.push_str("\\\n"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// A setting's description as text that can be selected and copied (the user, 2026-12-08: "buradaki adres kopyalanamıyor veya
+/// seçilemiyor. hiç bir açıklama seçilemiyor": the add-on's folder path, written in its description, could not be copied).
+fn selectable(id: String, text: &str) -> AnyElement {
+    gpui_kit::component::text::TextView::markdown(SharedString::from(id), md_literal(text)).selectable(true).into_any_element()
+}
+
 fn desc_view(p: &Palette, title: &str, desc: SharedString) -> AnyElement {
     let text = div().text_xs().text_color(p.text_secondary);
-    let Some(at) = desc_cut(&desc).filter(|_| !never_cut(title)) else { return text.child(desc).into_any_element() };
+    let Some(at) = desc_cut(&desc).filter(|_| !never_cut(title)) else {
+        return text.child(selectable(format!("desc-text-{title}"), &desc)).into_any_element();
+    };
     let open = DESC_OPEN.with(|o| o.borrow().contains(title)) || FIND.with(|f| f.borrow().as_ref().is_some_and(|t| t.title == title));
     let shown: SharedString = if open { desc.clone() } else { desc_short(&desc, at).into() };
     let key = title.to_string();
@@ -206,9 +232,16 @@ fn desc_view(p: &Palette, title: &str, desc: SharedString) -> AnyElement {
         .items_end()
         .gap_1()
         .cursor_pointer()
-        .on_click(move |_, window, cx| {
+        .on_click(move |ev, window, cx| {
             // (the row around it may have a click of its own, an expander's header: this one is the description's: review)
             cx.stop_propagation();
+            // a drag or a double click selects words in it: that does not fold it
+            if let ClickEvent::Mouse(m) = ev {
+                let moved = m.up.position - m.down.position;
+                if moved.x.abs() > px(3.) || moved.y.abs() > px(3.) || m.up.click_count > 1 {
+                    return;
+                }
+            }
             DESC_OPEN.with(|o| {
                 let mut o = o.borrow_mut();
                 if !o.remove(&key) {
@@ -217,7 +250,7 @@ fn desc_view(p: &Palette, title: &str, desc: SharedString) -> AnyElement {
             });
             window.refresh();
         })
-        .child(text.flex_1().min_w_0().child(shown))
+        .child(text.flex_1().min_w_0().child(selectable(format!("desc-text-{title}"), &shown)))
         .child(Icon::new(if open { L::ChevronUp } else { L::ChevronDown }).size(px(12.)).flex_shrink_0().text_color(p.text_secondary))
         .into_any_element()
 }
@@ -569,12 +602,32 @@ fn size_steps<const N: usize>(px: [f32; N], default: u8) -> Vec<(u8, String)> {
 }
 
 pub(crate) fn dropdown<T: Copy + PartialEq + 'static>(id: &'static str, p: &Palette, current: T, options: Vec<(T, String)>, set: fn(&mut Settings, T)) -> AnyElement {
+    dropdown_with_disabled(id, p, current, options, |_| false, set)
+}
+
+pub(crate) fn dropdown_with_disabled<T: Copy + PartialEq + 'static>(
+    id: &'static str,
+    p: &Palette,
+    current: T,
+    options: Vec<(T, String)>,
+    is_disabled: impl Fn(T) -> bool + Copy + 'static,
+    set: fn(&mut Settings, T),
+) -> AnyElement {
     let label = options.iter().find(|(v, _)| *v == current).map(|(_, l)| l.clone()).unwrap_or_default();
     select_box(id, p, label, move |_| {
-        options.iter().map(|(v, l)| {
-            let v = *v;
-            Choice::new(l.clone(), v == current, move |_, cx| settings::update(cx, |s| set(s, v)))
-        }).collect()
+        options
+            .iter()
+            .map(|(v, l)| {
+                let v = *v;
+                let disabled = is_disabled(v);
+                Choice::new(l.clone(), v == current, move |_, cx| {
+                    if !disabled {
+                        settings::update(cx, |s| set(s, v));
+                    }
+                })
+                .disabled(disabled)
+            })
+            .collect()
     })
 }
 
@@ -914,7 +967,7 @@ fn expander(key: &'static str, p: &Palette, icon: L, title: &str, desc: Option<&
 }
 
 /// A child row inside an expander (no icon, indented like Files).
-fn sub(p: &Palette, title: &str, desc: Option<&str>, control: AnyElement) -> AnyElement {
+pub(crate) fn sub(p: &Palette, title: &str, desc: Option<&str>, control: AnyElement) -> AnyElement {
     note_setting(title, desc);
     let row = h_flex()
         .min_h(px(48.))
@@ -986,6 +1039,7 @@ fn toolbar_icon_of(key: &str) -> L {
         "selectall" => L::SquareCheck,
         "selectnone" => L::Square,
         "invertsel" => L::ArrowLeftRight,
+        "selectsame" => L::Files,
         "compress" => L::Archive,
         "extract" => L::FolderOutput,
         "more" => L::Ellipsis,
@@ -1595,7 +1649,7 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         p,
         L::ListPlus,
         t!("Sağ tık menüsünde her zaman tüm komutlar"),
-        Some(t!("Kapalıyken seyrek kullanılan komutlar (Çoğalt, Kullanan programlar, Kalıcı olarak sil, Kısayol oluştur, takma ad, disk kullanımı…) Shift basılıyken gelir: Shift+sağ tık ya da Shift+F10.")),
+        Some(t!("Kapalıyken seyrek kullanılan komutlar (Çoğalt, Kullanan programlar, Kalıcı olarak sil, Kısayol oluştur, takma ad, disk kullanımı…) menüde gösterilmez. Shift+sağ tık Windows'un klasik menüsünü açar.")),
         sw("menu-all", p, s.menu_show_all, |s, v| s.menu_show_all = v),
     ));
     part_at(v.len(), Sub::Tabs);
@@ -1785,6 +1839,24 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     ));
     v.push(card(
         p,
+        L::Layers,
+        t!("Programların komutları"),
+        Some(t!("Windows 11'in yeni menüsündekiler, klasik menüdekiler ya da ikisi birden. Klasik menünün tamamı Shift+sağ tıkla açılmaya devam eder.")),
+        dropdown(
+            "program-cmds",
+            p,
+            s.menu.program_commands,
+            vec![
+                (ProgramCommands::Both, t!("İkisi de").to_string()),
+                (ProgramCommands::NewMenu, t!("Yalnızca yeni menü").to_string()),
+                (ProgramCommands::Classic, t!("Yalnızca klasik menü").to_string()),
+            ],
+            |s, v| s.menu.program_commands = v,
+        ),
+    ));
+    v.push(hidden_commands_card(p, s));
+    v.push(card(
+        p,
         L::Menu,
         t!("Her zaman klasik Windows menüsü"),
         Some(t!("Sağ tık, rustyfiles'ın menüsü yerine Windows'un klasik menüsünü açar (Shift+sağ tıkın açtığı)")),
@@ -1889,6 +1961,116 @@ fn hidden_drives_card(p: &Palette, s: &Settings) -> AnyElement {
         L::HardDrive,
         t!("Gizlenen sürücüler"),
         Some(t!("Gizlediğiniz sürücü kenar çubuğunda, Ana Sayfa'da ve adres çubuğunun sürücü listesinde görünmez; adresini yazarak yine açabilirsiniz. Explorer'ın gizlediği sürücüler burada da gizlidir.")),
+        row.into_any_element(),
+    )
+}
+
+/// Programs' commands left out of the right-click menu one by one: a button per command seen in a menu since rustyfiles started (and
+/// per command hidden, seen or not), pressed in while it is hidden; a click hides or shows it.
+/// The More menu's commands, each a button that leaves it out of the menu or brings it back (issue 406: a command switched off on the
+/// bar falls into More, as it always did; this is for the ones not wanted anywhere). Exit has its own switch above.
+fn more_hidden_row(p: &Palette, bar_hidden: &[String]) -> AnyElement {
+    const MORE: [(&str, &str); 8] = [
+        ("undo", "Geri al"),
+        ("redo", "Yinele"),
+        ("selectall", "Tümünü seç"),
+        ("selectnone", "Hiçbirini seçme"),
+        ("invertsel", "Seçimi tersine çevir"),
+        ("selectsame", "Aynı türdekileri seç"),
+        ("props", "Özellikler"),
+        ("settings", "Ayarlar"),
+    ];
+    let mut row = h_flex().flex_wrap().gap_2().items_center().justify_end();
+    for (i, (key, label)) in MORE.into_iter().enumerate() {
+        let name = format!("{}{key}", crate::ctx_menu::MORE_HIDE_PREFIX);
+        let off = bar_hidden.iter().any(|h| *h == name);
+        row = row.child(
+            h_flex()
+                .id(("more-hide", i))
+                .h(px(28.))
+                .px_2p5()
+                .gap_1p5()
+                .items_center()
+                .rounded(theme::RADIUS_SM)
+                .border_1()
+                .border_color(if off { p.accent } else { p.border })
+                .bg(p.hover)
+                .text_sm()
+                .when(off, |d| d.text_color(p.text_secondary))
+                .cursor_pointer()
+                .hover(|d| d.bg(p.pressed))
+                .child(Icon::new(if off { L::EyeOff } else { L::Eye }).size(px(14.)))
+                .child(crate::i18n::t(label).to_string())
+                .on_click(move |_, _, cx| {
+                    let name = name.clone();
+                    settings::update(cx, move |s| {
+                        if off {
+                            s.toolbar_hidden.retain(|h| *h != name);
+                        } else if !s.toolbar_hidden.contains(&name) {
+                            s.toolbar_hidden.push(name);
+                        }
+                    })
+                }),
+        );
+    }
+    sub(p, t!("Diğer menüsünden gizlenenler"), Some(t!("Bir komuta tıklayınca Diğer menüsünde gösterilmez; yeniden tıklayınca yine gösterilir. Çubuktan kaldırılan komutlar Diğer'e düşer.")), row.into_any_element())
+}
+
+fn hidden_commands_card(p: &Palette, s: &Settings) -> AnyElement {
+    use crate::ctx_menu::CommandOrigin;
+    let mut all: Vec<(String, String, Option<CommandOrigin>)> = crate::ctx_menu::seen_commands().into_iter().map(|(k, shown, o)| (k, shown, Some(o))).collect();
+    for h in &s.menu.hidden_commands {
+        if !all.iter().any(|(k, _, _)| k == h) {
+            all.push((h.clone(), h.clone(), None));
+        }
+    }
+    all.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut row = h_flex().flex_wrap().gap_2().items_center().justify_end();
+    if all.is_empty() {
+        row = row.child(div().text_sm().text_color(p.text_tertiary).child(t!("Henüz bir menü açılmadı")));
+    }
+    for (i, (key, shown, origin)) in all.into_iter().enumerate() {
+        let off = s.menu.hidden_commands.contains(&key);
+        let tip: SharedString = match origin {
+            Some(CommandOrigin::NewMenu) => t!("Windows 11'in yeni menüsünden").into(),
+            Some(CommandOrigin::Classic) => t!("Klasik menüden").into(),
+            None => t!("Gizli").into(),
+        };
+        row = row.child(
+            h_flex()
+                .id(("cmd-hide", i))
+                .h(px(28.))
+                .px_2p5()
+                .gap_1p5()
+                .items_center()
+                .rounded(theme::RADIUS_SM)
+                .border_1()
+                .border_color(if off { p.accent } else { p.border })
+                .bg(p.hover)
+                .text_sm()
+                .when(off, |d| d.text_color(p.text_secondary))
+                .cursor_pointer()
+                .hover(|d| d.bg(p.pressed))
+                .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
+                .child(Icon::new(if off { L::EyeOff } else { L::Eye }).size(px(14.)))
+                .child(div().max_w(px(260.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(shown))
+                .on_click(move |_, _, cx| {
+                    let key = key.clone();
+                    settings::update(cx, move |s| {
+                        if off {
+                            s.menu.hidden_commands.retain(|h| *h != key);
+                        } else if !s.menu.hidden_commands.contains(&key) {
+                            s.menu.hidden_commands.push(key);
+                        }
+                    })
+                }),
+        );
+    }
+    card(
+        p,
+        L::EyeOff,
+        t!("Gizlenen komutlar"),
+        Some(t!("Bir komuta tıklayınca sağ tık menüsünde gösterilmez; yeniden tıklayınca yine gösterilir. Burada rustyfiles açıldığından beri menülerde görülen komutlar ve gizlenenler var.")),
         row.into_any_element(),
     )
 }
@@ -2200,7 +2382,7 @@ fn slider(which: Hg, p: &Palette, value: u8, focus: FocusHandle, dragging: bool)
 }
 
 /// What a slider is bound to: the positions 0..=`max` it offers, how to read the current one and what to do for each step. The
-/// HyperGlass sliders are positions 0..=100; the Dock page's size slider (`dock::size_slider`) is positions 0..=15.
+/// HyperGlass sliders are positions 0..=100; the Dock page's size slider (`dock::size_slider`) is positions 0..=20.
 #[derive(Clone)]
 pub(crate) struct SliderSpec {
     /// Tells the sliders apart (focus, drag, the lens): the HyperGlass ones are 0..=4.
@@ -2658,6 +2840,13 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 },
             ),
         )),
+        (ag(AppearanceGroup::Files), card(
+            p,
+            L::AppWindow,
+            t!("Küçük resimlerde uygulamanın simgesi"),
+            Some(t!("Izgarada küçük resmin köşesinde, dosyayı açan uygulamanın küçük simgesi")),
+            sw("thumb-app-badge", p, s.thumb_app_badge, |s, v| s.thumb_app_badge = v),
+        )),
         (ag(AppearanceGroup::Window), card(
             p,
             L::Image,
@@ -2841,6 +3030,13 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         ),
     )));
     v.push((ag(AppearanceGroup::Window), card(p, L::PanelBottom, t!("Durum çubuğunu göster"), None, sw("statusbar", p, s.show_statusbar, |s, v| s.show_statusbar = v))));
+    v.push((ag(AppearanceGroup::Window), card(
+        p,
+        L::Clock,
+        t!("Durum çubuğunda toplam medya süresi"),
+        Some(t!("Video veya ses dosyaları seçildiğinde durum çubuğunda toplam süreyi gösterir")),
+        sw("statusbar-media-duration", p, s.statusbar_media_duration, |s, v| s.statusbar_media_duration = v),
+    )));
     v.push((ag(AppearanceGroup::Preview), card(p, L::PanelRight, t!("Önizleme paneli"), Some("Alt+P"), sw("preview", p, s.preview_open, |s, v| s.preview_open = v))));
     v.push((ag(AppearanceGroup::Preview), card(
         p,
@@ -2869,12 +3065,24 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some(t!("Önizleme seçilen klasörün boyutunu kendiliğinden hesaplamaz; altındaki Boyutu hesapla düğmesine basılınca hesaplar")),
         sw("preview-folder-size", p, s.preview_folder_size_on_request, |s, v| s.preview_folder_size_on_request = v),
     )));
+    // the sidebar's rows with Windows' own pictures, as the Explorer look has them (issue 1211); that look has them anyway
+    if !s.windows_file_explorer_theme {
+        v.push((ag(AppearanceGroup::Sidebar), card(
+            p,
+            L::Image,
+            t!("Kenar çubuğunda Windows simgeleri"),
+            Some(t!("Kenar çubuğunun satırlarında Windows Dosya Gezgini'nin simgeleri")),
+            sw("sidebar-win-icons", p, s.sidebar_windows_icons, |s, v| s.sidebar_windows_icons = v),
+        )));
+    }
     let hidden = s.sidebar_hidden.clone();
     let libs = s.show_libraries;
+    let user_folders = s.sidebar_user_folders;
     let space = s.sidebar_drive_space;
     let bars = s.sidebar_drive_bars;
     let free = s.sidebar_drive_free;
     let net_apart = s.sidebar_network_drives_apart;
+    let bin_in_list = s.sidebar_bin_in_list;
     let (tree_on, tree_follow) = (s.sidebar_tree, s.sidebar_tree_follow);
     let pp = *p;
     v.push((ag(AppearanceGroup::Sidebar), expander(
@@ -2887,6 +3095,9 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         move || {
             let shown = |k: &str| !hidden.iter().any(|h| h == k);
             vec![
+                sub(&pp, t!("Kullanıcı klasörleri"), Some(t!("Masaüstü, İndirilenler, Belgeler, Resimler, Müzik ve Videolar sabitlenenlerden ayrı, kendi bölümlerinde")), switch("sb-user-folders", &pp, user_folders, move |_, cx| {
+                    settings::update(cx, |s| s.sidebar_user_folders = !user_folders)
+                })),
                 sub(&pp, t!("Sürücüler"), None, switch("sb-drives", &pp, shown("drives"), {
                     let on = shown("drives");
                     move |_, cx| settings::update(cx, |s| show_section(s, "drives", !on))
@@ -2923,6 +3134,9 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                     let on = shown("recycle");
                     move |_, cx| settings::update(cx, |s| show_section(s, "recycle", !on))
                 })),
+                sub(&pp, t!("Geri Dönüşüm Kutusu ve HyperDownload listede"), Some(t!("En altta, Ayarlar'ın üstünde durmak yerine Etiketler'in altında, listeyle birlikte kayar")), switch("sb-bin-in-list", &pp, bin_in_list, move |_, cx| {
+                    settings::update(cx, |s| s.sidebar_bin_in_list = !bin_in_list)
+                })),
                 // the folder tree (crate::sidebar_tree)
                 sub(&pp, t!("Klasör ağacı"), Some(t!("Kenar çubuğunun altına, sürücüleri ve kullanıcı klasörünü açılıp kapanan bir ağaç olarak gösteren Klasörler bölümü ekler")), switch("sb-tree", &pp, tree_on, move |_, cx| {
                     settings::update(cx, |s| s.sidebar_tree = !tree_on)
@@ -2953,7 +3167,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         move || {
             use crate::toolbar_layout::{Look, SEP};
             // (key, id, label, off unless asked for)
-            const BUTTONS: [(&str, &str, &str, bool); 30] = [
+            const BUTTONS: [(&str, &str, &str, bool); 31] = [
                 ("new", "tb-new", "Yeni", false),
                 ("newfolder", "tb-newfolder", "Yeni klasör", true),
                 ("cut", "tb-cut", "Kes", false),
@@ -2976,6 +3190,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 ("selectall", "tb-selectall", "Tümünü seç", true),
                 ("selectnone", "tb-selectnone", "Hiçbirini seçme", true),
                 ("invertsel", "tb-invertsel", "Seçimi tersine çevir", true),
+                ("selectsame", "tb-selectsame", "Aynı türdekileri seç", true),
                 ("compress", "tb-compress", "Sıkıştır", true),
                 ("extract", "tb-extract", "Çıkar", true),
                 ("more", "tb-more", "Diğer", false),
@@ -3116,6 +3331,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                     })
                 }),
             ));
+            rows.push(more_hidden_row(&pp, &bar_hidden));
             let with_line = bar_order.clone();
             rows.push(sub(
                 &pp,
@@ -3600,10 +3816,11 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         sw("hover-details", p, s.item_hover_details, |s, v| s.item_hover_details = v),
     ));
     // what typing in a folder's list does: select (Explorer), filter (issue 106), or the search box (Discord, 2026-11-30)
-    let typing = |s: &Settings| if s.type_to_search { 2 } else if s.type_to_filter { 1 } else { 0 };
+    let typing = |s: &Settings| if s.type_to_search { 2 } else if s.type_to_filter && s.filter_arrow_navigation { 3 } else if s.type_to_filter { 1 } else { 0 };
     let typing_label = |n: u8| match n {
         1 => t!("Bu klasörü süzer"),
         2 => t!("Arama kutusuna yazar"),
+        3 => t!("Bu klasörü süzer ve ok tuşlarıyla gezinir"),
         _ => t!("Adı o harflerle başlayan öğeyi seçer"),
     };
     let now = typing(s);
@@ -3614,13 +3831,14 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some(t!("Arama kutusunda yazılanlar bu klasörü süzer, Enter alt klasörlerde de arar.")),
         crate::select_box::select_box("type-action", p, typing_label(now), move |cx| {
             let now = typing(cx.global::<Settings>());
-            [0u8, 1, 2]
+            [0u8, 1, 3, 2]
                 .into_iter()
                 .map(|n| {
                     Choice::new(typing_label(n), n == now, move |_, cx| {
                         settings::update(cx, move |s| {
-                            s.type_to_filter = n == 1;
+                            s.type_to_filter = n == 1 || n == 3;
                             s.type_to_search = n == 2;
+                            s.filter_arrow_navigation = n == 3;
                         })
                     })
                 })
@@ -3969,7 +4187,7 @@ fn actions(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 p,
                 L::Keyboard,
                 t!("Klavye kısayolları").into(),
-                Some(t!("Değiştirmek için bir komuta tıklayıp yeni tuşlara basın (Esc: vazgeç). ↺ varsayılana döndürür.").into()),
+                Some(t!("Değiştirmek için bir komuta tıklayıp yeni tuşlara basın (Esc: vazgeç, Delete: kısayolu kaldırır). ↺ varsayılana döndürür.").into()),
                 None,
             ))
             .child(div().h(px(1.)).bg(p.divider))
@@ -4157,7 +4375,7 @@ fn dev(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 .child(button("ide-reset", p, t!("Otomatik"), |_, cx| settings::update(cx, |s| s.ide_path.clear())))
                 .into_any_element(),
         ),
-        terminal_card(p, s),
+        terminal_card(p, s, cx),
         text_editor_card(p, s, &editors),
         card(
             p,
@@ -4257,11 +4475,22 @@ fn text_editor_card(p: &Palette, s: &Settings, code_editors: &[rf_win::editors::
     )
 }
 
-/// "Open in Terminal" starts this program (issue 224): the usual ones as buttons, any other one through "Browse".
-fn terminal_card(p: &Palette, s: &Settings) -> AnyElement {
-    const KNOWN: &[(&str, &str)] = &[("wt.exe", "Windows Terminal"), ("pwsh.exe", "PowerShell 7"), ("powershell.exe", "Windows PowerShell"), ("cmd.exe", "cmd")];
+/// "Open in Terminal" starts this program (issue 224): the usual ones as buttons, any other one through "Browse". Windows Terminal's
+/// button opens a menu of its profiles, each with its own picture as Windows Terminal's new-tab menu shows it, and "Default profile".
+fn terminal_card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
+    const KNOWN: &[(&str, &str)] = &[("pwsh.exe", "PowerShell 7"), ("powershell.exe", "Windows PowerShell"), ("cmd.exe", "cmd")];
+    let wt = rf_win::shell::is_windows_terminal(&s.terminal_path);
+    let profiles = wt_profiles(cx);
     let label = if s.terminal_path.is_empty() {
         t!("Otomatik: Windows Terminal, yoksa PowerShell").to_string()
+    } else if wt {
+        let profile = &s.terminal_profile;
+        let name = profiles.iter().find(|p| p.id.eq_ignore_ascii_case(profile)).map(|p| p.name.clone());
+        // (a GUID is no name to show: while the list is read, or for a profile that has gone, the terminal alone)
+        match name.or_else(|| (!profile.is_empty() && !profile.starts_with('{')).then(|| profile.clone())) {
+            Some(name) => format!("Windows Terminal · {name}"),
+            None => "Windows Terminal".to_string(),
+        }
     } else {
         KNOWN.iter().find(|(exe, _)| exe.eq_ignore_ascii_case(&s.terminal_path)).map_or_else(|| s.terminal_path.clone(), |(_, name)| name.to_string())
     };
@@ -4269,9 +4498,13 @@ fn terminal_card(p: &Palette, s: &Settings) -> AnyElement {
         let exe = exe.to_string();
         button(("terminal-pick", i), p, *name, move |_, cx| {
             let exe = exe.clone();
-            settings::update(cx, move |s| s.terminal_path = exe)
+            settings::update(cx, move |s| {
+                s.terminal_path = exe;
+                s.terminal_profile.clear();
+            })
         })
     });
+    let chosen = wt.then(|| s.terminal_profile.clone());
     card(
         p,
         L::SquareTerminal,
@@ -4281,11 +4514,121 @@ fn terminal_card(p: &Palette, s: &Settings) -> AnyElement {
             .gap_2()
             .flex_wrap()
             .justify_end()
+            .child(menu_button("terminal-wt", p, "Windows Terminal", move |cx| wt_profile_menu(chosen.as_deref(), cx)))
             .children(choices)
             .child(button("terminal-browse", p, t!("Gözat"), |window, cx| pick_into(window, cx, t!("Terminal seç"), PickTarget::Terminal)))
-            .child(button("terminal-reset", p, t!("Otomatik"), |_, cx| settings::update(cx, |s| s.terminal_path.clear())))
+            .child(button("terminal-reset", p, t!("Otomatik"), |_, cx| {
+                settings::update(cx, |s| {
+                    s.terminal_path.clear();
+                    s.terminal_profile.clear();
+                })
+            }))
             .into_any_element(),
     )
+}
+
+/// Windows Terminal's profiles as last read ([`rf_win::wt_profiles`]), and when. They are read on another thread when the page is
+/// drawn, and again when it is drawn a minute later (a profile added in Windows Terminal meanwhile).
+#[derive(Default)]
+struct WtProfiles {
+    list: std::rc::Rc<Vec<rf_win::wt_profiles::Profile>>,
+    read: Option<std::time::Instant>,
+    reading: bool,
+}
+impl Global for WtProfiles {}
+
+/// The side of a profile's picture: the menu draws it at 16 px, so 32 is sharp up to 200 % scaling.
+const WT_ICON_PX: u32 = 32;
+
+fn wt_profiles(cx: &mut App) -> std::rc::Rc<Vec<rf_win::wt_profiles::Profile>> {
+    let state = cx.default_global::<WtProfiles>();
+    let stale = state.read.is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(60));
+    if stale && !state.reading {
+        state.reading = true;
+        cx.spawn(async move |cx| {
+            let list = cx.background_executor().spawn(async move { rf_win::wt_profiles::profiles(WT_ICON_PX) }).await;
+            let _ = cx.update(|cx| {
+                let state = cx.default_global::<WtProfiles>();
+                let changed = state.read.is_none() || state.list.iter().map(|p| (&p.id, &p.name)).ne(list.iter().map(|p| (&p.id, &p.name)));
+                *state = WtProfiles { list: std::rc::Rc::new(list), read: Some(std::time::Instant::now()), reading: false };
+                if changed {
+                    cx.refresh_windows();
+                }
+            });
+        })
+        .detach();
+    }
+    cx.default_global::<WtProfiles>().list.clone()
+}
+
+/// The menu of Windows Terminal's button: its default profile, then every profile with its picture. `chosen`: the profile chosen
+/// now (`Some("")` for the default one), when Windows Terminal is the terminal; it is checked as menus check their chosen row (the
+/// tick in the picture's place, or before it in the liquid look).
+fn wt_profile_menu(chosen: Option<&str>, cx: &mut App) -> Vec<Item> {
+    let pick = |id: String| {
+        move |_: &mut Window, cx: &mut App| {
+            let id = id.clone();
+            settings::update(cx, move |s| {
+                s.terminal_path = "wt.exe".to_string();
+                s.terminal_profile = id;
+            })
+        }
+    };
+    let mut items = vec![Item::action(t!("Varsayılan profil"), MenuIcon::Lucide(L::SquareTerminal), pick(String::new())).checked(chosen == Some(""))];
+    let profiles = wt_profiles(cx);
+    if !profiles.is_empty() {
+        items.push(Item::Separator);
+    }
+    for profile in profiles.iter() {
+        let icon = match &profile.icon {
+            Some(b) => {
+                let icon = rf_win::ctxmenu::ShellIcon { width: b.width, height: b.height, bgra: b.data.clone(), monochrome: false };
+                fluent_menu::shell_icon(&icon, cx).map(MenuIcon::Image).unwrap_or(MenuIcon::Lucide(L::SquareTerminal))
+            }
+            None => MenuIcon::Lucide(L::SquareTerminal),
+        };
+        let on = chosen.is_some_and(|c| c.eq_ignore_ascii_case(&profile.id));
+        items.push(Item::action(profile.name.clone(), icon, pick(profile.id.clone())).checked(on));
+    }
+    items
+}
+
+/// A button with a chevron that opens a menu right under it (the menu's items are made when it is clicked).
+fn menu_button(id: &'static str, p: &Palette, label: impl Into<SharedString>, items: impl Fn(&mut App) -> Vec<Item> + 'static) -> AnyElement {
+    let bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
+    let seen = bounds.clone();
+    div()
+        .id(id)
+        .relative()
+        .h(px(32.))
+        .pl_4()
+        .pr_3()
+        .flex()
+        .items_center()
+        .gap_2()
+        .rounded(theme::RADIUS_SM)
+        .bg(p.hover)
+        .border_1()
+        .border_color(p.border)
+        .text_sm()
+        .cursor_pointer()
+        // Tab reaches the button, Enter / Space opens the menu
+        .tab_index(0)
+        .hover(|s| s.bg(p.pressed))
+        .active(|s| s.opacity(0.8))
+        .child(label.into())
+        .child(Icon::new(L::ChevronDown).size(px(14.)).text_color(p.text_secondary))
+        .child(canvas(move |b, _, _| seen.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+        .on_click(move |_, window, cx| {
+            let b = bounds.get();
+            let items = items(cx);
+            // wide enough for the longest name (estimated, as the select box does: the menu is placed before it is drawn), with the
+            // picture (or tick) before it and, in the liquid look, the tick column
+            let longest = items.iter().map(|i| if let Item::Action { label, .. } = i { label.chars().count() } else { 0 }).max().unwrap_or(0) as f32;
+            let width = (longest * 7.6 + 110.).min(560.);
+            fluent_menu::show_wide(Menu { quick: Vec::new(), items }, point(b.left(), b.bottom() + px(4.)), width, window, cx);
+        })
+        .into_any_element()
 }
 
 /// DirectLook ayarı anahtarı (ayrı dosya `directlook.toml`; değişince DirectLook'a haber verilir).
@@ -4525,6 +4868,14 @@ fn normalize_exts(text: &str) -> String {
 
 #[cfg(test)]
 mod ext_tests {
+    /// A description is shown as written: a path's backslashes, a list-like start and an asterisk are not read as Markdown.
+    #[test]
+    fn a_description_stays_as_written() {
+        assert_eq!(super::md_literal(r"C:\Users\x"), r"C:\\Users\\x");
+        assert_eq!(super::md_literal("1. a *b*"), r"1\. a \*b\*");
+        assert_eq!(super::md_literal("one\ntwo"), "one\\\ntwo");
+    }
+
     /// The Dock's "Dock settings" opened DirectLook's page while rustyfiles ran: the page's name has to reach the running copy.
     #[test]
     fn a_settings_page_is_known_by_its_argument() {
@@ -5280,7 +5631,10 @@ fn pick_into(_window: &mut Window, cx: &mut App, title: &str, target: PickTarget
         let _ = cx.update(|cx| match kind {
             0 => settings::update(cx, |s| s.background_image = Some(path)),
             1 => settings::update(cx, |s| s.ide_path = path.display().to_string()),
-            4 => settings::update(cx, |s| s.terminal_path = path.display().to_string()),
+            4 => settings::update(cx, |s| {
+                s.terminal_path = path.display().to_string();
+                s.terminal_profile.clear();
+            }),
             5 => settings::update(cx, |s| s.text_editor_path = path.display().to_string()),
             6 => {
                 let program = path.display().to_string();
@@ -5405,7 +5759,8 @@ fn index_drives_card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
     let (drives, auto_soft, auto_hard, clouds) = drive_pick(cx);
     let auto: HashSet<String> = if s.index_hard_drives { auto_hard } else { auto_soft }.into_iter().collect();
     let mut rows = v_flex().py_1();
-    for d in drives {
+    // (an empty slot of a card reader is no drive to index: Windows lists it, and it has nothing in it)
+    for d in drives.into_iter().filter(|d| !d.no_media) {
         let letter = d.letter.to_ascii_uppercase().to_string();
         let on = s.index_drives.iter().any(|l| l.eq_ignore_ascii_case(&letter)) || (s.index_drives.is_empty() && auto.contains(&letter));
         let (auto_at_click, letter_at_click) = (auto.iter().cloned().collect::<Vec<String>>(), letter.clone());
@@ -5417,7 +5772,7 @@ fn index_drives_card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
                 .gap_3()
                 .items_center()
                 .child(Icon::new(if d.kind == rf_win::drives::DriveKind::Network { L::Network } else { L::HardDrive }).size(px(14.)).text_color(p.text_secondary))
-                .child(div().flex_1().min_w_0().text_sm().text_ellipsis().overflow_hidden().whitespace_nowrap().child(d.display_name()))
+                .child(div().flex_1().min_w_0().text_sm().text_ellipsis().overflow_hidden().whitespace_nowrap().child(crate::places::drive_name(&d)))
                 .child(switch(
                     ElementId::Name(SharedString::from(format!("idx-drive-{letter}"))),
                     p,
@@ -5454,6 +5809,8 @@ fn index_drives_card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
                     .child(Icon::new(L::Cloud).size(px(14.)).text_color(p.text_secondary))
                     .child(
                         v_flex()
+                            .flex_1()
+                            .min_w_0()
                             .child(div().text_sm().child(t!("Bulut klasörleri")))
                             .child(div().text_xs().text_color(p.text_secondary).child(t!("OneDrive ve benzeri bulut klasörleri buradan seçilir: seçilen klasörün kendi dizini tutulur, seçilmeyen disk taranırken atlanır."))),
                     ),
@@ -5489,13 +5846,12 @@ fn index_drives_card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
             );
         }
     }
-    card(
-        p,
-        L::Network,
-        t!("Dizine alınacak sürücüler"),
-        Some(t!("Ağ sürücüleri (SMB paylaşımları) buradan seçilirse dizine alınır: değişiklikler izlenir ve dizin arada bir yeniden taranır. Bulut klasörleri (OneDrive ve benzeri) de buradan seçilir. Hiçbir sürücü seçilmemişse yerel diskler otomatik dizine alınır.")),
-        rows.into_any_element(),
-    )
+    // the list stands under the card's words, not in the place of its control: a control keeps its own width, and the long line of
+    // the cloud folders made the list wider than the card, with the switches cut off at its right end
+    shell(p)
+        .child(card_body(p, L::Network, t!("Dizine alınacak sürücüler").into(), Some(t!("Ağ sürücüleri (SMB paylaşımları) buradan seçilirse dizine alınır: değişiklikler izlenir ve dizin arada bir yeniden taranır. Bulut klasörleri (OneDrive ve benzeri) de buradan seçilir. Hiçbir sürücü seçilmemişse yerel diskler otomatik dizine alınır.")).map(Into::into), None))
+        .child(rows)
+        .into_any_element()
 }
 
 /// "Local drives' file names are kept in an index … · C:\ 2.1 million entries, 84 MB · E:\ indexing…"

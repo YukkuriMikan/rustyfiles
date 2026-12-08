@@ -659,6 +659,18 @@ impl FolderView {
                             }
                         });
                     }
+                    // a bare name with no folder (VMware's copy out of a virtual machine puts only "file.txt" on the clipboard and
+                    // makes the file when the shell's own paste asks for it, issue 1029: our copy failed with "file not found"):
+                    // Windows' own paste, which File Explorer uses
+                    Some((paths, _)) if paths.iter().any(|p| !p.is_absolute()) => {
+                        log::info!("paste: the clipboard names {} item(s) without a folder; Windows' own paste takes it", paths.len());
+                        let target = rf_win::ctxmenu::ShellTarget::Background(dir.clone());
+                        rf_win::sta::run(move |owner| {
+                            if let Err(e) = rf_win::ctxmenu::invoke_verb(owner, &target, "paste", (0, 0)) {
+                                log::warn!("paste of items without a folder: {e:#}");
+                            }
+                        });
+                    }
                     Some((paths, kind)) => crate::status_center::transfer_then(cx, kind, paths, dir, select),
                     None => crate::status_center::paste_virtual(cx, dir, select),
                 }
@@ -1159,7 +1171,7 @@ impl FolderView {
                 v.push(item(MENU_TERMINAL_ADMIN, t!("Terminalde yönetici olarak aç")));
             }
             v.push(item(MENU_COPY_PATH, t!("Yolu kopyala\tCtrl+Shift+C")));
-            if items.len() > 1 && !self.is_search() {
+            if !self.is_search() && crate::bulk_rename::can_bulk_rename(&items) {
                 v.push(item(MENU_BULK_RENAME, t!("Toplu yeniden adlandır…\tF2")));
             }
             if !items.is_empty() && items.iter().all(|p| rf_archive::is_supported(p)) {
@@ -1272,6 +1284,7 @@ impl FolderView {
                     v.request_rename();
                     cx.notify();
                 }
+                MenuOutcome::OpenLocation(target) => v.show_location(&target, cx),
                 MenuOutcome::Custom(MENU_NEW_FOLDER) => v.create_new(true, cx),
                 MenuOutcome::Custom(MENU_NEW_TEXT) => v.create_new(false, cx),
                 MenuOutcome::Custom(MENU_COPY_PATH) => v.copy_path(cx),
@@ -1302,7 +1315,7 @@ impl FolderView {
                     if let Some(first) = tag_items.first() {
                         let dir = first.parent().map(|p| p.to_path_buf()).unwrap_or_default();
                         let stem = if tag_items.len() == 1 {
-                            first.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Arşiv".into())
+                            first.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| t!("Arşiv").into())
                         } else {
                             rf_core::history::display_name(&dir)
                         };
@@ -1552,6 +1565,22 @@ impl FolderView {
         self.refresh_places(cx);
     }
 
+    /// "Pin to sidebar" on a `.lnk` shortcut: the folder it points at is pinned, read off the UI thread (issue 1325). A shortcut to
+    /// anything else pins nothing.
+    pub fn pin_shortcut(&mut self, link: PathBuf, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let l = link.clone();
+            let folder = cx.background_executor().spawn(async move { crate::folder_view::shortcut_folder(&l) }).await;
+            match folder {
+                Some(dir) => {
+                    let _ = this.update(cx, |this, cx| this.pin(dir, cx));
+                }
+                None => log::info!("pin: {} does not point at a folder", link.display()),
+            }
+        })
+        .detach();
+    }
+
     /// Our Properties window for the selection (or the current folder when nothing is selected).
     pub fn properties(&self, cx: &mut App) {
         let mut paths = self.selection_paths();
@@ -1775,7 +1804,7 @@ mod tests {
 pub(crate) fn make_shortcuts(paths: &[std::path::PathBuf], dir: &std::path::Path) {
     let mut made = Vec::new();
     for p in paths {
-        let stem = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Kısayol".into());
+        let stem = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| t!("Kısayol").into());
         let mut link = dir.join(format!("{stem}.lnk"));
         let mut n = 2;
         while link.exists() {

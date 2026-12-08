@@ -6,6 +6,8 @@ use crate::bookmarks::{self, Bookmark};
 use crate::fluent_menu::{Item, Menu, MenuIcon};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::Input;
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use super::*;
@@ -69,6 +71,9 @@ impl Render for BookmarkDrag {
     }
 }
 
+/// The width kept at the bar's end for the » button that lists the bookmarks that do not fit.
+const OVERFLOW_W: Pixels = px(28.);
+
 /// With "live" dragging (Settings): what is being dragged over the bar and the place it would take there.
 #[derive(Clone)]
 pub(super) struct DropPreview {
@@ -99,6 +104,7 @@ impl Workspace {
         let drop_bg = p.selection;
         let mut bar = h_flex()
             .id("bookmarks-bar")
+            .relative()
             .w_full()
             .h(m.bar)
             .flex_shrink_0()
@@ -178,6 +184,11 @@ impl Workspace {
         // place left for what is dragged
         let others: Vec<usize> = (0..items.len()).filter(|&i| preview.as_ref().is_none_or(|pv| pv.from != Some(i))).collect();
         let n = others.len();
+        // Bookmarks that do not fit, as in a browser: those from `fit` on are left out of sight and listed by a » button at the
+        // bar's end. Which ones is measured after each painting (every button's right edge against the bar's); while something is
+        // dragged over the bar every one is shown, as the places shown while dragging are counted among all of them.
+        let fit = if preview.is_some() { None } else { self.bookmarks_fit.filter(|&f| f < items.len()) };
+        let edges: Rc<RefCell<Vec<Option<Pixels>>>> = Rc::new(RefCell::new(vec![None; items.len()]));
         for k in 0..=n {
             if let Some(pv) = &preview
                 && pv.to.min(n) == k
@@ -187,11 +198,77 @@ impl Workspace {
             }
             if let Some(&i) = others.get(k) {
                 let slot = live.then_some((k, k + 1 == n));
-                let button = self.bookmark_button(i, &items[i], slot, m, p, cx);
+                let edge = edges.clone();
+                let button = div()
+                    .relative()
+                    .flex_shrink_0()
+                    .when(fit.is_some_and(|f| i >= f), |d| d.invisible())
+                    .child(self.bookmark_button(i, &items[i], slot, m, p, cx))
+                    .child(canvas(move |b, _, _| edge.borrow_mut()[i] = Some(b.right()), |_, _, _, _| {}).absolute().top_0().left_0().size_full());
                 bar = bar.child(button);
             }
         }
+        // (last, so the buttons have been placed: what fits is worked out from where they are)
+        let me = cx.entity().downgrade();
+        let measuring = preview.is_none();
+        bar = bar.child(
+            canvas(
+                move |bounds, window, cx| {
+                    if !measuring {
+                        return;
+                    }
+                    let right = bounds.right() - px(8.);
+                    let fits = bookmarks_that_fit(&edges.borrow(), right, OVERFLOW_W);
+                    let _ = me.update(cx, |ws, cx| {
+                        if ws.bookmarks_fit != fits {
+                            ws.bookmarks_fit = fits;
+                            cx.notify();
+                            window.request_animation_frame();
+                        }
+                    });
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        );
+        if let Some(f) = fit {
+            bar = bar.child(self.bookmarks_overflow_button(f, m, p, cx));
+        }
         Some(bar.into_any_element())
+    }
+
+    /// The » button at the bar's end, when bookmarks from `from` on do not fit: a click lists them (their folders as submenus).
+    fn bookmarks_overflow_button(&mut self, from: usize, m: Measures, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        h_flex()
+            .id("bookmarks-overflow")
+            .absolute()
+            .right(px(4.))
+            .top((m.bar - m.button) / 2.)
+            .h(m.button)
+            .w(OVERFLOW_W - px(4.))
+            .justify_center()
+            .items_center()
+            .rounded(theme::RADIUS_SM)
+            .cursor_pointer()
+            .hover(|st| st.bg(p.hover))
+            .active(|st| st.bg(p.pressed))
+            .text_color(p.text_secondary)
+            // two chevrons, one over the other, as big as a bookmark's icon (browsers draw it so): a "»" in the bar's text was a speck,
+            // and a bigger one sat low, as the glyph does in its line
+            .child(Icon::new(L::ChevronRight).size(px(16.)).text_color(p.text_secondary))
+            .child(div().ml(px(-10.)).child(Icon::new(L::ChevronRight).size(px(16.)).text_color(p.text_secondary)))
+            .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new(t!("Daha fazla yer imi")).build(w, cx))
+            .on_click(cx.listener(move |_, ev: &ClickEvent, window, cx| {
+                let items = bookmarks::items(cx);
+                let Some(rest) = items.get(from..) else { return };
+                let me = cx.entity().downgrade();
+                let pos = point(ev.position().x - px(8.), ev.position().y + px(16.));
+                crate::fluent_menu::show(Menu { quick: Vec::new(), items: bookmark_items(me, rest) }, pos, window, cx);
+            }))
+            .into_any_element()
     }
 
     /// A bookmark's icon: a folder of bookmarks', the folder's (or file's) own as Windows draws it, a web address's.
@@ -599,6 +676,15 @@ impl Workspace {
     }
 }
 
+/// How many bookmarks fit, from the right edges of their buttons (in order; `None`: not placed), against `right`, the last place a
+/// button may reach: `None` when every one fits, else how many fit with `overflow` kept at the end for the » button.
+fn bookmarks_that_fit(edges: &[Option<Pixels>], right: Pixels, overflow: Pixels) -> Option<usize> {
+    if edges.iter().any(Option::is_none) || edges.iter().flatten().all(|&e| e <= right) {
+        return None;
+    }
+    Some(edges.iter().flatten().take_while(|&&e| e <= right - overflow).count())
+}
+
 /// A folder of bookmarks as the rows of its menu (its folders as submenus).
 fn bookmark_items(me: WeakEntity<Workspace>, list: &[Bookmark]) -> Vec<Item> {
     if list.is_empty() {
@@ -616,4 +702,24 @@ fn bookmark_items(me: WeakEntity<Workspace>, list: &[Bookmark]) -> Vec<Item> {
             Bookmark::Folder { name, children } => Item::sub(name.clone(), MenuIcon::Lucide(L::Folder), bookmark_items(me.clone(), children)),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bookmarks_that_fit;
+    use gpui_kit::px;
+
+    #[test]
+    fn the_bookmarks_past_the_bars_end_go_behind_the_overflow_button() {
+        let edges = |v: &[f32]| v.iter().map(|&e| Some(px(e))).collect::<Vec<_>>();
+        // all inside: no button
+        assert_eq!(bookmarks_that_fit(&edges(&[100., 200., 300.]), px(300.), px(28.)), None);
+        // the last one out: the button takes its room, and the one it covers goes too
+        assert_eq!(bookmarks_that_fit(&edges(&[100., 200., 290., 380.]), px(300.), px(28.)), Some(2));
+        assert_eq!(bookmarks_that_fit(&edges(&[100., 200., 260., 380.]), px(300.), px(28.)), Some(3));
+        // none fits beside the button
+        assert_eq!(bookmarks_that_fit(&edges(&[400.]), px(300.), px(28.)), Some(0));
+        // not placed yet: nothing decided
+        assert_eq!(bookmarks_that_fit(&[Some(px(100.)), None], px(300.), px(28.)), None);
+    }
 }

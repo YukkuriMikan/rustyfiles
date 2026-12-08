@@ -43,9 +43,9 @@ use crate::tray_wire::{DW_ICON_RECT, IconKey, TrayRequest, WireError, parse_copy
 pub struct CoreConfig {
     /// See the module docs.
     pub log_only: bool,
-    /// How to pack the replies to `Shell_NotifyIconGetRect`. `None` (the default) means the host does not answer those queries: they
-    /// are passed on to Explorer like everything else. The packing is UNVERIFIED (two sources disagree, probe P6 settles it), and a
-    /// wrong answer would put a program's flyout in the wrong place, which is worse than Explorer's answer.
+    /// How to pack the replies to `Shell_NotifyIconGetRect`. `None` means the host does not answer those queries: they are passed on
+    /// to Explorer like everything else, and with no Explorer every program is told the call failed (issue 1424). shell32's own
+    /// reading is [`RectPacking::OriginSize`] (see `tray_wire::rect`).
     pub rect_packing: Option<RectPacking>,
     /// For a comparison run only (`RUSTYFILES_TRAY_ANSWER_AS_EXPLORER=1`): pass Explorer's NO to a first add back to the program,
     /// as the host did until 0.8.0. See `on_copydata` for why the host answers yes; the counter `set_versions` of two runs, one
@@ -362,7 +362,7 @@ impl Core {
         let part = q.part()?;
         let rect = {
             let st = self.shared.state.lock();
-            st.model.find_query(&q.key()).and_then(|i| st.rects.get(&i.id).copied())
+            st.model.find_query(&q.key()).and_then(|i| st.rects.get(&i.id).copied().or(st.fallback_rect))
         };
         let v = pack_reply(packing, part, rect?)?;
         bump(&self.shared.counters.rect_answered);
@@ -880,6 +880,18 @@ mod tests {
         let (shared, _rx) = Shared::new();
         let r2 = Core::new(Arc::new(shared), CoreConfig { rect_packing: Some(RectPacking::Axes), ..Default::default() }, Box::new(FakeRelay::new(None, Outcome::Posted)), Box::new(FakePixels::new()), Arc::new(FakeOwners::new()), Box::new(ManualClock::default()));
         assert_eq!(r2.on_copydata(DW_ICON_RECT, &rect_query(0x10, 3, 1), raw()), 0, "no icon, nobody else: 0");
+    }
+
+    #[test]
+    fn a_new_icon_not_drawn_yet_is_answered_with_the_fallback_place() {
+        let r = rig(None, CoreConfig { rect_packing: Some(RectPacking::OriginSize), ..Default::default() });
+        r.core.shared.set_fallback_rect(Some(Rect { left: 1626, top: 1041, right: 1649, bottom: 1064 }));
+        r.core.on_copydata(DW_NOTIFY_ICON, &icon_block(Nim::Add, 0x10, 3, nif::MESSAGE, 0), raw());
+        let second = r.core.on_copydata(DW_ICON_RECT, &rect_query(0x10, 3, 2), raw());
+        let first = r.core.on_copydata(DW_ICON_RECT, &rect_query(0x10, 3, 1), raw());
+        let rc = crate::tray_wire::rect::unpack_replies(RectPacking::OriginSize, first as u32, second as u32);
+        assert_eq!(rc, Rect { left: 1626, top: 1041, right: 1649, bottom: 1064 });
+        assert_eq!(r.core.on_copydata(DW_ICON_RECT, &rect_query(0x99, 3, 1), raw()), 0, "an icon the tray does not hold gets no place");
     }
 
     #[test]

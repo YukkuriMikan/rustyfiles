@@ -994,6 +994,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     }
 
     private func selectionChanged() {
+        cancelClickRename()
         // Details and the active column share the same table and name cells.
         if AppSettings.selectionBoxes, !viewMode.isGrid {
             let sel = table.selectedRowIndexes
@@ -1300,9 +1301,11 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         // the row after the last one goes away keeps the cursor near where it was
         let next = (selectedRows.last ?? 0) + 1
         let after = folder.flatMap { f in next < Int(f.count()) ? f.item(row: UInt32(next))?.name : nil }
-        run { try FileOps.trash(urls) } done: { [weak self] pairs in
-            FileUndo.shared.record(.moves(pairs), title: String(localized: "Move to Trash"))
+        run { try FileOps.trashKeepingNoTrash(urls) } done: { [weak self] r in
+            if !r.moved.isEmpty { FileUndo.shared.record(.moves(r.moved), title: String(localized: "Move to Trash")) }
             self?.reloadSelecting(after.map { [$0] } ?? [])
+            // on a volume without a Trash (an SMB share): offered for deleting for good, as Finder does
+            if !r.noTrash.isEmpty { self?.offerDeleteForGood(r.noTrash) }
         }
     }
 
@@ -1438,6 +1441,8 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     // MARK: rename
 
     private var renaming: (row: Int, original: String)?
+    /// A name is being edited in the list.
+    var isRenaming: Bool { renaming != nil }
 
     /// The name field of row `row` in the view that is showing.
     private func nameField(_ row: Int, make: Bool) -> NSTextField? {
@@ -1449,6 +1454,25 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             if make { tiles.scrollToItems(at: [path], scrollPosition: .nearestHorizontalEdge) }
             return (tiles.item(at: path) as? TileItem)?.tile.label
         }
+    }
+
+    /// The rename a click on the selected item's name starts once the double-click time is over
+    /// (a second click opens the item instead); anything else done meanwhile cancels it.
+    private var clickRename: DispatchWorkItem?
+    func scheduleClickRename(row: Int) {
+        cancelClickRename()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.renaming == nil, self.selectedRows == [row], self.table.window?.isKeyWindow == true else { return }
+                self.beginRename()
+            }
+        }
+        clickRename = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + NSEvent.doubleClickInterval + 0.05, execute: work)
+    }
+    func cancelClickRename() {
+        clickRename?.cancel()
+        clickRename = nil
     }
 
     func beginRename() {
@@ -1770,6 +1794,26 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         alert.addButton(withTitle: String(localized: "Move to Trash"))
         alert.addButton(withTitle: String(localized: "Cancel"))
         return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    /// Items that could not go to the Trash because their volume has none (issue 1312).
+    private func offerDeleteForGood(_ urls: [URL]) {
+        let a = NSAlert()
+        a.alertStyle = .warning
+        a.messageText = urls.count == 1
+            ? String(localized: "“\(urls[0].lastPathComponent)” can’t be moved to the Trash because its volume doesn’t have one.")
+            : String(localized: "\(urls.count) items can’t be moved to the Trash because their volume doesn’t have one.")
+        a.informativeText = String(localized: "Do you want to delete them immediately? This can’t be undone.")
+        a.addButton(withTitle: String(localized: "Delete Immediately"))
+        a.addButton(withTitle: String(localized: "Cancel"))
+        let go = { [weak self] in
+            self?.run { try TrashBin.delete(urls) } done: { [weak self] in self?.reloadSelecting([]) }
+        }
+        if let w = card.window {
+            a.beginSheetModal(for: w) { if $0 == .alertFirstButtonReturn { go() } }
+        } else if a.runModal() == .alertFirstButtonReturn {
+            go()
+        }
     }
 
     func deleteImmediately(_ urls: [URL]) {
@@ -2274,10 +2318,12 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
 
     private static func sizeKey(_ path: String) -> String { (AppSettings.folderSizeOnDisk ? "disk:" : "") + path }
 
-    /// Two folders are measured at a time, so a long list doesn't swamp the disk.
+    /// The walks run here; the core lets two at a time touch each drive, so a long list doesn't
+    /// swamp a disk, and a walk stuck on one drive (a share that stopped answering) no longer
+    /// keeps the others at "Calculating…" (issue 963): this queue only has to leave room for them.
     private static let sizeQueue: OperationQueue = {
         let q = OperationQueue()
-        q.maxConcurrentOperationCount = 2
+        q.maxConcurrentOperationCount = 8
         q.qualityOfService = .utility
         return q
     }()
@@ -2344,8 +2390,18 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     }
 
     @objc private func folderSized(_ note: Notification) {
-        if let path = note.object as? String { reloadSize(of: path) }
+        guard let path = note.object as? String else { return }
+        // sorted by size: the folder takes its place once counted (a burst of them, once)
+        if sortKey == .size || groupBy.column == .size, folder != nil, archive == nil {
+            resortSoon?.cancel()
+            let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.rearrange() } }
+            resortSoon = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
+        } else {
+            reloadSize(of: path)
+        }
     }
+    private var resortSoon: DispatchWorkItem?
 
     func tableViewSelectionDidChange(_ notification: Notification) { selectionChanged() }
 
@@ -2445,6 +2501,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     /// Space toggles Quick Look, Enter opens, F2 renames, Backspace goes back and ⌘⌫ / Delete
     /// moves to the Trash, as in the Windows app (on a Mac keyboard). False: not ours.
     func handleKey(_ event: NSEvent) -> Bool {
+        cancelClickRename()
         let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let chars = event.charactersIgnoringModifiers ?? ""
         switch (chars, mods) {
@@ -2864,6 +2921,15 @@ extension FileListController {
         let asc = groupBy == .date ? false : (groupBy == .none ? ascending : (groupBy.column == sortKey ? ascending : groupBy.column?.startsAscending ?? true))
         // a grouped list sorts each group's items by the column picked, when it is another one
         let within = groupBy.column.flatMap { $0 == sortKey ? nil : sortKey.sort }
+        // by size, the folders go by the sizes worked out for them, those not counted yet last (issue 1348)
+        if column == .size, archive == nil {
+            var sizes: [String: UInt64] = [:]
+            for row in 0..<folder.count() {
+                guard let item = folder.item(row: row), item.isDir, let path = folder.childPath(row: row) else { continue }
+                if let size = Self.volumeUsed(path) ?? Self.rememberedSize(Self.sizeKey(path), path: path) { sizes[item.name] = size }
+            }
+            folder.setDirSizes(sizes: sizes)
+        }
         folder.arrange(column: column, ascending: asc, foldersFirst: first, showHidden: showHidden, filter: filter,
             thenColumn: within, thenAscending: ascending)
         foldGroups(folder)

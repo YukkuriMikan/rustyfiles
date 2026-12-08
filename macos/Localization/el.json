@@ -1,4 +1,13 @@
 {
+"Rename with a slow second click": "Μετονομασία με αργό δεύτερο κλικ",
+"A click on the name of the item already selected starts renaming it, as in Finder.": "Ένα κλικ στο όνομα του ήδη επιλεγμένου στοιχείου ξεκινά τη μετονομασία του, όπως στο Finder.",
+"Torrents and magnet links are downloaded with HyperDownload": "Τα torrent και οι σύνδεσμοι magnet λαμβάνονται με το HyperDownload",
+"HyperDownload is a free add-on of rustyfiles. Install it in Settings › Add-ons, then open the link again.": "Το HyperDownload είναι δωρεάν πρόσθετο του rustyfiles. Εγκαταστήστε το από Ρυθμίσεις › Πρόσθετα και ανοίξτε ξανά τον σύνδεσμο.",
+"Open Add-ons": "Άνοιγμα πρόσθετων",
+"“%@” can’t be moved to the Trash because its volume doesn’t have one.": "Το «%@» δεν μπορεί να μετακινηθεί στον Κάδο, επειδή ο τόμος του δεν έχει.",
+"%lld items can’t be moved to the Trash because their volume doesn’t have one.": "%lld στοιχεία δεν μπορούν να μετακινηθούν στον Κάδο, επειδή ο τόμος τους δεν έχει.",
+"Do you want to delete them immediately? This can’t be undone.": "Θέλετε να τα διαγράψετε αμέσως; Αυτό δεν αναιρείται.",
+"Delete Immediately": "Άμεση διαγραφή",
 "Package Folder Extensions": "Επεκτάσεις φακέλων-πακέτων",
 "Add Package Extension": "Προσθήκη επέκτασης πακέτου",
 "Edit Package Extension": "Επεξεργασία επέκτασης πακέτου",

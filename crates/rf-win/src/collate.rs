@@ -32,6 +32,29 @@ pub fn compare_chars(a: char, b: char) -> Ordering {
     ka.cmp(&kb)
 }
 
+/// Orders two short texts the way the user's Windows does, character by character. The group
+/// headers of "Group by › Name" use it (issue 1372), so an accented initial sits by its letter.
+pub fn compare_strs(a: &str, b: &str) -> Ordering {
+    compare_with(a, b, key)
+}
+
+fn compare_with(a: &str, b: &str, key_of: impl Fn(char) -> Rc<[u8]>) -> Ordering {
+    let (mut ai, mut bi) = (a.chars(), b.chars());
+    loop {
+        match (ai.next(), bi.next()) {
+            (Some(x), Some(y)) => {
+                let ord = key_of(x).cmp(&key_of(y));
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+            }
+            (Some(_), None) => return Ordering::Greater,
+            (None, Some(_)) => return Ordering::Less,
+            (None, None) => return Ordering::Equal,
+        }
+    }
+}
+
 fn key(c: char) -> Rc<[u8]> {
     if let Some(key) = KEYS.with(|keys| keys.borrow().get(&c).cloned()) {
         return key;
@@ -76,6 +99,23 @@ mod tests {
     /// A name order, as the app sorts with this collator installed.
     fn cmp(a: &str, b: &str) -> Ordering {
         rf_core::sort::natural_cmp_with(zh, a, b)
+    }
+
+    /// Group initials, in the order of the language the test names (issue 1372).
+    fn cmp_in(locale: windows::core::PCWSTR, a: &str, b: &str) -> Ordering {
+        compare_with(a, b, |c| sort_key(locale, c).into())
+    }
+
+    #[test]
+    fn group_initials_follow_the_language_not_the_code_point() {
+        let es = w!("es-ES");
+        // a code point puts "É" and "Ñ" after "Z"; Spanish keeps them by "E" and "N"
+        assert_eq!(cmp_in(es, "É", "Z"), Ordering::Less);
+        assert_eq!(cmp_in(es, "Ñ", "Z"), Ordering::Less);
+        assert_eq!(cmp_in(es, "E", "É"), Ordering::Less);
+        assert_eq!(cmp_in(es, "É", "F"), Ordering::Less);
+        assert_eq!(cmp_in(es, "N", "Ñ"), Ordering::Less);
+        assert_eq!(cmp_in(es, "Ñ", "O"), Ordering::Less);
     }
 
     #[test]

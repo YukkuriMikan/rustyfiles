@@ -12,6 +12,7 @@
 //! | `probe` | the report `rustyfiles --shell-probe` prints | in-memory registry, plain data |
 
 pub mod appcmd;
+pub mod input_panel;
 pub mod minimized;
 pub mod mode;
 pub mod probe;

@@ -21,6 +21,15 @@
   以 Rust 從頭寫成，先支援 Windows，現在也支援 macOS。
 </p>
 
+<table align="center">
+  <tr>
+    <td align="center" width="25%"><h3>0.1 秒</h3>開啟一個有 100,000 個檔案的資料夾<br><sub>File Explorer：1.15 秒</sub></td>
+    <td align="center" width="25%"><h3>17 倍</h3>複製 10,000 個小檔案的速度<br><sub>1.0 秒，File Explorer：17 秒</sub></td>
+    <td align="center" width="25%"><h3>0.02 秒</h3>將 20,000 個檔案移到資源回收筒<br><sub>Windows 自己的引擎：2.3 秒</sub></td>
+    <td align="center" width="25%"><h3>10 倍</h3>比官方 UnRAR 更快解開 RAR<br><sub>我們自己的引擎 rarchive</sub></td>
+  </tr>
+</table>
+
 <p align="center">
   <a href="https://github.com/gelenmedya/rustyfiles/releases/latest"><img alt="最新版本" src="https://img.shields.io/github/v/release/gelenmedya/rustyfiles?label=download&labelColor=232326&color=ff6a1a"></a>
   <a href="https://github.com/gelenmedya/rustyfiles/releases"><img alt="下載次數" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fgelenmedya%2Frustyfiles%2Fbadges%2Fdownloads.json"></a>
@@ -41,6 +50,10 @@
   <br>
   <sub>由一個人開發。如果 rustyfiles 成為你每天使用的檔案管理器，請考慮支持它。</sub>
 </p>
+
+> [!IMPORTANT]
+> **請只從本儲存庫的 [Releases](https://github.com/gelenmedya/rustyfiles/releases)、[rustyfiles.com](https://rustyfiles.com)（其中連結到此處）或其 [Scoop bucket](https://github.com/gelenmedya/scoop-rustyfiles) 取得 rustyfiles。**
+> 已安裝的版本會從 Releases 自動更新。rustyfiles.org 等網站，以及在其他帳號下的本儲存庫副本，都不是我們的；rustyfiles.org 提供的下載檔也不是我們的檔案。rustyfiles 的任何人都不會要求你把指令貼到 PowerShell 或「執行」方塊來安裝或修復：任何留言或訊息如此要求，就是惡意軟體。GitHub 會在每個發行檔旁顯示其 SHA-256，而每個版本的發行說明結尾都附有其 VirusTotal 掃描結果。
 
 <p align="center">
   <a href="https://trendshift.io/repositories/346358?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-346358"><img alt="rustyfiles on Trendshift: repository of the day" src="https://trendshift.io/api/badge/trendshift/repositories/346358/daily" width="250" height="55"></a>
@@ -78,8 +91,7 @@
 
 <img alt="開啟資料夾：rustyfiles 與 File Explorer、Files、Arke 和 Sigma 的比較" src="docs/readme/compare-speed.png" width="100%">
 
-開啟一個有 100,000 個檔案的資料夾，rustyfiles 在背景執行時（設定 › 進階）只需 105 毫秒，從應用程式冷啟動開始也只需 211 毫秒；
-File Explorer 則需要 1.15 秒。這些數字來自應用程式內建的速度測試，位於 設定 › 速度測試，你可以在自己的電腦上驗證。
+開啟一個有 100,000 個檔案的資料夾，rustyfiles 在背景執行時（設定 › 進階）只需 101 毫秒，從應用程式冷啟動開始也只需 237 毫秒；File Explorer 則需要 1.15 秒。rustyfiles 是我們測量過的所有檔案管理器中最快的，包括 Arke 在內，每個資料夾都是如此，無論是冷啟動還是在背景執行。這些數字來自應用程式內建的速度測試，位於 設定 › 速度測試，你可以在自己的電腦上驗證。
 
 <details>
 <summary><b>每一項測量，以及測量方式</b></summary>
@@ -90,14 +102,14 @@ File Explorer 則需要 1.15 秒。這些數字來自應用程式內建的速度
 
 | 資料夾 | rustyfiles（背景執行） | rustyfiles（從零啟動） | File Explorer | [Files](https://files.community)（背景執行） | [Arke](https://github.com/Koimsurai/Arke)（背景執行） | Arke（從零啟動） | [Explorer++](https://explorerplusplus.com) | [Double Commander](https://doublecmd.sourceforge.io) |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|
-| 空資料夾 | **57 毫秒** | 198 毫秒 | 973 毫秒 | 471 毫秒 | 95 毫秒 | 348 毫秒 | 494 毫秒 | 544 毫秒 |
-| 1,000 個檔案 | 96 毫秒 | 209 毫秒 | 1,147 毫秒 | 1,444 毫秒 | **76 毫秒** | 334 毫秒 | 824 毫秒 | 590 毫秒 |
-| 10,000 個檔案 | 93 毫秒 | 221 毫秒 | 1,088 毫秒 | 878 毫秒 | **77 毫秒** | 336 毫秒 | 1,986 毫秒 | 589 毫秒 |
-| 100,000 個檔案 | **105 毫秒** | 211 毫秒 | 1,148 毫秒 | 3,661 毫秒 | 107 毫秒 | 358 毫秒 | 14,913 毫秒 | 1,395 毫秒 |
-| 2,000 張圖片 | 99 毫秒 | 201 毫秒 | 1,152 毫秒 | 1,230 毫秒 | **91 毫秒** | 352 毫秒 | 839 毫秒 | 548 毫秒 |
-| 列出 100,000 個檔案後的記憶體 | 52 MB | 62 MB | 87 MB | 301 MB | 51 MB | 64 MB | 226 MB | 140 MB |
+| 空資料夾 | **52 毫秒** | 180 毫秒 | 972 毫秒 | 700 毫秒 | 74 毫秒 | 291 毫秒 | 494 毫秒 | 544 毫秒 |
+| 1,000 個檔案 | **52 毫秒** | 195 毫秒 | 1,147 毫秒 | 1,489 毫秒 | 78 毫秒 | 300 毫秒 | 824 毫秒 | 590 毫秒 |
+| 10,000 個檔案 | **55 毫秒** | 216 毫秒 | 1,088 毫秒 | 1,707 毫秒 | 84 毫秒 | 313 毫秒 | 1,986 毫秒 | 589 毫秒 |
+| 100,000 個檔案 | **101 毫秒** | 237 毫秒 | 1,148 毫秒 | 3,962 毫秒 | 111 毫秒 | 362 毫秒 | 14,913 毫秒 | 1,395 毫秒 |
+| 2,000 張圖片 | **49 毫秒** | 191 毫秒 | 1,152 毫秒 | 1,401 毫秒 | 51 毫秒 | 302 毫秒 | 839 毫秒 | 548 毫秒 |
+| 列出 100,000 個檔案後的記憶體 | 52 MB | 63 MB | 87 MB | 278 MB | 73 MB | 66 MB | 226 MB | 140 MB |
 
-[Sigma File Manager](https://github.com/aleksey-hoffman/sigma-file-manager) 的啟動時間為 346 毫秒；它無法指定要開啟哪個資料夾，因此沒有自己的一列。於 2026-12-02 在一台電腦上測量（Ryzen 7 9800X3D、32 GB、NVMe SSD、Windows 11），使用 rustyfiles 1.0.7、Files 4.3、Arke 0.11，Explorer++ 與 Double Commander 為目前的發行版本。記憶體為視窗本身程序的私有工作集（工作管理員顯示的數值）；對於有多個程序的應用程式，只計算這一個程序。
+[Sigma File Manager](https://github.com/aleksey-hoffman/sigma-file-manager) 的啟動時間為 346 毫秒；它無法指定要開啟哪個資料夾，因此沒有自己的一列。於一台電腦上測量（Ryzen 7 9800X3D、32 GB、NVMe SSD、Windows 11）：rustyfiles 1.1.5、Files 4.3 與 Arke 0.12 於 2026-12-08；File Explorer（空資料夾除外）、Explorer++ 與 Double Commander 於 2026-12-02。記憶體為視窗本身程序的私有工作集（工作管理員顯示的數值）；對於有多個程序的應用程式，只計算這一個程序。
 
 #### 一個持續變動的 100,000 個檔案資料夾
 
@@ -193,8 +205,10 @@ rustyfiles 會保存本機磁碟的名稱索引，並從索引回答搜尋。在
 
 |  | rustyfiles | Windows 的引擎（File Explorer） |
 |---|--:|--:|
-| 將 20,000 個檔案移到資源回收筒 | **0.03 秒** | 2.7 秒 |
+| 將 20,000 個檔案（2.48 GB）移到資源回收筒 | **0.02 秒** | 2.3 秒 |
 | 解壓縮一個有 10,000 個檔案的 ZIP | **3.2 秒** | 26.2 秒 |
+
+回收筒競賽採用的是 [Arke 自己的測試](https://github.com/Koimsurai/Arke/blob/main/docs/benchmarks.md)：20 個各有 1,000 個檔案的資料夾，從按下 Delete 鍵開始計時，直到資料夾消失為止。Arke 0.12 處理同樣的檔案花了 22 毫秒（三次的中位數；rustyfiles 為 19 毫秒）。
 
 複製引擎會自行處理名稱衝突（取代、略過或兩者都保留），可以暫停與繼續，能逐位元組驗證每一次複製，也能限制速度。複製測試腳本為 `crates/rf-win/examples/copybench.rs`。
 

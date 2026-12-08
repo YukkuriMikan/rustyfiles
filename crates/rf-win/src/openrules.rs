@@ -77,6 +77,56 @@ pub fn open_in_order(path: &Path, key: rf_core::sort::SortKey, ascending: bool) 
     }
 }
 
+/// Splits files opened at once into those that go to Windows' default together (as File Explorer hands a selection to one program:
+/// issue 1363) and those opened one by one: a file `own` says has its own way (the user's program for its type, a picture Photos
+/// opens with its folder). Fewer than two for Windows: all one by one, as before. Pure.
+pub fn together_or_alone(files: Vec<std::path::PathBuf>, own: impl Fn(&Path) -> bool) -> (Vec<std::path::PathBuf>, Vec<std::path::PathBuf>) {
+    if files.iter().filter(|f| !own(f)).count() < 2 {
+        return (Vec::new(), files);
+    }
+    let (alone, together): (Vec<_>, Vec<_>) = files.into_iter().partition(|f| own(f));
+    (together, alone)
+}
+
+/// Opens files of one folder at once: those with Windows' default together, by the default command of their shared shell menu (a
+/// player that keeps one copy running gets them all, not the first one or two: issue 1363), the others one by one. Blocks: call off
+/// the UI thread.
+pub fn open_many(files: Vec<std::path::PathBuf>) {
+    let rules = rules();
+    let own = |f: &Path| default_for(f, &rules, |p| p.is_dir()).is_some() || crate::neighbours::opens_in_packaged_app(f);
+    let (together, alone) = together_or_alone(files, own);
+    let together = if together.is_empty() {
+        together
+    } else {
+        let items = together.clone();
+        let done = crate::sta::call(std::time::Duration::from_secs(30), move || {
+            crate::ctxmenu::invoke_default(windows::Win32::Foundation::HWND::default(), &crate::ctxmenu::ShellTarget::Items(items))
+        });
+        match done {
+            Some(Ok(())) => {
+                // (the user's own files: recent files now, as one opened alone)
+                together.iter().filter(|f| f.is_file()).for_each(|f| crate::shell::note_recent(f));
+                Vec::new()
+            }
+            Some(Err(e)) => {
+                log::warn!("open {} files together: {e:#}; opened one by one", together.len());
+                together
+            }
+            None => {
+                log::warn!("open {} files together: the shell did not answer; opened one by one", together.len());
+                together
+            }
+        }
+    };
+    for f in alone.into_iter().chain(together) {
+        match open_in_order(&f, rf_core::sort::SortKey::Name, true) {
+            Ok(_) if f.is_file() => crate::shell::note_recent(&f),
+            Ok(_) => {}
+            Err(e) => log::warn!("open {f:?}: {e:#}"),
+        }
+    }
+}
+
 /// Starts `program` with the file as its argument, in the file's folder (what "Open with" does for a program the user chose).
 pub fn open_in(program: &str, file: &Path) -> anyhow::Result<()> {
     crate::shell::run_program(Path::new(program), &openrules::file_argument(file), file.parent())
@@ -85,6 +135,23 @@ pub fn open_in(program: &str, file: &Path) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue 1363: several songs opened at once reached the player one or two at a time: each was started on its own, and a player
+    /// that keeps one copy running took only the first ones. The files that open with Windows' default go to it together, as in
+    /// File Explorer; a file with the user's own program (or one Photos opens with its folder) keeps its own way.
+    #[test]
+    fn files_with_windows_default_open_together_the_rest_alone() {
+        use std::path::PathBuf;
+        let p = |s: &str| PathBuf::from(s);
+        let own = |f: &Path| f.extension().is_some_and(|e| e == "txt");
+        let (together, alone) = together_or_alone(vec![p("a.mp3"), p("b.mp3"), p("c.txt"), p("d.flac")], own);
+        assert_eq!(together, [p("a.mp3"), p("b.mp3"), p("d.flac")]);
+        assert_eq!(alone, [p("c.txt")]);
+        // one file left for Windows: opened as before, on its own
+        let (together, alone) = together_or_alone(vec![p("a.mp3"), p("c.txt")], own);
+        assert!(together.is_empty());
+        assert_eq!(alone, [p("a.mp3"), p("c.txt")]);
+    }
 
     fn rule(exts: &[&str], programs: &[&str], double_click: bool) -> OpenRule {
         OpenRule { exts: exts.iter().map(|s| s.to_string()).collect(), programs: programs.iter().map(|s| s.to_string()).collect(), double_click }

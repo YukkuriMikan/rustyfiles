@@ -1235,7 +1235,6 @@ fn mouse_button_held() -> bool {
 struct WindowsDragDropHandler {
     window: Rc<WindowsWindowInner>,
     paths: RefCell<SmallVec<[PathBuf; 2]>>,
-    right_drag: Cell<bool>,
 }
 
 /// rustyfiles fork: the `CF_HDROP` paths of a data object, or `None` when it offers none.
@@ -1299,11 +1298,11 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
         unsafe {
             let idata_obj = pdataobj.ok()?;
             // OLE normally clears the mouse button from the key state by Drop.
-            self.right_drag.set(grfkeystate.contains(MK_RBUTTON));
             let cursor_position = POINT { x: pt.x, y: pt.y };
             if let Some(paths) = read_drag_paths(idata_obj, false) {
                 // rustyfiles fork: app-chosen effect, one the source allows (see dnd_hint.rs)
                 crate::dnd_hint::set_allowed(*pdweffect);
+                crate::dnd_hint::note_keys(grfkeystate);
                 *pdweffect = crate::dnd_hint::choose(grfkeystate, *pdweffect);
                 *self.paths.borrow_mut() = paths.clone();
                 let mut cursor_position = cursor_position;
@@ -1342,6 +1341,7 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
         unsafe {
             // rustyfiles fork: app-chosen effect, one the source allows (see dnd_hint.rs)
             crate::dnd_hint::set_allowed(*pdweffect);
+            crate::dnd_hint::note_keys(grfkeystate);
             *pdweffect = crate::dnd_hint::choose(grfkeystate, *pdweffect);
             self.window
                 .drop_target_helper
@@ -1365,7 +1365,6 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
     }
 
     fn DragLeave(&self) -> windows::core::Result<()> {
-        self.right_drag.set(false);
         unsafe {
             self.window.drop_target_helper.DragLeave().log_err();
         }
@@ -1385,7 +1384,7 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
         pdweffect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
         let idata_obj = pdataobj.ok()?;
-        let right = self.right_drag.replace(false) || grfkeystate.contains(MK_RBUTTON);
+        let right = crate::dnd_hint::right_button();
         let allowed = unsafe { *pdweffect };
         // rustyfiles fork: a drop while a mouse button is still held is not the user's. A drop comes when the drag's source takes
         // the button for released; when it is wrong about that (rustyfiles issue 1072: "passing over a folder tab can move the
@@ -1700,7 +1699,6 @@ fn register_drag_drop(window: &Rc<WindowsWindowInner>) -> Result<()> {
     let handler = WindowsDragDropHandler {
         window: window.clone(),
         paths: RefCell::default(),
-        right_drag: Cell::new(false),
     };
     // The lifetime of `IDropTarget` is handled by Windows, it won't release until
     // we call `RevokeDragDrop`.

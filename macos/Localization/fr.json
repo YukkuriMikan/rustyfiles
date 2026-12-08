@@ -1,4 +1,13 @@
 {
+"Rename with a slow second click": "Renommer d’un second clic lent",
+"A click on the name of the item already selected starts renaming it, as in Finder.": "Un clic sur le nom de l’élément déjà sélectionné lance son renommage, comme dans le Finder.",
+"Torrents and magnet links are downloaded with HyperDownload": "Les torrents et liens magnet se téléchargent avec HyperDownload",
+"HyperDownload is a free add-on of rustyfiles. Install it in Settings › Add-ons, then open the link again.": "HyperDownload est un module gratuit de rustyfiles. Installez-le dans Réglages › Modules, puis rouvrez le lien.",
+"Open Add-ons": "Ouvrir les modules",
+"“%@” can’t be moved to the Trash because its volume doesn’t have one.": "Impossible de placer « %@ » dans la corbeille, car son volume n’en a pas.",
+"%lld items can’t be moved to the Trash because their volume doesn’t have one.": "Impossible de placer %lld éléments dans la corbeille, car leur volume n’en a pas.",
+"Do you want to delete them immediately? This can’t be undone.": "Voulez-vous les supprimer immédiatement ? Cette action est irréversible.",
+"Delete Immediately": "Supprimer immédiatement",
 "Package Folder Extensions": "Extensions des dossiers paquets",
 "Add Package Extension": "Ajouter une extension de paquet",
 "Edit Package Extension": "Modifier l’extension de paquet",

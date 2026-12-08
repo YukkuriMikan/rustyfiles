@@ -1,4 +1,13 @@
 {
+"Rename with a slow second click": "மெதுவான இரண்டாவது கிளிக்கில் பெயர் மாற்று",
+"A click on the name of the item already selected starts renaming it, as in Finder.": "ஏற்கனவே தேர்ந்தெடுத்த உருப்படியின் பெயரைக் கிளிக் செய்தால், Finder போலவே அதன் பெயர் மாற்றம் தொடங்கும்.",
+"Torrents and magnet links are downloaded with HyperDownload": "டோரன்ட்களும் மேக்னெட் இணைப்புகளும் HyperDownload மூலம் பதிவிறக்கப்படும்",
+"HyperDownload is a free add-on of rustyfiles. Install it in Settings › Add-ons, then open the link again.": "HyperDownload என்பது rustyfiles இன் இலவச துணை நிரல். அமைப்புகள் › துணை நிரல்களில் நிறுவி, பின் இணைப்பை மீண்டும் திறக்கவும்.",
+"Open Add-ons": "துணை நிரல்களைத் திற",
+"“%@” can’t be moved to the Trash because its volume doesn’t have one.": "“%@” இன் வால்யூமில் குப்பைத்தொட்டி இல்லாததால் அதை அங்கு நகர்த்த முடியாது.",
+"%lld items can’t be moved to the Trash because their volume doesn’t have one.": "%lld உருப்படிகளின் வால்யூமில் குப்பைத்தொட்டி இல்லாததால் அவற்றை அங்கு நகர்த்த முடியாது.",
+"Do you want to delete them immediately? This can’t be undone.": "அவற்றை உடனே நீக்க வேண்டுமா? இதைச் செயல்தவிர்க்க முடியாது.",
+"Delete Immediately": "உடனே நீக்கு",
 "Package Folder Extensions": "தொகுப்பு கோப்புறை நீட்டிப்புகள்",
 "Add Package Extension": "தொகுப்பு நீட்டிப்பைச் சேர்",
 "Edit Package Extension": "தொகுப்பு நீட்டிப்பைத் திருத்து",

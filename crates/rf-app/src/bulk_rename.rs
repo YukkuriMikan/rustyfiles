@@ -50,6 +50,7 @@ pub struct BulkRename {
     include_ext: bool,
     case_kind: CaseKind,
     results: Vec<Result<String, RenameError>>,
+    meta_ready: bool,
     applying: bool,
     errors: Vec<String>,
     _subs: Vec<Subscription>,
@@ -57,6 +58,16 @@ pub struct BulkRename {
 }
 
 impl EventEmitter<BulkRenameEvent> for BulkRename {}
+
+pub(crate) fn can_bulk_rename(paths: &[PathBuf]) -> bool {
+    let Some(dir) = paths.first().and_then(|p| p.parent()).filter(|d| !d.as_os_str().is_empty()) else {
+        return false;
+    };
+    paths.len() >= 2
+        && !rf_win::ftp::is_ftp(dir)
+        && !crate::archive_view::is_browsable_path_by_name(dir)
+        && paths.iter().all(|p| p.parent() == Some(dir))
+}
 
 pub fn new(paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<BulkRename>) -> BulkRename {
     BulkRename::new(paths, window, cx)
@@ -100,6 +111,7 @@ impl BulkRename {
             let _ = this.update(cx, |b, cx| {
                 b.items = items;
                 b.siblings = siblings;
+                b.meta_ready = true;
                 b.recompute(cx);
             });
         })
@@ -144,6 +156,7 @@ impl BulkRename {
             include_ext: false,
             case_kind: CaseKind::Lower,
             results: Vec::new(),
+            meta_ready: false,
             applying: false,
             errors: Vec::new(),
             _subs: subs,
@@ -185,7 +198,7 @@ impl BulkRename {
     }
 
     fn can_apply(&self) -> bool {
-        !self.applying && self.errors.is_empty() && self.conflicts() == 0 && self.changed() > 0
+        self.meta_ready && !self.applying && self.errors.is_empty() && self.conflicts() == 0 && self.changed() > 0
     }
 
     fn apply(&mut self, cx: &mut Context<Self>) {
@@ -256,8 +269,10 @@ pub(crate) fn run_plan(dir: &std::path::Path, pairs: &[(String, String)]) -> Vec
             if orig_of_tmp.contains_key(&s.to) {
                 dead.insert(s.to.clone());
             } else if let Some(orig) = orig_of_tmp.get(&s.from) {
-                // moving back in failed: put the file back under its original name
-                let _ = std::fs::rename(dir.join(&s.from), dir.join(orig));
+                // moving back in failed: put the file back under its original name without replacing anything
+                if let Err(re) = rf_win::fileops::rename_no_replace(&dir.join(&s.from), &dir.join(orig)) {
+                    errors.push(format!("{orig} (kept as {}): {re}", s.from));
+                }
             }
         } else if !temp_names.contains(&s.to) {
             let from = orig_of_tmp.get(&s.from).cloned().unwrap_or_else(|| s.from.clone());
@@ -602,5 +617,41 @@ impl Render for BulkRename {
             .child(list)
             .children(errors_box)
             .child(footer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::{can_bulk_rename, run_plan};
+
+    #[test]
+    fn can_bulk_rename_requires_at_least_two_same_plain_parent_items() {
+        assert!(!can_bulk_rename(&[]));
+        assert!(!can_bulk_rename(&[PathBuf::from(r"C:\a\one.txt")]));
+        assert!(can_bulk_rename(&[PathBuf::from(r"C:\a\one.txt"), PathBuf::from(r"C:\a\two.txt")]));
+        assert!(!can_bulk_rename(&[PathBuf::from(r"C:\a\one.txt"), PathBuf::from(r"C:\b\two.txt")]));
+        assert!(!can_bulk_rename(&[PathBuf::from("ftp://host/a/one.txt"), PathBuf::from("ftp://host/a/two.txt")]));
+        assert!(!can_bulk_rename(&[PathBuf::from(r"C:\a\pack.zip\one.txt"), PathBuf::from(r"C:\a\pack.zip\two.txt")]));
+    }
+
+    #[test]
+    fn run_plan_rollback_preserves_files_when_swap_step_fails() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("rf-bulkrename-rollback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), b"alpha").unwrap();
+        std::fs::write(dir.join("b.txt"), b"beta").unwrap();
+        // Hold a.txt exclusively so moving a.txt -> b.txt (and tmp -> a.txt) fails;
+        // rollback must restore b.txt from its temp file without replacing a.txt.
+        let _lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(dir.join("a.txt")).unwrap();
+        let errs = run_plan(&dir, &[("a.txt".into(), "b.txt".into()), ("b.txt".into(), "a.txt".into())]);
+        drop(_lock);
+        assert!(!errs.is_empty(), "locked swap must report errors");
+        assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), b"alpha");
+        assert_eq!(std::fs::read(dir.join("b.txt")).unwrap(), b"beta");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

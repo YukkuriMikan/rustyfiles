@@ -10,7 +10,7 @@ use windows::core::BOOL;
 use windows::Win32::System::Com::{CoTaskMemFree, IDataObject};
 use windows::Win32::System::Ole::{DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE};
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId};
-use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetClassNameW, GetWindowThreadProcessId, IsWindowVisible, SW_HIDE, ShowWindow};
+use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetClassNameW, GetSystemMetrics, GetWindowThreadProcessId, IsWindowVisible, SM_SWAPBUTTON, SW_HIDE, ShowWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{BHID_DataObject, SHCreateShellItemArrayFromIDLists, SHDoDragDrop, SHParseDisplayName};
@@ -206,8 +206,9 @@ fn buttons_into_key_state() {
         if GetKeyboardState(&mut state).is_err() {
             return;
         }
+        let swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;
         for vk in [VK_LBUTTON.0, VK_RBUTTON.0, VK_CONTROL.0, VK_SHIFT.0, VK_MENU.0] {
-            let held = (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0;
+            let held = (GetAsyncKeyState(physical_button(vk, swapped) as i32) as u16 & 0x8000) != 0;
             let was = state[vk as usize] & 0x80 != 0;
             // (said once a run: on the first PC it was tried on with a real mouse, 2026-12-04, the left button read "up" at the
             // start of every one of 26 drags, so this is the rule after the join, not an accident worth a line each time)
@@ -217,6 +218,20 @@ fn buttons_into_key_state() {
             state[vk as usize] = (state[vk as usize] & !0x80) | if held { 0x80 } else { 0 };
         }
         let _ = SetKeyboardState(&state);
+    }
+}
+
+/// The physical button to ask `GetAsyncKeyState` about for the key `vk` of the key state (issue 1159).
+///
+/// WHY. `GetAsyncKeyState` reads the physical buttons, the key state holds the logical ones. With the buttons swapped in Windows'
+/// mouse settings the primary (logical left) button is the physical right one; reading the physical left one for it wrote "up"
+/// for the button that was held, and the drag dropped where it began.
+fn physical_button(vk: u16, swapped: bool) -> u16 {
+    match vk {
+        _ if !swapped => vk,
+        v if v == VK_LBUTTON.0 => VK_RBUTTON.0,
+        v if v == VK_RBUTTON.0 => VK_LBUTTON.0,
+        _ => vk,
     }
 }
 
@@ -392,6 +407,17 @@ mod tests {
         assert!(is_invalid_drop_as(&[PathBuf::from(r"C:\a")], Path::new(r"C:\a\sub"), Transfer::Copy));
     }
 
+
+    #[test]
+    fn with_the_buttons_swapped_the_held_primary_button_is_read_from_the_right_one() {
+        let (l, r, ctrl) = (VK_LBUTTON.0, VK_RBUTTON.0, windows::Win32::UI::Input::KeyboardAndMouse::VK_CONTROL.0);
+        assert_eq!(physical_button(l, false), l);
+        assert_eq!(physical_button(r, false), r);
+        // (issue 1159: before, the physical left button stood for the logical left one even with the buttons swapped)
+        assert_eq!(physical_button(l, true), r);
+        assert_eq!(physical_button(r, true), l);
+        assert_eq!(physical_button(ctrl, true), ctrl, "keys are not swapped");
+    }
 
     #[test]
     fn a_file_dragged_copy_only_is_copied_by_our_own_windows_even_on_the_same_drive() {

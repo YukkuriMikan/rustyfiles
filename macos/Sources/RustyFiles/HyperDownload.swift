@@ -16,6 +16,59 @@ enum HyperDownload {
 
     static var isInstalled: Bool { Addons.installed(id) != nil }
 
+    // MARK: the browser extension (HyperDownload's register.rs, rf-app hyperdownload.rs)
+
+    /// The name the extension asks its host by, and the extension's ids: unpacked, and the
+    /// Chrome Web Store's; Firefox's by its own id.
+    static let hostName = "com.gelenmedya.hyperdownload"
+    static let extensionIds = ["pbnficneolckhnkmpagjimjbhjahcepa", "leelanjmdoobhhnljlciednenkgkbjjd"]
+    static let firefoxId = "hyperdownload@gelenmedya"
+
+    /// Where each browser looks for its hosts (under Application Support): Chrome, Edge, Brave,
+    /// Chromium, Vivaldi, Arc; Firefox last. Only browsers that are there get one.
+    private static let browsers: [(dir: String, firefox: Bool)] = [
+        ("Google/Chrome", false), ("Microsoft Edge", false), ("BraveSoftware/Brave-Browser", false),
+        ("Chromium", false), ("Vivaldi", false), ("Arc/User Data", false), ("Mozilla", true),
+    ]
+
+    /// After the add-on is installed, and at each start: the host's own settings beside the
+    /// program (host.json: its data folder and where downloads go) and the browsers' host
+    /// manifests pointing at it, so the extension's "Download with HyperDownload" reaches it.
+    nonisolated static func registerBrowserHost() {
+        guard let program = Addons.installed(id)?.program else { return }
+        let fm = FileManager.default
+        let downloads = fm.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
+        let host: [String: Any] = ["data": dataDir.path, "downloads": downloads.path]
+        if let d = try? JSONSerialization.data(withJSONObject: host, options: [.prettyPrinted, .withoutEscapingSlashes]) {
+            try? d.write(to: program.deletingLastPathComponent().appendingPathComponent("host.json"), options: .atomic)
+        }
+        let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        for b in browsers {
+            let base = support.appendingPathComponent(b.dir, isDirectory: true)
+            guard fm.fileExists(atPath: base.path) else { continue }
+            let hosts = base.appendingPathComponent("NativeMessagingHosts", isDirectory: true)
+            try? fm.createDirectory(at: hosts, withIntermediateDirectories: true)
+            var manifest: [String: Any] = ["name": hostName, "description": "HyperDownload, the download manager of rustyfiles", "path": program.path, "type": "stdio"]
+            if b.firefox {
+                manifest["allowed_extensions"] = [firefoxId]
+            } else {
+                manifest["allowed_origins"] = extensionIds.map { "chrome-extension://\($0)/" }
+            }
+            if let d = try? JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .withoutEscapingSlashes]) {
+                try? d.write(to: hosts.appendingPathComponent(hostName + ".json"), options: .atomic)
+            }
+        }
+    }
+
+    /// The add-on removed: the browsers' manifests go with it.
+    nonisolated static func unregisterBrowserHost() {
+        let fm = FileManager.default
+        let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        for b in browsers {
+            try? fm.removeItem(at: support.appendingPathComponent(b.dir).appendingPathComponent("NativeMessagingHosts").appendingPathComponent(hostName + ".json"))
+        }
+    }
+
     /// A running HyperDownload: its address and secret.
     struct Rpc: Sendable {
         let port: Int

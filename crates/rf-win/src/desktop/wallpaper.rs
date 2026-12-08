@@ -45,11 +45,14 @@ pub fn read_from_api(api: &dyn DesktopWallpaperApi, registry: &dyn RegRead) -> a
     let mut monitors = Vec::new();
     for i in 0..n {
         let path = api.monitor_path(i).with_context(|| format!("GetMonitorDevicePathAt({i})"))?;
-        let rect = api.monitor_rect(&path).with_context(|| format!("GetMonitorRECT({i})"))?;
+        // A disconnected or disabled monitor entry can remain in COM with no valid rect; skipping it keeps the active monitors' own
+        // wallpapers instead of dropping the whole COM read to the single-wallpaper registry fallback.
+        let Ok(rect) = api.monitor_rect(&path) else { continue };
         // a monitor whose picture cannot be read is shown as having none rather than failing the whole read
         let picture = api.wallpaper(&path).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).map(PathBuf::from);
         monitors.push(MonitorWallpaper { device: path, rect, picture });
     }
+    anyhow::ensure!(n == 0 || !monitors.is_empty(), "GetMonitorRECT failed for all {n} monitor(s)");
     let fallback = read_registry(registry, &[]);
     let (position, position_assumed) = match api.position().ok().and_then(Position::from_dwpos) {
         Some(p) => (p, false),
@@ -344,5 +347,46 @@ mod tests {
         ];
         inherit_span_pictures(&mut fill, Position::Fill);
         assert_eq!(fill[1].picture, None, "non-Span modes keep per-monitor emptiness");
+    }
+
+    #[test]
+    fn invalid_monitor_rect_is_skipped_without_dropping_active_monitors_wallpapers() {
+        struct WithStaleMonitor;
+        impl DesktopWallpaperApi for WithStaleMonitor {
+            fn monitor_count(&self) -> anyhow::Result<u32> {
+                Ok(3)
+            }
+            fn monitor_path(&self, i: u32) -> anyhow::Result<String> {
+                Ok(["STALE", "PRIMARY", "SECONDARY"][i as usize].into())
+            }
+            fn monitor_rect(&self, p: &str) -> anyhow::Result<Rect> {
+                match p {
+                    "STALE" => anyhow::bail!("disconnected monitor"),
+                    "PRIMARY" => Ok(Rect::new(0, 0, 2560, 1440)),
+                    _ => Ok(Rect::new(2560, 0, 4480, 1080)),
+                }
+            }
+            fn wallpaper(&self, p: &str) -> anyhow::Result<String> {
+                Ok(match p {
+                    "PRIMARY" => r"D:\one.jpg".into(),
+                    "SECONDARY" => r"D:\two.png".into(),
+                    _ => String::new(),
+                })
+            }
+            fn position(&self) -> anyhow::Result<i32> {
+                Ok(4)
+            }
+            fn background(&self) -> anyhow::Result<u32> {
+                Ok(0)
+            }
+            fn slideshow(&self) -> anyhow::Result<(i32, i32, u32)> {
+                Err(anyhow::anyhow!("none"))
+            }
+        }
+        let w = read_from_api(&WithStaleMonitor, &reg()).unwrap();
+        assert_eq!(w.source, Source::DesktopWallpaperCom);
+        assert_eq!(w.monitors.len(), 2);
+        assert_eq!(w.monitors[0].picture.as_deref(), Some(Path::new(r"D:\one.jpg")));
+        assert_eq!(w.monitors[1].picture.as_deref(), Some(Path::new(r"D:\two.png")));
     }
 }
