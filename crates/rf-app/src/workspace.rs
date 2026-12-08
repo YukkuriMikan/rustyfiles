@@ -12,7 +12,7 @@ use gpui_kit::*;
 use rf_core::{Location, format};
 
 use crate::actions::*;
-use crate::folder_view::{FolderEvent, FolderView, RightPress, ViewMode};
+use crate::folder_view::{FolderEvent, FolderView, ItemPress, ViewMode};
 use crate::image_cache::ImageCache;
 use crate::preview::Preview;
 use crate::places::{self, Places};
@@ -123,7 +123,7 @@ impl Tab {
 }
 
 pub struct Workspace {
-    pub(super) place_press: RightPress<PathBuf>,
+    pub(super) place_press: ItemPress<PathBuf>,
     tabs: Vec<Tab>,
     /// Compact overlay (small, always-on-top window): the placement to restore on exit.
     compact: Option<CompactRestore>,
@@ -1219,7 +1219,7 @@ impl Workspace {
             tab_scroll: ScrollHandle::new(),
             sidebar_scroll_hovered: false,
             sidebar_edge: 0,
-            place_press: RightPress(None),
+            place_press: ItemPress::new(MouseButton::Right),
             _sidebar_edge_task: None,
             tab_scrolled_to: None,
             tab_anim: None,

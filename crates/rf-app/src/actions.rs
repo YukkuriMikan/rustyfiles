@@ -235,7 +235,13 @@ fn without_customized(bindings: impl IntoIterator<Item = KeyBinding>, custom: &s
 
 fn bind(cx: &mut App) {
     let f = Some(FOLDER_CTX);
-    bind_defaults(cx, [KeyBinding::new("tab", LeaveTree, Some(TREE_CTX))]);
+    let tree = Some(TREE_CTX);
+    bind_defaults(cx, [
+        KeyBinding::new("tab", LeaveTree, tree),
+        KeyBinding::new("delete", DeleteItems, tree),
+        KeyBinding::new("ctrl-d", DeleteItems, tree),
+        KeyBinding::new("shift-delete", DeletePermanently, tree),
+    ]);
     // Tab and Shift+Tab walk the window's panes: the address bar, the folder tree, the file list (issue 38: "TAB does not work
     // anywhere"), and in the Open / Save dialog the name box after the list, as in Windows' own dialog. In the list's own
     // context, nearer than the root's Tab; the tree's Shift+Tab goes up to the window's handler.

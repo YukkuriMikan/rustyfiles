@@ -890,7 +890,7 @@ pub struct FolderView {
     picking: bool,
     /// A recent item of the Home page pressed with the left button, and where: moved far enough, it is dragged out (`drag_paths_out`).
     home_press: Option<(PathBuf, Point<Pixels>)>,
-    right_press: RightPress<RightPressTarget>,
+    right_press: ItemPress<RightPressTarget>,
     /// The item of Home's recent list that a click selected: shown in the preview pane, given to the menu (issue 440).
     home_selected: Option<PathBuf>,
     /// Ctrl and the wheel turned so far toward the next size step (a touchpad turns in small pixel steps).
@@ -1195,7 +1195,7 @@ impl FolderView {
             pending_rename: false,
             picking: false,
             home_press: None,
-            right_press: RightPress(None),
+            right_press: ItemPress::new(MouseButton::Right),
             home_selected: None,
             zoom_acc: 0.0,
             name_hit: false,
@@ -4871,7 +4871,7 @@ impl FolderView {
                 // not while a press, a drag, a rubber band, a rename, or a context menu is open, and not over an already-selected item
                 // inside a multi-selection (issue 603: hovering a selected item to right-click collapsed the selection to that item alone)
                 let busy = v.drag_origin.is_some()
-                    || v.right_press.0.is_some()
+                    || v.right_press.pending.is_some()
                     || v.marquee.is_some()
                     || v.renaming.is_some()
                     || v.multi.is_some()
@@ -7326,7 +7326,7 @@ impl FolderView {
                                         if std::mem::take(&mut v.pointer_away) {
                                             cx.notify();
                                         }
-                                        if v.right_press.0.is_some() {
+                                        if v.right_press.pending.is_some() {
                                             v.right_motion(ev, window, cx);
                                             return;
                                         }
@@ -9041,29 +9041,36 @@ enum RightPressTarget {
     Place(PathBuf),
 }
 
-pub(crate) struct RightPress<T>(pub(crate) Option<(Point<Pixels>, T)>);
+pub(crate) struct ItemPress<T> {
+    button: MouseButton,
+    pending: Option<(Point<Pixels>, T)>,
+}
 
-impl<T> RightPress<T> {
+impl<T> ItemPress<T> {
+    pub(crate) fn new(button: MouseButton) -> Self {
+        Self { button, pending: None }
+    }
+
     pub(crate) fn begin(&mut self, position: Point<Pixels>, target: T) {
-        self.0 = Some((position, target));
+        self.pending = Some((position, target));
     }
 
     pub(crate) fn clear(&mut self) {
-        self.0 = None;
+        self.pending = None;
     }
 
     fn past_threshold(&self, position: Point<Pixels>) -> bool {
-        self.0.as_ref().is_some_and(|(at, _)| {
+        self.pending.as_ref().is_some_and(|(at, _)| {
             let d = position - *at;
             d.x.abs() + d.y.abs() > px(8.)
         })
     }
 
     pub(crate) fn moved(&mut self, position: Point<Pixels>, button: Option<MouseButton>) -> Option<T> {
-        if button != Some(MouseButton::Right) {
+        if button != Some(self.button) {
             self.clear();
         } else if self.past_threshold(position) {
-            return self.0.take().map(|(_, target)| target);
+            return self.pending.take().map(|(_, target)| target);
         }
         None
     }
@@ -9072,21 +9079,37 @@ impl<T> RightPress<T> {
         if self.past_threshold(position) {
             self.clear();
         }
-        self.0.take().map(|(_, target)| target)
+        self.pending.take().map(|(_, target)| target)
     }
 }
 
 #[cfg(test)]
 mod right_press_tests {
-    use super::RightPress;
+    use super::ItemPress;
     use crate::gpui::{MouseButton, point, px};
+
+    #[test]
+    fn a_left_press_can_click_or_drag_its_original_folder_only_once() {
+        let at = point(px(10.), px(10.));
+        let far = point(px(40.), px(10.));
+        let mut press = ItemPress::new(MouseButton::Left);
+        press.begin(at, "folder");
+        assert_eq!(press.moved(at, Some(MouseButton::Left)), None);
+        assert_eq!(press.released(at), Some("folder"));
+        press.begin(at, "folder");
+        assert_eq!(press.moved(far, Some(MouseButton::Left)), Some("folder"));
+        assert_eq!(press.released(at), None);
+        press.begin(at, "folder");
+        assert_eq!(press.moved(far, Some(MouseButton::Right)), None);
+        assert_eq!(press.released(at), None);
+    }
 
     #[test]
     fn right_press_opens_one_menu_on_release_or_starts_one_drag() {
         let start = point(px(10.), px(10.));
         let near = point(px(12.), px(10.));
         let far = point(px(30.), px(10.));
-        let mut press = RightPress(None);
+        let mut press = ItemPress::new(MouseButton::Right);
         press.begin(start, "selected");
         assert_eq!(press.moved(near, Some(MouseButton::Right)), None);
         assert_eq!(press.released(near), Some("selected"));

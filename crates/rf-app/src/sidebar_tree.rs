@@ -123,6 +123,7 @@ const FIRST_FRAME_ROWS: usize = 40;
 pub enum TreeEvent {
     /// A click, Enter: show this folder in the active pane. The focus stays in the tree.
     Navigate(PathBuf),
+    Delete(PathBuf, bool),
     /// Ctrl+click, middle click: open it in a new tab (Shift held: the other way round from the setting, this once).
     OpenTab(PathBuf, bool),
     /// Right click: the same menu a sidebar folder gets (Shift held: Windows' own menu, as on the sidebar's rows).
@@ -169,6 +170,7 @@ pub struct SidebarTree {
     /// The sidebar's scroll area: the tree is part of its content and scrolls with it.
     scroll: ScrollHandle,
     focus: FocusHandle,
+    left_press: ItemPress<PathBuf>,
     /// Where the top of the tree is in the scroll area's content, in pixels (measured at every paint).
     tree_top: Rc<Cell<f32>>,
     /// The tree's width (measured with `tree_top`).
@@ -388,6 +390,7 @@ impl SidebarTree {
             images,
             scroll,
             focus: cx.focus_handle(),
+            left_press: ItemPress::new(MouseButton::Left),
             tree_top: Rc::new(Cell::new(0.)),
             tree_w: Rc::new(Cell::new(0.)),
             slide: Slide::REST,
@@ -654,6 +657,16 @@ impl SidebarTree {
         let reqs = self.model.retry(id, self.now());
         self.start_loads(reqs, cx);
         self.after_change(cx);
+    }
+
+    fn delete_cursor(&self, permanent: bool, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        if let Some(row) = self.model.cursor_row().and_then(|r| self.model.rows().get(r))
+            && let Some(path) = self.model.path_of(row.id)
+            && folder_item(row, path)
+        {
+            cx.emit(TreeEvent::Delete(path.to_owned(), permanent));
+        }
     }
 
     fn on_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
@@ -947,6 +960,7 @@ impl SidebarTree {
             div().into_any_element()
         };
         let drop_dir = info.path.to_path_buf();
+        let draggable = folder_item(&row, info.path);
         let (drop_bg, drop_border) = (p.selection, p.accent);
         let full_name = deep.then(|| SharedString::from(crate::rtl::display_text(&info.label)));
         // a USB stick's or a disc's root: "Güvenle çıkar" at the row's end, as in Explorer's navigation pane
@@ -989,6 +1003,7 @@ impl SidebarTree {
                     .rounded(theme::RADIUS_SM)
                     .when(can_expand, |d| d.hover(|s| s.bg(p.pressed)))
                     .child(chevron)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         // opening a branch is not navigating
                         cx.stop_propagation();
@@ -1040,7 +1055,20 @@ impl SidebarTree {
                         .child(Icon::new(L::Eject).size(px(14.)).text_color(p.text_tertiary)),
                 )
             })
+            .when(draggable, |d| d.on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                if let Some(path) = this.model.path_of(id) {
+                    this.left_press.begin(ev.position, path.to_owned());
+                    window.focus(&this.focus, cx);
+                    this.model.set_cursor(id);
+                    cx.notify();
+                }
+            })))
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                if draggable && let Some(at) = ev.mouse_position()
+                    && this.left_press.released(at).as_deref() != this.model.path_of(id)
+                {
+                    return;
+                }
                 window.focus(&this.focus, cx);
                 // a double click opens or closes the folder, as in File Explorer's tree (issue 788); the first click went there
                 if ev.click_count() == 2 && can_expand {
@@ -1076,6 +1104,11 @@ impl SidebarTree {
                 .on_drop(move |paths: &ExternalPaths, _, cx| drop_files(paths, drop_dir.clone(), cx)))
             .into_any_element()
     }
+}
+
+// A drive, profile or UNC share is a navigation root. Only folders beneath one are file-operation sources.
+fn folder_item(row: &Row, path: &Path) -> bool {
+    row.kind == RowKind::Node && row.depth > 0 && path.file_name().is_some()
 }
 
 impl Render for SidebarTree {
@@ -1117,6 +1150,7 @@ impl Render for SidebarTree {
         let scroll = self.scroll.clone();
         let top = self.tree_top.clone();
         let wide = self.tree_w.clone();
+        let drag_source = cx.entity().downgrade();
         let probe = canvas(
             move |b, window, cx| {
                 let y = f32::from(b.origin.y - scroll.bounds().origin.y - scroll.offset().y);
@@ -1129,7 +1163,19 @@ impl Render for SidebarTree {
                     window.request_animation_frame();
                 }
             },
-            |_, _, _, _| {},
+            move |_, _, window, _| {
+                // The first movement can already be over the file list or outside the sidebar (issue 1067).
+                let tree = drag_source.clone();
+                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        let _ = tree.update(cx, |t, _| {
+                            if let Some(path) = t.left_press.moved(ev.position, ev.pressed_button) {
+                                crate::ops::drag_paths_out(vec![path]);
+                            }
+                        });
+                    }
+                });
+            },
         )
         .absolute()
         .top_0()
@@ -1143,6 +1189,10 @@ impl Render for SidebarTree {
             .h(px(n as f32 * ROW_H))
             .track_focus(&self.focus)
             .key_context(crate::actions::TREE_CTX)
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.left_press.clear()))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.left_press.clear()))
+            .on_action(cx.listener(|this, _: &crate::actions::DeleteItems, _, cx| this.delete_cursor(false, cx)))
+            .on_action(cx.listener(|this, _: &crate::actions::DeletePermanently, _, cx| this.delete_cursor(true, cx)))
             // (Tab: the keyboard goes to the file list. As an action, see `actions::TREE_CTX`.)
             .on_action(cx.listener(|_, _: &crate::actions::LeaveTree, _, cx| {
                 cx.stop_propagation();
@@ -1228,6 +1278,9 @@ impl Workspace {
                 self.search.update(cx, |s, cx| s.set_value("", window, cx));
             }
             TreeEvent::OpenTab(path, shift) => self.open_tab_as_set(Location::Path(path.clone()), *shift, window, cx),
+            TreeEvent::Delete(path, permanent) => {
+                self.active_tab().clone().update(cx, |v, cx| v.delete_paths(vec![path.clone()], *permanent, window, cx));
+            }
             TreeEvent::RightPress(path, at) => self.place_press.begin(*at, path.clone()),
             // from the keyboard: not the physical Shift key's classic menu, and next to the row, not at the mouse
             TreeEvent::KeyMenu(path, at) => self.sidebar_menu_at(path.clone(), false, *at, window, cx),
@@ -1374,6 +1427,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn tree_file_operations_only_take_folder_rows_below_a_root() {
+        use super::{Row, RowKind, folder_item};
+        let row = Row { id: 1, depth: 1, kind: RowKind::Node };
+        for path in [r"C:\Games", r"\\nas\share\Games"] {
+            assert!(folder_item(&row, Path::new(path)));
+        }
+        for path in [r"C:\", r"\\nas\share"] {
+            assert!(!folder_item(&row, Path::new(path)));
+        }
+        for path in [r"\\nas", r"C:\Users\me"] {
+            assert!(!folder_item(&Row { depth: 0, ..row }, Path::new(path)));
+        }
+        assert!(!folder_item(&Row { kind: RowKind::Error, ..row }, Path::new(r"C:\Games")));
     }
 
     #[test]
