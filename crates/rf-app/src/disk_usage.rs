@@ -67,6 +67,8 @@ pub struct DiskUsageView {
     area: Size<Pixels>,
     cells: Option<((u32, Metric, i32, i32), Vec<Cell>)>,
     started: std::time::Instant,
+    /// The folders the mouse's Back button came up from, the last one first: its Forward button goes down them again (issue 1495).
+    ahead: Vec<u32>,
     _poll: Option<Task<()>>,
 }
 
@@ -86,6 +88,7 @@ impl DiskUsageView {
             area: size(px(600.), px(400.)),
             cells: None,
             started: std::time::Instant::now(),
+            ahead: Vec::new(),
             _poll: None,
         };
         this.poll(cx);
@@ -131,6 +134,8 @@ impl DiskUsageView {
     }
 
     fn go(&mut self, id: u32, cx: &mut Context<Self>) {
+        // a folder picked by hand: the way Back came up no longer leads anywhere
+        self.ahead.clear();
         self.cur = id;
         self.selected = None;
         self.refresh_kids();
@@ -143,6 +148,30 @@ impl DiskUsageView {
             self.go(p, cx);
             self.selected = Some(from);
         }
+    }
+
+    /// The mouse's Back button: up one folder, as the Up button (issue 1495: it did nothing here, while it goes back in a folder view).
+    fn back(&mut self, cx: &mut Context<Self>) {
+        let from = self.cur;
+        let mut ahead = std::mem::take(&mut self.ahead);
+        self.up(cx);
+        if self.cur != from {
+            ahead.push(from);
+        }
+        self.ahead = ahead;
+    }
+
+    /// The mouse's Forward button: down again into the folder Back came up from.
+    fn forward(&mut self, cx: &mut Context<Self>) {
+        let Some(&next) = self.ahead.last() else { return };
+        if self.tree.as_ref().and_then(|t| t.parent(next)) != Some(self.cur) {
+            self.ahead.clear();
+            return;
+        }
+        let mut ahead = std::mem::take(&mut self.ahead);
+        ahead.pop();
+        self.go(next, cx);
+        self.ahead = ahead;
     }
 
     fn set_metric(&mut self, m: Metric, cx: &mut Context<Self>) {
@@ -554,6 +583,8 @@ impl Render for DiskUsageView {
 
         v_flex()
             .size_full()
+            .on_mouse_down(MouseButton::Navigate(NavigationDirection::Back), cx.listener(|v, _: &MouseDownEvent, _, cx| v.back(cx)))
+            .on_mouse_down(MouseButton::Navigate(NavigationDirection::Forward), cx.listener(|v, _: &MouseDownEvent, _, cx| v.forward(cx)))
             .child(header)
             .child(
                 h_flex()

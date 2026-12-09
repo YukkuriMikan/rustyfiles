@@ -1,4 +1,8 @@
 {
+"Mouse Button %@": "ប៊ូតុងកណ្ដុរ %@",
+"Press a keyboard shortcut or click a mouse side button.": "ចុចផ្លូវកាត់ក្ដារចុច ឬចុចប៊ូតុងចំហៀងនៃកណ្ដុរ។",
+"At the top of a drive too": "នៅកំពូលនៃដ្រាយផងដែរ",
+"Off, the folders at a drive's top (Macintosh HD, a USB disk) show “Calculate size”: together they are the whole disk.": "ពេលបិទ ថតនៅកំពូលនៃដ្រាយ (Macintosh HD, ថាស USB) បង្ហាញ “គណនាទំហំ”៖ រួមគ្នា វាគឺជាថាសទាំងមូល។",
 "Rename with a slow second click": "ប្ដូរឈ្មោះដោយចុចលើកទីពីរយឺតៗ",
 "A click on the name of the item already selected starts renaming it, as in Finder.": "ការចុចលើឈ្មោះធាតុដែលបានជ្រើសរួច នឹងចាប់ផ្ដើមប្ដូរឈ្មោះវា ដូចក្នុង Finder។",
 "Torrents and magnet links are downloaded with HyperDownload": "ឯកសារ Torrent និងតំណ magnet ត្រូវបានទាញយកដោយ HyperDownload",
@@ -1076,5 +1080,6 @@
 "Dual pane: each pane shows its path": "ផ្នែកទ្វេ៖ ផ្នែកនីមួយៗបង្ហាញផ្លូវរបស់វា",
 "Closing the last tab": "ពេលបិទថេបចុងក្រោយ",
 "Closes the window": "បិទបង្អួច",
-"Keeps the window and shows Home": "រក្សាបង្អួច ហើយបង្ហាញទំព័រដើម"
+"Keeps the window and shows Home": "រក្សាបង្អួច ហើយបង្ហាញទំព័រដើម",
+"Some mice (such as the Logitech MX Master) send swipe events instead of raw side-button events. If your side buttons don’t work, turn on this option.": "កណ្ដុរមួយចំនួន (ដូចជា Logitech MX Master) ផ្ញើព្រឹត្តិការណ៍អូស ជំនួសឱ្យព្រឹត្តិការណ៍ប៊ូតុងចំហៀងដើម។ បើប៊ូតុងចំហៀងមិនដំណើរការ សូមបើកជម្រើសនេះ។"
 }

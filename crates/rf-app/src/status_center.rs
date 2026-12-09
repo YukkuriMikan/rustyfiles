@@ -772,7 +772,7 @@ pub fn start_with_id(
                     rf_win::fileops::Held::Move => t!("Başka bir programda açık olduğu için taşınamıyor."),
                 };
                 cx.spawn(async move |cx| {
-                    let again = crate::ops::settle_in_use(items, why, w, cx).await;
+                    let again = crate::ops::settle_in_use(items, why, true, w, cx).await;
                     let _ = reply.send(again);
                 })
                 .detach();
@@ -2680,7 +2680,12 @@ fn panel(ops: &Entity<Ops>, p: &Palette, cx: &App) -> Div {
 
 /// An upstream release stays visible in the Status Center after its toast is dismissed.
 fn update_row(p: &Palette) -> Option<AnyElement> {
-    let crate::installer::State::Available(version) = crate::installer::state() else { return None };
+    use crate::installer::State;
+    let (title, action, store) = match crate::installer::state() {
+        State::Available(version) => (format!("{} {version}", t!("Yeni sürüm var:")), t!("Sürüm notları"), false),
+        State::StoreUpdate => (t!("Microsoft Store'da yeni sürüm var.").to_string(), t!("Microsoft Store'da aç"), true),
+        _ => return None,
+    };
     Some(
         h_flex()
             .mx_1()
@@ -2692,7 +2697,7 @@ fn update_row(p: &Palette) -> Option<AnyElement> {
             .rounded(theme::RADIUS_SM)
             .bg(p.selection)
             .child(Icon::new(L::RefreshCw).size(px(16.)).text_color(p.accent))
-            .child(div().flex_1().text_sm().font_weight(FontWeight::SEMIBOLD).child(format!("{} {version}", t!("Yeni sürüm var:"))))
+            .child(div().flex_1().text_sm().font_weight(FontWeight::SEMIBOLD).child(title))
             .child(
                 div()
                     .id("sc-update-notes")
@@ -2704,8 +2709,8 @@ fn update_row(p: &Palette) -> Option<AnyElement> {
                     .text_xs()
                     .cursor_pointer()
                     .hover(|s| s.opacity(0.9))
-                    .child(t!("Sürüm notları"))
-                    .on_click(|_, _, _| crate::installer::open_releases()),
+                    .child(action)
+                    .on_click(move |_, _, cx| if store { cx.open_url(crate::settings_view::STORE_PAGE); } else { crate::installer::open_releases(); }),
             )
             .into_any_element(),
     )

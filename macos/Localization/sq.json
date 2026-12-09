@@ -1,4 +1,8 @@
 {
+"Mouse Button %@": "Butoni i miut %@",
+"Press a keyboard shortcut or click a mouse side button.": "Shtypni një shkurtore tastiere ose klikoni një buton anësor të miut.",
+"At the top of a drive too": "Edhe në rrënjën e diskut",
+"Off, the folders at a drive's top (Macintosh HD, a USB disk) show “Calculate size”: together they are the whole disk.": "Joaktiv: dosjet në rrënjën e një disku (Macintosh HD, një disk USB) shfaqin “Llogarit madhësinë”: së bashku janë i gjithë disku.",
 "Rename with a slow second click": "Riemërto me një klikim të dytë të ngadaltë",
 "A click on the name of the item already selected starts renaming it, as in Finder.": "Një klikim mbi emrin e artikullit të zgjedhur nis riemërtimin e tij, si në Finder.",
 "Torrents and magnet links are downloaded with HyperDownload": "Torrentët dhe lidhjet magnet shkarkohen me HyperDownload",
@@ -1076,5 +1080,6 @@
 "Dual pane: each pane shows its path": "Dy panele: çdo panel shfaq shtegun e vet",
 "Closing the last tab": "Mbyllja e skedës së fundit",
 "Closes the window": "Mbyll dritaren",
-"Keeps the window and shows Home": "E mban dritaren dhe shfaq Shtëpinë"
+"Keeps the window and shows Home": "E mban dritaren dhe shfaq Shtëpinë",
+"Some mice (such as the Logitech MX Master) send swipe events instead of raw side-button events. If your side buttons don’t work, turn on this option.": "Disa mausë (si Logitech MX Master) dërgojnë ngjarje rrëshqitjeje në vend të ngjarjeve origjinale të butonave anësorë. Nëse butonat anësorë nuk funksionojnë, aktivizojeni këtë mundësi."
 }

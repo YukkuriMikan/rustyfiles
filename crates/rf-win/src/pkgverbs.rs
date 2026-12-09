@@ -181,7 +181,13 @@ fn read_packages() -> Vec<Declared> {
     let mut out: Vec<Declared> = Vec::new();
     for full in newest_of_each(names.collect()) {
         let Ok(root) = key.open(&full).and_then(|k| k.get_string("PackageRootFolder")) else { continue };
-        let Ok(xml) = std::fs::read_to_string(Path::new(&root).join("AppxManifest.xml")) else { continue };
+        // A package with an external location keeps its manifest in its own folder under WindowsApps, while the registry names the
+        // program's folder (issue 1514: Bandizip, QQ, PixPin, PowerRename, OneDrive). Their commands were found only through the
+        // classic menu until 1.1.5 asked it with CMF_ASYNCVERBSTATE, as Explorer does, which leaves them out of it.
+        let manifest = std::fs::read_to_string(Path::new(&root).join("AppxManifest.xml"))
+            .ok()
+            .or_else(|| crate::dock::iconload::package_path(&full).and_then(|p| std::fs::read_to_string(p.join("AppxManifest.xml")).ok()));
+        let Some(xml) = manifest else { continue };
         if !xml.contains("windows.fileExplorerContextMenus") {
             continue;
         }
@@ -680,6 +686,17 @@ mod tests {
 
 #[cfg(test)]
 mod manual {
+    /// What this PC's packages declare, printed: `cargo test -p rf-win --lib pkgverbs -- --ignored --nocapture declared_look`.
+    /// Issue 1514: OneDrive, Bandizip and the other packages with an external location are listed here only when their manifest is read
+    /// from the package's own folder.
+    #[test]
+    #[ignore]
+    fn declared_look() {
+        for d in super::declared() {
+            println!("{} {:?} {:?}", d.package_full, d.types, d.clsid);
+        }
+    }
+
     /// This account's real packages: the commands for a folder, a text file and a folder's background (titles only; nothing runs).
     #[test]
     #[ignore]

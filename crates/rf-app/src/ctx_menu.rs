@@ -457,7 +457,7 @@ impl FolderView {
                     .side_keys("Ctrl+Alt+C"),
             );
         }
-        // The commands seldom needed come with Shift held (Shift+right click, Shift+F10), as Explorer's extended commands do, or always
+        // The commands seldom needed come with Shift held (Shift+F10: Shift+right click opens the classic menu, above), as Explorer's extended commands do, or always
         // with Settings › General › "Always show every command" (the full menus are long).
         let full = shift_down() || cx.global::<crate::settings::Settings>().menu_show_all;
         if full && !in_archive {
@@ -914,6 +914,7 @@ fn layout_items(me: &Me, mode: ViewMode, style: crate::folder_view::GridStyle, c
         layout(t!("Kartlar"), L::LayoutList, ViewMode::Grid, GridStyle::Cards, "Ctrl+Shift+4"),
         layout(t!("Izgara"), L::LayoutGrid, ViewMode::Grid, GridStyle::Tiles, "Ctrl+Shift+2"),
         layout(t!("Sütunlar"), L::Columns3, ViewMode::Columns, GridStyle::Tiles, "Ctrl+Shift+3"),
+        layout(t!("Fotoğraflar"), L::Images, ViewMode::Grid, GridStyle::Photos, "Ctrl+Shift+6"),
     ]
 }
 
@@ -1187,12 +1188,12 @@ fn own_new_items(me: &Me) -> Vec<Item> {
 }
 
 fn own_new_folder(me: &Me) -> Item {
-    Item::action(t!("Klasör"), MenuIcon::Tinted(L::Folder, crate::theme::kind_color(crate::icons::Category::Folder, true)), act(me, |v, _, cx| v.create_new(true, cx)))
+    Item::action(t!("Klasör"), MenuIcon::Tinted(L::Folder, crate::theme::kind_color(crate::icons::Category::Folder, true)), act(me, |v, w, cx| v.create_new(true, w, cx)))
         .bind(MenuCommand::NewFolder).hint("Ctrl+Shift+N")
 }
 
 fn own_new_text(me: &Me) -> Item {
-    Item::action(t!("Metin belgesi"), icon(L::FileText), act(me, |v, _, cx| v.create_new(false, cx)))
+    Item::action(t!("Metin belgesi"), icon(L::FileText), act(me, |v, w, cx| v.create_new(false, w, cx)))
 }
 
 /// The order of the New menu: Folder and Shortcut first, a line, then every kind of file by its name, A to Z, ours (Text document)
@@ -1806,7 +1807,7 @@ fn with_packaged(packaged: Vec<Packaged>, rest: Pending, prefs: &crate::settings
 
 /// Explorer's access keys on our own rows (Discussion 721: "delete with D, new with W"), the letters of Windows' English menu, which
 /// Chinese, Japanese and Korean Windows show in brackets too; a row that already has one (from Windows' own menu) keeps it.
-fn own_access_keys(items: &mut [Item]) {
+pub(crate) fn own_access_keys(items: &mut [Item]) {
     let table: [(&str, char); 13] = [
         (t!("Aç"), 'o'),
         (t!("Yeni"), 'w'),

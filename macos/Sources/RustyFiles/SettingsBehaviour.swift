@@ -242,13 +242,20 @@ extension AppSettings {
         set { store(newValue, "openAfterExtract") }
     }
 
-    /// Two fingers swiped left or right on the trackpad go back and forward (issue 430).
+    /// Whether horizontal swipes navigate back and forward by default.
     static var swipeNavigation: Bool {
         get { flag("swipeNavigation", true) }
         set { store(newValue, "swipeNavigation") }
     }
 
     /// The Size column shows folders' sizes by itself, worked out in the background.
+    /// Folder sizes are worked out at the top of a drive too (/, a USB disk's root), as on
+    /// Windows; off, they are there only on "Calculate size" (issue 324, 963).
+    static var folderSizesAtDriveTop: Bool {
+        get { flag("folderSizesAtDriveTop", false) }
+        set { store(newValue, "folderSizesAtDriveTop") }
+    }
+
     /// Folder sizes are worked out on network shares too (Windows' folder_sizes_on_network); off: only on this Mac's disks.
     static var folderSizesOnNetwork: Bool {
         get { flag("folderSizesOnNetwork", false) }

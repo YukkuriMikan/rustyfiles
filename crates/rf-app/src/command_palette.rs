@@ -70,6 +70,7 @@ fn commands() -> Vec<Cmd> {
         cmd!("Sütun görünümü", "Ctrl+Shift+3", L::Columns3, ViewColumns),
         cmd!("Kart görünümü", "Ctrl+Shift+4", L::LayoutList, ViewCards),
         cmd!("Liste görünümü", "Ctrl+Shift+5", L::TextAlignJustify, ViewList),
+        cmd!("Fotoğraf görünümü", "Ctrl+Shift+6", L::Images, ViewPhotos),
         cmd!("Simgeleri büyüt", "Ctrl+=", L::ZoomIn, ZoomIn),
         cmd!("Rafa ekle", "Ctrl+Shift+S", L::Inbox, AddToShelf),
         cmd!("Rafı göster/gizle", "", L::Inbox, ToggleShelf),

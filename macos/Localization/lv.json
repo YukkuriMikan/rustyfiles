@@ -1,4 +1,8 @@
 {
+"Mouse Button %@": "Peles poga %@",
+"Press a keyboard shortcut or click a mouse side button.": "Nospiediet īsinājumtaustiņu vai noklikšķiniet ar peles sānu pogu.",
+"At the top of a drive too": "Arī diska saknē",
+"Off, the folders at a drive's top (Macintosh HD, a USB disk) show “Calculate size”: together they are the whole disk.": "Izslēgts: diska saknes mapes (Macintosh HD, USB disks) rāda “Aprēķināt lielumu”: kopā tās ir viss disks.",
 "Rename with a slow second click": "Pārdēvēt ar lēnu otro klikšķi",
 "A click on the name of the item already selected starts renaming it, as in Finder.": "Noklikšķinot uz jau atlasīta vienuma nosaukuma, sākas tā pārdēvēšana, kā Finder.",
 "Torrents and magnet links are downloaded with HyperDownload": "Torenti un magnet saites tiek lejupielādētas ar HyperDownload",
@@ -1076,5 +1080,6 @@
 "Dual pane: each pane shows its path": "Dubultpanelis: katrs panelis rāda savu ceļu",
 "Closing the last tab": "Aizverot pēdējo cilni",
 "Closes the window": "Aizver logu",
-"Keeps the window and shows Home": "Saglabā logu un parāda sākumu"
+"Keeps the window and shows Home": "Saglabā logu un parāda sākumu",
+"Some mice (such as the Logitech MX Master) send swipe events instead of raw side-button events. If your side buttons don’t work, turn on this option.": "Dažas peles (piemēram, Logitech MX Master) neapstrādātu sānu pogu notikumu vietā nosūta vilkšanas žestu notikumus. Ja sānu pogas nedarbojas, ieslēdziet šo opciju."
 }

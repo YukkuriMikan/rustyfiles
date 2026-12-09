@@ -1,4 +1,8 @@
 {
+"Mouse Button %@": "دکمهٔ ماوس %@",
+"Press a keyboard shortcut or click a mouse side button.": "یک میان‌بر صفحه‌کلید را بزنید یا روی یک دکمهٔ کناری ماوس کلیک کنید.",
+"At the top of a drive too": "در ریشهٔ درایو هم",
+"Off, the folders at a drive's top (Macintosh HD, a USB disk) show “Calculate size”: together they are the whole disk.": "خاموش: پوشه‌های ریشهٔ یک درایو (Macintosh HD، دیسک USB) «محاسبهٔ اندازه» را نشان می‌دهند: با هم کل دیسک‌اند.",
 "Rename with a slow second click": "تغییر نام با کلیک دوم آهسته",
 "A click on the name of the item already selected starts renaming it, as in Finder.": "کلیک روی نام موردی که از قبل انتخاب شده، تغییر نام آن را شروع می‌کند، مانند Finder.",
 "Torrents and magnet links are downloaded with HyperDownload": "تورنت‌ها و پیوندهای مگنت با HyperDownload دانلود می‌شوند",
@@ -1076,5 +1080,6 @@
 "Dual pane: each pane shows its path": "دو پنجره‌ای: هر پنل مسیر خود را نشان می‌دهد",
 "Closing the last tab": "بستن آخرین زبانه",
 "Closes the window": "پنجره را می‌بندد",
-"Keeps the window and shows Home": "پنجره را نگه می‌دارد و خانه را نشان می‌دهد"
+"Keeps the window and shows Home": "پنجره را نگه می‌دارد و خانه را نشان می‌دهد",
+"Some mice (such as the Logitech MX Master) send swipe events instead of raw side-button events. If your side buttons don’t work, turn on this option.": "بعضی ماوس‌ها (مانند Logitech MX Master) به‌جای رویدادهای خام دکمه‌های کناری، رویدادهای کشیدن ارسال می‌کنند. اگر دکمه‌های کناری کار نمی‌کنند، این گزینه را روشن کنید."
 }

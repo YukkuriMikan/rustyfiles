@@ -1,4 +1,8 @@
 {
+"Mouse Button %@": "Tipka miša %@",
+"Press a keyboard shortcut or click a mouse side button.": "Pritisnite tipkovnički prečac ili kliknite bočnu tipku miša.",
+"At the top of a drive too": "I u korijenu pogona",
+"Off, the folders at a drive's top (Macintosh HD, a USB disk) show “Calculate size”: together they are the whole disk.": "Isključeno: mape u korijenu pogona (Macintosh HD, USB disk) prikazuju „Izračunaj veličinu”: zajedno su cijeli disk.",
 "Rename with a slow second click": "Preimenuj sporim drugim klikom",
 "A click on the name of the item already selected starts renaming it, as in Finder.": "Klik na naziv već odabrane stavke započinje njezino preimenovanje, kao u Finderu.",
 "Torrents and magnet links are downloaded with HyperDownload": "Torrenti i magnet poveznice preuzimaju se pomoću HyperDownloada",
@@ -1076,5 +1080,6 @@
 "Dual pane: each pane shows its path": "Dvostruka ploča: svaka ploča prikazuje svoj put",
 "Closing the last tab": "Zatvaranje zadnje kartice",
 "Closes the window": "Zatvara prozor",
-"Keeps the window and shows Home": "Zadržava prozor i prikazuje Početno"
+"Keeps the window and shows Home": "Zadržava prozor i prikazuje Početno",
+"Some mice (such as the Logitech MX Master) send swipe events instead of raw side-button events. If your side buttons don’t work, turn on this option.": "Neki miševi (poput Logitech MX Mastera) šalju događaje povlačenja umjesto izvornih događaja bočnih tipki. Ako bočne tipke ne rade, uključite ovu opciju."
 }

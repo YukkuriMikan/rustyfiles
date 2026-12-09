@@ -300,8 +300,9 @@ final class TileCollectionView: NSCollectionView, NSServicesMenuRequestor {
 
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
+        let downItem = indexPathForItem(at: point)
         if event.clickCount == 1, isSelectable, allowsMultipleSelection,
-           indexPathForItem(at: point) == nil,
+           downItem == nil,
            !event.modifierFlags.contains(.control) {
             let initial = selectionIndexPaths
             let toggle = event.modifierFlags.contains(.command)
@@ -323,12 +324,22 @@ final class TileCollectionView: NSCollectionView, NSServicesMenuRequestor {
             return
         }
         super.mouseDown(with: event)
-        guard event.clickCount == 2 else { return }
-        if indexPathForItem(at: convert(event.locationInWindow, from: nil)) != nil {
-            list?.openSelected()
-        } else {
-            // Files › Double-click empty space to go up (issue 439)
-            list?.emptySpaceDoubleClicked()
+        if event.clickCount == 2 {
+            if indexPathForItem(at: convert(event.locationInWindow, from: nil)) != nil {
+                list?.openSelected()
+            } else {
+                // Files › Double-click empty space to go up (issue 439)
+                list?.emptySpaceDoubleClicked()
+            }
+        } else if event.clickCount == 1, let at = downItem,
+                  !event.modifierFlags.contains(.control),
+                  let up = NSApp.currentEvent, up.type == .leftMouseUp,
+                  hypot(up.locationInWindow.x - event.locationInWindow.x, up.locationInWindow.y - event.locationInWindow.y) < 4,
+                  indexPathForItem(at: convert(up.locationInWindow, from: nil)) == at,
+                  selectionIndexPaths == [at],
+                  let list {
+            // Files › Open items with a single click, in grid layouts too (issue 1511)
+            list.singleClickRow(list.gridRow(at), modifiers: event.modifierFlags)
         }
     }
 

@@ -1,4 +1,8 @@
 {
+"Mouse Button %@": "Nút chuột %@",
+"Press a keyboard shortcut or click a mouse side button.": "Nhấn một phím tắt hoặc nhấp nút bên của chuột.",
+"At the top of a drive too": "Cả ở gốc ổ đĩa",
+"Off, the folders at a drive's top (Macintosh HD, a USB disk) show “Calculate size”: together they are the whole disk.": "Khi tắt, các thư mục ở gốc ổ đĩa (Macintosh HD, ổ USB) hiện “Tính kích thước”: gộp lại chúng là cả ổ đĩa.",
 "Rename with a slow second click": "Đổi tên bằng cú nhấp thứ hai chậm",
 "A click on the name of the item already selected starts renaming it, as in Finder.": "Nhấp vào tên của mục đã được chọn sẽ bắt đầu đổi tên mục đó, như trong Finder.",
 "Torrents and magnet links are downloaded with HyperDownload": "Torrent và liên kết magnet được tải bằng HyperDownload",
@@ -1076,5 +1080,6 @@
 "Dual pane: each pane shows its path": "Hai ngăn: mỗi ngăn hiện đường dẫn của nó",
 "Closing the last tab": "Khi đóng thẻ cuối cùng",
 "Closes the window": "Đóng cửa sổ",
-"Keeps the window and shows Home": "Giữ cửa sổ và hiện Nhà"
+"Keeps the window and shows Home": "Giữ cửa sổ và hiện Nhà",
+"Some mice (such as the Logitech MX Master) send swipe events instead of raw side-button events. If your side buttons don’t work, turn on this option.": "Một số chuột (như Logitech MX Master) gửi sự kiện vuốt thay vì sự kiện gốc của nút bên. Nếu nút bên không hoạt động, hãy bật tùy chọn này."
 }

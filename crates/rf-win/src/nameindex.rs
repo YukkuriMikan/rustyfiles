@@ -251,6 +251,13 @@ struct Chunk {
 
 const CLOUD: u8 = 8;
 
+/// Whether the walk goes into a folder with these flags: any folder but a reparse point, and a reparse point only when it is a
+/// cloud folder (OneDrive's placeholders, issue 885). Junctions and symbolic links stay listed but are not entered. The flag was set
+/// since 0b16d915 but the walks only looked at REPARSE, so OneDrive's subfolders were never searched (issue 1634).
+fn enters(f: u8) -> bool {
+    f & DIR != 0 && (f & REPARSE == 0 || f & CLOUD != 0)
+}
+
 fn flags_of(a: u32, tag: u32) -> u8 {
     let mut f = 0;
     if a & attrs::DIRECTORY != 0 {
@@ -398,7 +405,7 @@ pub fn read_refresh(plan: RefreshPlan, cancel: &AtomicBool) -> Refresh {
         }
         for (name, (f, frn)) in now {
             let path = d.path.join(&name);
-            let sub = (f & DIR != 0 && f & REPARSE == 0 && !skipped(&path) && !cancel.load(Ordering::Relaxed)).then(|| Index::build(&path, cancel));
+            let sub = (enters(f) && !skipped(&path) && !cancel.load(Ordering::Relaxed)).then(|| Index::build(&path, cancel));
             diff.added.push(Added { name, flags: f, frn, sub });
         }
         out.dirs.push(diff);
@@ -571,7 +578,7 @@ fn walk<'s>(sc: &rayon::Scope<'s>, b: &'s Build<'s>, dir: PathBuf, id: u32) {
     for (i, (&len, &f)) in lens.iter().zip(&flags).enumerate() {
         let name = &names[off..off + len as usize];
         off += len as usize;
-        if f & DIR != 0 && f & REPARSE == 0 {
+        if enters(f) {
             let sub = dir.join(String::from_utf8_lossy(name).as_ref());
             let child = base + i as u32;
             // the folder itself is listed (it can be found by name), its contents aren't
@@ -1479,6 +1486,16 @@ mod tests {
         let p = ix.search("main", None, false, 10).unwrap();
         assert_eq!(p, [root.join("Proje").join("main.rs")]);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_walk_enters_cloud_folders_but_not_junctions() {
+        let dir = attrs::DIRECTORY | attrs::REPARSE_POINT;
+        assert!(enters(flags_of(attrs::DIRECTORY, 0)));
+        assert!(enters(flags_of(dir, 0x9000_601a)), "a OneDrive folder is searched (issue 1634)");
+        assert!(!enters(flags_of(dir, 0xA000_0003)), "a junction is listed, not entered");
+        assert!(!enters(flags_of(dir, 0xA000_000C)), "a symbolic link is listed, not entered");
+        assert!(!enters(flags_of(attrs::REPARSE_POINT, 0x9000_601a)), "a cloud file is no folder");
     }
 
     #[test]

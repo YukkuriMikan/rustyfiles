@@ -8,7 +8,7 @@ installing or operating it. The connections it can make are listed here, each wi
 
 | Connection | When | What is sent | How to turn it off |
 |---|---|---|---|
-| **Updates** from GitHub (`api.github.com`, `github.com`) | Every two hours, only while Settings › About › "Download updates automatically" is on, and when you press "Check for updates" | An ordinary request for the list of releases, then the download of the new version | Turn "Download updates automatically" off |
+| **Updates** from GitHub (`api.github.com`, `github.com`) | Every two hours, only while Settings › About › "Download updates automatically" is on, and when you press "Check for updates" | An ordinary request for the list of releases, then the download of the new version | Turn "Download updates automatically" off. The Microsoft Store edition asks the Store instead, and the Store installs the update |
 | **Add-on catalogue** from GitHub (`raw.githubusercontent.com`) | When you open Settings › Add-ons, and when you install an add-on | An ordinary request for the catalogue file and the add-on's download | Do not open the Add-ons page |
 | **Weather in the Dock** from Open-Meteo (`api.open-meteo.com`, `geocoding-api.open-meteo.com`) | Only when the experimental Dock is on AND you typed a city, or turned on "Use my location" (both off by default); every 30 minutes | The city you typed, or your position rounded to about a kilometre | Leave the city empty and "Use my location" off |
 | **Web search** in HyperSearch | Only when you pick "Search the web" | Your search text, to the search engine you chose, in your browser | Do not pick a web result |

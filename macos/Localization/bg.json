@@ -1,4 +1,8 @@
 {
+"Mouse Button %@": "Бутон на мишката %@",
+"Press a keyboard shortcut or click a mouse side button.": "Натиснете клавишна комбинация или страничен бутон на мишката.",
+"At the top of a drive too": "И в корена на диск",
+"Off, the folders at a drive's top (Macintosh HD, a USB disk) show “Calculate size”: together they are the whole disk.": "Изкл.: папките в корена на диск (Macintosh HD, USB диск) показват „Изчисли размера“: заедно те са целият диск.",
 "Rename with a slow second click": "Преименуване с бавно второ щракване",
 "A click on the name of the item already selected starts renaming it, as in Finder.": "Щракване върху името на вече избрания елемент започва преименуването му, както във Finder.",
 "Torrents and magnet links are downloaded with HyperDownload": "Торентите и magnet връзките се изтеглят с HyperDownload",
@@ -1076,5 +1080,6 @@
 "Dual pane: each pane shows its path": "Два панела: всеки показва пътя си",
 "Closing the last tab": "Затваряне на последния раздел",
 "Closes the window": "Затваря прозореца",
-"Keeps the window and shows Home": "Запазва прозореца и показва Начало"
+"Keeps the window and shows Home": "Запазва прозореца и показва Начало",
+"Some mice (such as the Logitech MX Master) send swipe events instead of raw side-button events. If your side buttons don’t work, turn on this option.": "Някои мишки (например Logitech MX Master) изпращат събития за плъзгане вместо необработени събития от страничните бутони. Ако страничните бутони не работят, включете тази опция."
 }

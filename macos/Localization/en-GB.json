@@ -1,4 +1,8 @@
 {
+"Mouse Button %@": "Mouse Button %@",
+"Press a keyboard shortcut or click a mouse side button.": "Press a keyboard shortcut or click a mouse side button.",
+"At the top of a drive too": "At the top of a drive too",
+"Off, the folders at a drive's top (Macintosh HD, a USB disk) show “Calculate size”: together they are the whole disk.": "Off, the folders at a drive's top (Macintosh HD, a USB disk) show “Calculate size”: together they are the whole disk.",
 "Rename with a slow second click": "Rename with a slow second click",
 "A click on the name of the item already selected starts renaming it, as in Finder.": "A click on the name of the item already selected starts renaming it, as in Finder.",
 "Torrents and magnet links are downloaded with HyperDownload": "Torrents and magnet links are downloaded with HyperDownload",
@@ -1076,5 +1080,6 @@
 "Dual pane: each pane shows its path": "Dual pane: each pane shows its path",
 "Closing the last tab": "Closing the last tab",
 "Closes the window": "Closes the window",
-"Keeps the window and shows Home": "Keeps the window and shows Home"
+"Keeps the window and shows Home": "Keeps the window and shows Home",
+"Some mice (such as the Logitech MX Master) send swipe events instead of raw side-button events. If your side buttons don’t work, turn on this option.": "Some mice (such as the Logitech MX Master) send swipe events instead of raw side-button events. If your side buttons don’t work, turn on this option."
 }

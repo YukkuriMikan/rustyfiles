@@ -379,7 +379,7 @@ fn rewrite_zip(
     }
     ctx.total += keep_bytes;
     let pw = if encrypted { opts.pw() } else { None };
-    let mut zw = zip::ZipWriter::new(BufWriter::with_capacity(CHUNK, File::create(part)?));
+    let mut zw = zip::ZipWriter::new(BufWriter::with_capacity(CHUNK, crate::create_part(part)?));
     let mut n_removed = 0u64;
     for i in 0..za.len() {
         check(ctx)?;
@@ -453,7 +453,8 @@ fn rewrite_7z(
     }
     ctx.total += keep;
     let mut reader = sevenz_rust2::ArchiveReader::from_archive(ar, open_source(archive)?, sz_password(opts));
-    let mut sw = sevenz_rust2::ArchiveWriter::create(part).map_err(|e| anyhow::Error::new(e).context(crate::tr::tr("7z oluşturulamadı")))?;
+    let file = crate::create_part(part).with_context(|| crate::tr::tr("7z oluşturulamadı"))?;
+    let mut sw = sevenz_rust2::ArchiveWriter::new(file).map_err(|e| anyhow::Error::new(e).context(crate::tr::tr("7z oluşturulamadı")))?;
     sw.set_content_methods(sz_content_methods(5, if encrypted { opts.pw() } else { None }));
 
     let mut n_removed = 0u64;
@@ -512,7 +513,7 @@ fn rewrite_tar(
     ctx.total += old_len;
     let counter = Rc::new(Cell::new(0u64));
     let mut ar = tar::Archive::new(open_stream(kind, archive, counter.clone())?);
-    let out = BufWriter::with_capacity(CHUNK, File::create(part)?);
+    let out = BufWriter::with_capacity(CHUNK, crate::create_part(part)?);
     let n: u64;
     let finish: Box<dyn FnOnce() -> io::Result<()>>;
     match kind {

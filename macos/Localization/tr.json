@@ -1,4 +1,8 @@
 {
+"Mouse Button %@": "Fare Düğmesi %@",
+"Press a keyboard shortcut or click a mouse side button.": "Bir klavye kısayoluna basın ya da farenin yan düğmesine tıklayın.",
+"At the top of a drive too": "Sürücünün en üstünde de",
+"Off, the folders at a drive's top (Macintosh HD, a USB disk) show “Calculate size”: together they are the whole disk.": "Kapalıyken bir sürücünün en üstündeki klasörler (Macintosh HD, bir USB disk) “Boyutu hesapla” gösterir: hepsi birlikte bütün disktir.",
 "Rename with a slow second click": "Yavaş ikinci tıklamayla yeniden adlandır",
 "A click on the name of the item already selected starts renaming it, as in Finder.": "Zaten seçili bir öğenin adına tıklamak, Finder'daki gibi onu yeniden adlandırmayı başlatır.",
 "Torrents and magnet links are downloaded with HyperDownload": "Torrent'ler ve magnet bağlantıları HyperDownload ile indirilir",
@@ -1077,5 +1081,6 @@
 "Dual pane: each pane shows its path": "Çift bölme: her bölme kendi yolunu gösterir",
 "Closing the last tab": "Son sekme kapatılırken",
 "Closes the window": "Pencereyi kapatır",
-"Keeps the window and shows Home": "Pencereyi tutar ve Giriş’i gösterir"
+"Keeps the window and shows Home": "Pencereyi tutar ve Giriş’i gösterir",
+"Some mice (such as the Logitech MX Master) send swipe events instead of raw side-button events. If your side buttons don’t work, turn on this option.": "Bazı fareler (Logitech MX Master gibi) ham yan düğme olayları yerine kaydırma olayları gönderir. Yan düğmeler çalışmıyorsa bu seçeneği açın."
 }

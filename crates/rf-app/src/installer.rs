@@ -92,6 +92,11 @@ fn before_uninstall() {
 pub enum State {
     /// Not installed by Velopack: no updates.
     NotInstalled,
+    /// The Microsoft Store edition (an MSIX package): the Store updates it, Velopack never looks. Nothing waiting there, or the
+    /// Store could not be asked.
+    Store,
+    /// The Store edition: the Store has a newer version; the About page and the Status Center lead to its page.
+    StoreUpdate,
     Idle,
     Checking,
     UpToDate,
@@ -253,6 +258,18 @@ pub fn check() {
         announce("9.9.9".into());
         return;
     }
+    // the Store edition is the Store's to update (its policy: no updates of its own): asked whether the Store has one
+    if rf_win::package::is_packaged() {
+        match rf_win::package::store_update_available() {
+            Ok(true) => set(State::StoreUpdate),
+            Ok(false) => set(State::Store),
+            Err(e) => {
+                log::info!("store edition: the Store could not be asked for an update: {e}");
+                set(State::Store);
+            }
+        }
+        return;
+    }
     let Some(um) = manager() else {
         set(State::NotInstalled);
         return;
@@ -279,6 +296,12 @@ pub fn open_releases() {
 pub fn spawn_checks(cx: &mut gpui_kit::App, changed: impl Fn(&mut gpui_kit::App) + 'static) {
     // test copies don't look for updates, unless they fake one (RUSTYFILES_FAKE_UPDATE)
     let fake = std::env::var_os("RUSTYFILES_FAKE_UPDATE").is_some();
+    // the Store edition: the Store updates it, the checks below ask the Store (asked first, so that a test copy of the package says
+    // so too)
+    if rf_win::package::is_packaged() && !fake {
+        log::info!("store edition: package {}", rf_win::package::full_name().unwrap_or_default());
+        set(State::Store);
+    }
     if std::env::var_os("RUSTYFILES_CONFIG_DIR").is_some() && !fake {
         return;
     }

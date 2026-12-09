@@ -270,7 +270,7 @@ impl Item {
             Item::CatchExplorer => (
                 L::ExternalLink,
                 t!("Explorer pencerelerini yakala"),
-                t!("Bir program Explorer'ı kendisi açarsa aynı yer rustyfiles'ta açılır"),
+                t!("Explorer'da açılan bir klasör, onu kim açmış olursa olsun rustyfiles'ta açılır"),
             ),
             Item::Dock => (L::PanelBottom, t!("Dock"), t!("Görev çubuğu yerine Başlat, uygulamalar, tepsi ve saat; tek anahtarla kapanır")),
             Item::Glass => (L::Sparkles, "HyperGlass", t!("Pencerelerin arkası cam gibi buzlu görünür")),

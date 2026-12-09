@@ -92,12 +92,13 @@ final class MillerColumn: NSScrollView {
         }
     }
 
-    func clicked(_ i: Int, double: Bool) {
+    func clicked(_ i: Int, double: Bool, modifiers: NSEvent.ModifierFlags = []) {
         guard let dir, let item = item(i) else { return }
         let url = dir.appendingPathComponent(item.name)
         if item.isDir && !isPackage(item) {
             onOpenFolder?(url)
-        } else if double {
+        } else if double || (AppSettings.singleClick == .always && modifiers.intersection([.command, .shift, .control]).isEmpty) {
+            // Files › Open items with a single click, for files in side columns (issue 1511)
             NSWorkspace.shared.open(url)
         } else {
             onPick?(url)
@@ -170,7 +171,7 @@ final class MillerRows: HoverView {
 
     override func mouseUp(with event: NSEvent) {
         guard let i = index(at: convert(event.locationInWindow, from: nil)) else { return }
-        column?.clicked(i, double: event.clickCount >= 2)
+        column?.clicked(i, double: event.clickCount >= 2, modifiers: event.modifierFlags)
     }
 
     override func otherMouseUp(with event: NSEvent) {

@@ -1,4 +1,8 @@
 {
+"Mouse Button %@": "Botó del ratolí %@",
+"Press a keyboard shortcut or click a mouse side button.": "Premeu una drecera de teclat o feu clic a un botó lateral del ratolí.",
+"At the top of a drive too": "També a l’arrel d’una unitat",
+"Off, the folders at a drive's top (Macintosh HD, a USB disk) show “Calculate size”: together they are the whole disk.": "Desactivat: les carpetes de l’arrel d’una unitat (Macintosh HD, un disc USB) mostren «Calcula la mida»: juntes són tot el disc.",
 "Rename with a slow second click": "Canvia el nom amb un segon clic lent",
 "A click on the name of the item already selected starts renaming it, as in Finder.": "Un clic al nom de l’element ja seleccionat en comença a canviar el nom, com al Finder.",
 "Torrents and magnet links are downloaded with HyperDownload": "Els torrents i els enllaços magnet es baixen amb HyperDownload",
@@ -1076,5 +1080,6 @@
 "Dual pane: each pane shows its path": "Doble panell: cada panell mostra la seva ruta",
 "Closing the last tab": "En tancar l'última pestanya",
 "Closes the window": "Tanca la finestra",
-"Keeps the window and shows Home": "Manté la finestra i mostra Inici"
+"Keeps the window and shows Home": "Manté la finestra i mostra Inici",
+"Some mice (such as the Logitech MX Master) send swipe events instead of raw side-button events. If your side buttons don’t work, turn on this option.": "Alguns ratolins (com el Logitech MX Master) envien esdeveniments de lliscament en lloc dels esdeveniments originals dels botons laterals. Si els botons laterals no funcionen, activeu aquesta opció."
 }

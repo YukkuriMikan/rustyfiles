@@ -1,4 +1,8 @@
 {
+"Mouse Button %@": "Tlačidlo myši %@",
+"Press a keyboard shortcut or click a mouse side button.": "Stlačte klávesovú skratku alebo kliknite bočným tlačidlom myši.",
+"At the top of a drive too": "Aj v koreni disku",
+"Off, the folders at a drive's top (Macintosh HD, a USB disk) show “Calculate size”: together they are the whole disk.": "Vypnuté: priečinky v koreni disku (Macintosh HD, USB disk) ukazujú „Vypočítať veľkosť“: spolu sú celým diskom.",
 "Rename with a slow second click": "Premenovať pomalým druhým kliknutím",
 "A click on the name of the item already selected starts renaming it, as in Finder.": "Kliknutie na názov už vybratej položky začne jej premenovanie, ako vo Finderi.",
 "Torrents and magnet links are downloaded with HyperDownload": "Torrenty a magnet odkazy sa sťahujú pomocou HyperDownload",
@@ -1076,5 +1080,6 @@
 "Dual pane: each pane shows its path": "Dva panely: každý panel zobrazuje svoju cestu",
 "Closing the last tab": "Zatvorenie poslednej karty",
 "Closes the window": "Zatvorí okno",
-"Keeps the window and shows Home": "Ponechá okno a zobrazí Domov"
+"Keeps the window and shows Home": "Ponechá okno a zobrazí Domov",
+"Some mice (such as the Logitech MX Master) send swipe events instead of raw side-button events. If your side buttons don’t work, turn on this option.": "Niektoré myši (napríklad Logitech MX Master) odosielajú udalosti potiahnutia namiesto nespracovaných udalostí bočných tlačidiel. Ak bočné tlačidlá nefungujú, zapnite túto možnosť."
 }

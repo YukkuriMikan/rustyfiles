@@ -1,4 +1,8 @@
 {
+"Mouse Button %@": "鼠标按钮 %@",
+"Press a keyboard shortcut or click a mouse side button.": "按下键盘快捷键，或点按鼠标侧键。",
+"At the top of a drive too": "驱动器顶层也计算",
+"Off, the folders at a drive's top (Macintosh HD, a USB disk) show “Calculate size”: together they are the whole disk.": "关闭时，驱动器顶层的文件夹（Macintosh HD、USB 磁盘）显示“计算大小”：它们合起来就是整个磁盘。",
 "Rename with a slow second click": "慢速再次点按以重命名",
 "A click on the name of the item already selected starts renaming it, as in Finder.": "点按已选中项目的名称即可开始重命名，与 Finder 相同。",
 "Torrents and magnet links are downloaded with HyperDownload": "种子和磁力链接使用 HyperDownload 下载",
@@ -970,6 +974,7 @@
 "Invert selection": "反选",
 "Swipe to go back and forward": "轻扫以前进或后退",
 "Two fingers left or right on the trackpad, as in Finder. Follows Trackpad › Swipe between pages in System Settings.": "在触控板上用两指向左或向右滑动，与 Finder 一致。跟随系统设置中的“触控板 › 在页面间轻扫”。",
+"Some mice (such as the Logitech MX Master) send swipe events instead of raw side-button events. If your side buttons don’t work, turn on this option.": "部分鼠标（例如罗技 Logitech MX Master）会发送轻扫事件，而不是原始侧键事件。如果侧键失效，请打开此选项。",
 "just now": "刚刚",
 "{n} min ago": "{n} 分钟前",
 "{n} h ago": "{n} 小时前",

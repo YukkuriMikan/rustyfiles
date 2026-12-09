@@ -821,6 +821,12 @@ pub fn copy(sources: &[PathBuf], dest_dir: &Path, tracker: &Tracker, threads: us
 /// `fileops::transfer_tracked`; undo pairs land in `tracker.results`. A verification failure
 /// is an `Err` (the copies stay).
 pub fn transfer(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: Arc<Tracker>) -> anyhow::Result<bool> {
+    // A destination that is gone is made again: Undo of a move that merged folders moves files back into the source folder the
+    // merge removed once it was empty (issue 1632: "Undo fails after a folder-merge Move"). Nothing else asks for a folder that
+    // does not exist; one the user cannot write to still fails below, as before.
+    if !dest_dir.exists() && local_fs(dest_dir) {
+        let _ = std::fs::create_dir_all(dest_dir);
+    }
     // pasting where the items already are ("x - Copy"), and anything not on a plain file
     // system path: the shell's way
     let same_dir = sources.iter().all(|s| s.parent() == Some(dest_dir));
@@ -880,8 +886,7 @@ fn finish(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: &Arc<Tr
         }
     }
     for (d, fs) in by_dir {
-        // the shell reports its own results; those files' undo is covered by their folder
-        let t = Arc::new(Tracker::new(Box::new(|_, _, _| {}), tracker.cancel.clone()));
+        let t = leftover_tracker(tracker);
         ok &= absorb_no_shell(crate::fileops::transfer_tracked(kind, &fs, &d, t), fs.len(), &mut left)?;
     }
     // checks: asked for, or a move about to delete its sources
@@ -919,6 +924,17 @@ fn finish(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: &Arc<Tr
         return Err(crate::engine_guard::PartlyDone { op, left: Some(left) }.into());
     }
     Ok(ok)
+}
+
+/// The tracker for the single files our engine could not write, handed to the shell's engine. Its results stay its own (the shell
+/// reports them; those files' undo is covered by their folder), but its progress goes to the operation's card and the card's Pause and
+/// Stop hold it. WHY (issue 1498): a file pasted into the root of C: is refused to our engine (administrators only) and copied by the
+/// shell's engine after Windows' prompt; with a tracker of its own the card stood at 0 % until the end and Pause did nothing.
+fn leftover_tracker(main: &Arc<Tracker>) -> Arc<Tracker> {
+    let to = main.clone();
+    let mut t = Tracker::new(Box::new(move |total, done, name| (to.on_progress)(total, done, name)), main.cancel.clone());
+    t.paused = main.paused.clone();
+    Arc::new(t)
 }
 
 /// The answer of a leftover hand-over to the shell's engine, with "no shell is running" turned into a count of items left (`false`: not
@@ -1387,6 +1403,27 @@ fn local_fs(p: &Path) -> bool {
 }
 
 #[cfg(test)]
+mod leftover_tests {
+    use super::*;
+
+    #[test]
+    fn the_shells_leftovers_report_on_the_operations_card_and_obey_its_pause() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let s = seen.clone();
+        let main = Arc::new(Tracker::new(Box::new(move |t, d, n| s.lock().unwrap().push((t, d, n))), Arc::new(std::sync::atomic::AtomicBool::new(false))));
+        let t = leftover_tracker(&main);
+        (t.on_progress)(10, 4, Some("big.iso".into()));
+        assert_eq!(*seen.lock().unwrap(), vec![(10, 4, Some("big.iso".to_string()))]);
+        main.paused.store(true, Ordering::Relaxed);
+        assert!(t.paused.load(Ordering::Relaxed), "the card's Pause holds the shell's part");
+        main.cancel.store(true, Ordering::Relaxed);
+        assert!(t.cancel.load(Ordering::Relaxed));
+        t.results.lock().unwrap().push(("a".into(), "b".into()));
+        assert!(main.results.lock().unwrap().is_empty(), "its results stay its own");
+    }
+}
+
+#[cfg(test)]
 mod tests {
 
     /// Issue 938: Windows uses the faster plain copy when either end is on SMB.
@@ -1761,6 +1798,19 @@ mod tests {
         std::fs::create_dir_all(lone.join("iç")).unwrap();
         assert!(transfer(Transfer::Move, &[lone.clone()], &dst, Arc::new(tracker())).unwrap());
         assert!(!lone.exists() && dst.join("tek/iç").is_dir());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn undo_moves_back_into_a_folder_the_merge_removed() {
+        // issue 1632: a merge move deletes the emptied source folder; Undo then moves the files back into a folder that is gone
+        let base = base("undo-merge");
+        let (gone, dst) = (base.join("kaynak").join("Fotoğraflar"), base.join("hedef"));
+        std::fs::create_dir_all(&dst).unwrap();
+        std::fs::write(dst.join("resim.jpg"), b"jpg").unwrap();
+        assert!(transfer(Transfer::Move, &[dst.join("resim.jpg")], &gone, Arc::new(tracker())).unwrap());
+        assert_eq!(std::fs::read(gone.join("resim.jpg")).unwrap(), b"jpg");
+        assert!(!dst.join("resim.jpg").exists());
         let _ = std::fs::remove_dir_all(&base);
     }
 

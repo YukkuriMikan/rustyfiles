@@ -1,4 +1,8 @@
 {
+"Mouse Button %@": "Մկնիկի կոճակ %@",
+"Press a keyboard shortcut or click a mouse side button.": "Սեղմեք ստեղնաշարի դյուրանցում կամ մկնիկի կողային կոճակը։",
+"At the top of a drive too": "Նաև սկավառակի արմատում",
+"Off, the folders at a drive's top (Macintosh HD, a USB disk) show “Calculate size”: together they are the whole disk.": "Անջատված. սկավառակի արմատի թղթապանակները (Macintosh HD, USB սկավառակ) ցույց են տալիս «Հաշվել չափը»․ միասին դրանք ամբողջ սկավառակն են։",
 "Rename with a slow second click": "Վերանվանել դանդաղ երկրորդ սեղմումով",
 "A click on the name of the item already selected starts renaming it, as in Finder.": "Արդեն ընտրված տարրի անվան վրա սեղմելը սկսում է դրա վերանվանումը, ինչպես Finder-ում։",
 "Torrents and magnet links are downloaded with HyperDownload": "Թորենթներն ու magnet հղումները ներբեռնվում են HyperDownload-ով",
@@ -1076,5 +1080,6 @@
 "Dual pane: each pane shows its path": "Երկակի վահանակ. յուրաքանչյուր վահանակ ցույց է տալիս իր ուղին",
 "Closing the last tab": "Վերջին ներդիրը փակելը",
 "Closes the window": "Փակում է պատուհանը",
-"Keeps the window and shows Home": "Պահում է պատուհանը և ցույց է տալիս Տունը"
+"Keeps the window and shows Home": "Պահում է պատուհանը և ցույց է տալիս Տունը",
+"Some mice (such as the Logitech MX Master) send swipe events instead of raw side-button events. If your side buttons don’t work, turn on this option.": "Որոշ մկներ (օրինակ՝ Logitech MX Master-ը) կողային կոճակների չմշակված իրադարձությունների փոխարեն ուղարկում են սահեցման իրադարձություններ։ Եթե կողային կոճակները չեն աշխատում, միացրեք այս ընտրանքը։"
 }

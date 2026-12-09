@@ -1,4 +1,8 @@
 {
+"Mouse Button %@": "माउस बटन %@",
+"Press a keyboard shortcut or click a mouse side button.": "कोई कीबोर्ड शॉर्टकट दबाएँ या माउस का साइड बटन क्लिक करें।",
+"At the top of a drive too": "ड्राइव के शीर्ष पर भी",
+"Off, the folders at a drive's top (Macintosh HD, a USB disk) show “Calculate size”: together they are the whole disk.": "बंद होने पर ड्राइव के शीर्ष के फ़ोल्डर (Macintosh HD, USB डिस्क) “आकार की गणना करें” दिखाते हैं: वे मिलकर पूरी डिस्क हैं।",
 "Rename with a slow second click": "धीमे दूसरे क्लिक से नाम बदलें",
 "A click on the name of the item already selected starts renaming it, as in Finder.": "पहले से चुने आइटम के नाम पर क्लिक करने से उसका नाम बदलना शुरू होता है, जैसे Finder में।",
 "Torrents and magnet links are downloaded with HyperDownload": "टॉरेंट और मैग्नेट लिंक HyperDownload से डाउनलोड होते हैं",
@@ -1076,5 +1080,6 @@
 "Dual pane: each pane shows its path": "दोहरा पैन: हर पैन अपना पाथ दिखाता है",
 "Closing the last tab": "आखिरी टैब बंद करना",
 "Closes the window": "विंडो बंद करता है",
-"Keeps the window and shows Home": "विंडो रखता है और मुख पृष्ठ दिखाता है"
+"Keeps the window and shows Home": "विंडो रखता है और मुख पृष्ठ दिखाता है",
+"Some mice (such as the Logitech MX Master) send swipe events instead of raw side-button events. If your side buttons don’t work, turn on this option.": "कुछ माउस (जैसे Logitech MX Master) साइड बटन के मूल इवेंट के बजाय स्वाइप इवेंट भेजते हैं। यदि साइड बटन काम नहीं करते हैं, तो यह विकल्प चालू करें।"
 }

@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
 use windows::Win32::UI::Shell::{
-    FILEOPERATION_FLAGS, FOF_ALLOWUNDO, FOF_NOCONFIRMMKDIR, FOF_NOERRORUI, FOF_RENAMEONCOLLISION, FOFX_ADDUNDORECORD,
-    FOF_WANTNUKEWARNING, FOFX_RECYCLEONDELETE, FileOperation, IFileOperation, IShellItem, SHCreateItemFromParsingName,
+    FILEOPERATION_FLAGS, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOCONFIRMMKDIR, FOF_NOERRORUI, FOF_RENAMEONCOLLISION, FOFX_ADDUNDORECORD,
+    FOF_WANTNUKEWARNING, FOFX_RECYCLEONDELETE, FOFX_SHOWELEVATIONPROMPT, FileOperation, IFileOperation, IShellItem, SHCreateItemFromParsingName,
 };
 use windows::core::PCWSTR;
 
@@ -140,7 +140,7 @@ fn transfer_through_engine(kind: Transfer, sources: &[PathBuf], dest_dir: &Path,
     };
     // (a copy leaves its sources where they are, so what is left to do cannot be told from them: copies as before)
     match kind {
-        Transfer::Move if tracker.in_use.is_some() => quietly(sources.to_vec(), Held::Move, tracker, run),
+        Transfer::Move if tracker.in_use.is_some() => quietly(sources.to_vec(), Held::Move, 0, tracker, run),
         _ => run(sources, 0, tracker),
     }
 }
@@ -149,9 +149,11 @@ fn transfer_through_engine(kind: Transfer, sources: &[PathBuf], dest_dir: &Path,
 /// asked (`Tracker::in_use`, its own "in use" window, which may close those programs) and the items still there are tried again;
 /// when other items failed (one that needs administrator rights), the ones still there go once more through the engine with its own
 /// windows, as before. What is "left" is told by what still exists of the items asked for: a deleted or moved item is gone from there.
+/// `retry_extra`: flags for that last pass (a delete's question was already answered in the first one).
 fn quietly(
     mut items: Vec<PathBuf>,
     held: Held,
+    retry_extra: u32,
     tracker: Arc<Tracker>,
     run: impl Fn(&[PathBuf], u32, Arc<Tracker>) -> anyhow::Result<bool>,
 ) -> anyhow::Result<bool> {
@@ -182,10 +184,16 @@ fn quietly(
                     items = left;
                     continue;
                 }
-                return Ok(false);
+                // Skipped: the rest is done already (the engine did everything it could before the question), so this is no
+                // cancel. Said as it is (a Discord report: the card said "Cancelled" although the rest had been deleted). The card's own
+                // Stop meanwhile is a cancel still.
+                if tracker.cancel.load(Ordering::Relaxed) {
+                    return Ok(false);
+                }
+                return Err(HeldSkipped { held, left }.into());
             }
         }
-        return run(&left, 0, tracker);
+        return run(&left, retry_extra, tracker);
     }
 }
 
@@ -223,7 +231,12 @@ fn delete_through_engine(paths: &[PathBuf], permanent: bool, flags: u32, tracker
             perform_tracked(&op, tracker, life)
         })
     };
-    if tracker.in_use.is_some() { quietly(paths.to_vec(), Held::Delete, tracker, run) } else { run(paths, 0, tracker) }
+    // The pass with the engine's own windows, for what needs administrator rights, asks no second "Are you sure?": the first pass
+    // asked it already (issue 1498: a permanent delete in C:\ asked it twice before Windows' admin window and UAC). The elevation
+    // prompt stays (FOFX_SHOWELEVATIONPROMPT), only the confirmation is answered.
+    // A recycle retry can still be the first time Windows offers to delete permanently.
+    let retry = FOFX_SHOWELEVATIONPROMPT.0 | if permanent { FOF_NOCONFIRMATION.0 as u32 } else { 0 };
+    if tracker.in_use.is_some() { quietly(paths.to_vec(), Held::Delete, retry, tracker, run) } else { run(paths, 0, tracker) }
 }
 
 pub fn rename(path: &Path, new_name: &str) -> anyhow::Result<bool> {
@@ -331,6 +344,21 @@ fn new_item_by_shell(p: &Path, folder: bool) -> anyhow::Result<()> {
     })
 }
 
+/// A new folder named `name` in a shell folder that has no file-system path, such as a phone connected over MTP (issue 1615: "Cannot
+/// create a new folder on a connected phone"). The shell's engine makes it, talking to the device as Explorer does; `item` finds the
+/// phone's folder by walking down to it when the shell does not take its name back (issue 221).
+pub fn new_folder_in_shell(parsing: &str, name: &str) -> anyhow::Result<bool> {
+    use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
+    needs_shell(Op::Copy)?;
+    let dir = PathBuf::from(parsing);
+    let name = wide(std::ffi::OsStr::new(name));
+    engine(Op::Copy, move |life| {
+        let op = new_op(FOF_NOCONFIRMMKDIR.0 as u32)?;
+        unsafe { op.NewItem(&item(&dir)?, FILE_ATTRIBUTE_DIRECTORY.0, PCWSTR(name.as_ptr()), PCWSTR::null(), None)? };
+        perform_tracked(&op, quiet_tracker(), life)
+    })
+}
+
 pub fn unique_name(dir: &Path, stem: &str, ext: &str) -> PathBuf {
     let first = dir.join(format!("{stem}{ext}"));
     if !first.exists() {
@@ -411,6 +439,23 @@ pub struct Tracker {
     /// that Windows does as a permanent delete (issue 1442).
     pub retitle: Option<Box<dyn Fn(String) + Send + Sync>>,
 }
+
+/// A delete or a move whose items another program held were skipped in the app's "in use" window: everything else was done.
+#[derive(Debug, Clone)]
+pub struct HeldSkipped {
+    pub held: Held,
+    /// The items left where they were.
+    pub left: Vec<PathBuf>,
+}
+
+impl std::fmt::Display for HeldSkipped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let verb = if self.held == Held::Delete { "deleted" } else { "moved" };
+        write!(f, "{} item(s) skipped because another program has them open; the rest was {verb}", self.left.len())
+    }
+}
+
+impl std::error::Error for HeldSkipped {}
 
 /// What a delete or a move was doing when an item turned out to be held by another program (for the app's "in use" window).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -577,7 +622,7 @@ mod tests {
         let dir = std::env::current_dir().unwrap();
         let paths = vec![dir.join("src"), dir.join("Cargo.toml")];
         let calls = std::cell::Cell::new(0);
-        let result = quietly(paths, Held::Delete, quiet_tracker(), |_, _, tracker| {
+        let result = quietly(paths, Held::Delete, 0, quiet_tracker(), |_, _, tracker| {
             calls.set(calls.get() + 1);
             tracker.failures.lock().unwrap().push((windows::Win32::UI::Shell::COPYENGINE_E_USER_CANCELLED, None));
             Ok(false)

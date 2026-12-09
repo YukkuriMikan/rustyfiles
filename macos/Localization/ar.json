@@ -1,4 +1,8 @@
 {
+"Mouse Button %@": "زر الماوس %@",
+"Press a keyboard shortcut or click a mouse side button.": "اضغط اختصار لوحة مفاتيح أو انقر زرًا جانبيًا في الماوس.",
+"At the top of a drive too": "في أعلى القرص أيضًا",
+"Off, the folders at a drive's top (Macintosh HD, a USB disk) show “Calculate size”: together they are the whole disk.": "عند الإيقاف، تعرض المجلدات في أعلى القرص (Macintosh HD، قرص USB) «حساب الحجم»: فهي معًا القرص كله.",
 "Rename with a slow second click": "إعادة التسمية بنقرة ثانية بطيئة",
 "A click on the name of the item already selected starts renaming it, as in Finder.": "النقر على اسم العنصر المحدد بالفعل يبدأ إعادة تسميته، كما في Finder.",
 "Torrents and magnet links are downloaded with HyperDownload": "تُنزَّل ملفات التورنت وروابط المغناطيس باستخدام HyperDownload",
@@ -1076,5 +1080,6 @@
 "Dual pane: each pane shows its path": "لوحان: يعرض كل لوح مساره",
 "Closing the last tab": "عند إغلاق آخر تبويب",
 "Closes the window": "يغلق النافذة",
-"Keeps the window and shows Home": "يُبقي النافذة ويعرض الصفحة الرئيسية"
+"Keeps the window and shows Home": "يُبقي النافذة ويعرض الصفحة الرئيسية",
+"Some mice (such as the Logitech MX Master) send swipe events instead of raw side-button events. If your side buttons don’t work, turn on this option.": "ترسل بعض أجهزة الماوس (مثل Logitech MX Master) أحداث السحب بدلاً من أحداث الأزرار الجانبية الأصلية. فعّل هذا الخيار إذا لم تعمل الأزرار الجانبية."
 }

@@ -76,6 +76,7 @@ mod shell_view;
 mod select_box;
 mod settings_nav;
 mod settings_related;
+mod spring_load;
 mod suggest;
 mod settings_view;
 mod share;

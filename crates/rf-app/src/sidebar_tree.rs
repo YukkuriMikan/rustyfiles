@@ -201,6 +201,8 @@ pub struct SidebarTree {
     /// The open folder and the follow setting the model was last told about.
     followed: Option<(Option<PathBuf>, bool)>,
     watchers: HashMap<String, TreeWatch>,
+    /// Typing a folder's first letters moves the keyboard to it, as in Explorer's tree and our file list (Discord, 2026-12-09).
+    typed: crate::shell::desktop::typeahead::TypeSelect,
     tx: mpsc::UnboundedSender<Msg>,
     _rx_task: gpui_kit::Task<()>,
     _subs: Vec<gpui_kit::Subscription>,
@@ -406,6 +408,7 @@ impl SidebarTree {
             selected_in_view: true,
             home: dirs::home_dir(),
             followed: None,
+            typed: Default::default(),
             watchers: HashMap::new(),
             tx,
             _rx_task: task,
@@ -699,6 +702,31 @@ impl SidebarTree {
             self.apply_key(k, cx);
             return;
         }
+        // a letter or a digit (with Shift too) goes to the folder whose name starts with what was typed
+        if let Some(ch) = typed
+            && !ch.is_empty()
+            && ch.chars().all(|c| !c.is_control() && !c.is_whitespace())
+            && !matches!(key, "up" | "down" | "left" | "right" | "home" | "end" | "enter" | "escape" | "tab")
+        {
+            cx.stop_propagation();
+            let now = self.now();
+            let items: Vec<(NodeId, String)> = self
+                .model
+                .rows()
+                .iter()
+                .filter(|r| r.kind == rf_core::navtree::RowKind::Node)
+                .map(|r| (r.id, self.model.info(r, now).label.to_string()))
+                .collect();
+            let cursor = self.model.cursor_row().and_then(|i| self.model.rows().get(i)).map(|r| r.id);
+            if let Some(id) = self.typed.key(ch, now, &items, cursor.as_ref()) {
+                self.model.set_cursor(id);
+                if let Some(row) = self.model.cursor_row() {
+                    self.goal = Some(Goal { row, centre: false, tries: 2 });
+                }
+                cx.notify();
+            }
+            return;
+        }
         if m.shift {
             return;
         }
@@ -975,6 +1003,12 @@ impl SidebarTree {
         let eject_hover = p.pressed;
         h_flex()
             .id(("tree-row", id as usize))
+            // (a folder the screen reader reads by its name, its level and whether its branch is open)
+            .role(Role::TreeItem)
+            .aria_label(info.label.to_string())
+            .aria_level(usize::from(row.depth) + 1)
+            .aria_selected(selected)
+            .when(can_expand, |d| d.aria_expanded(expanded))
             .h(px(ROW_H))
             .w_full()
             .pl(px(pad))
@@ -1104,8 +1138,25 @@ impl SidebarTree {
             )
             // files and folders dropped here go into this folder, exactly as on any other sidebar row
             .when(root != Some(RootKind::Server), |row| row
-                .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_bg).border_1().border_color(drop_border))
+                .drag_over::<ExternalPaths>({
+                    let cue_dir = drop_dir.clone();
+                    move |s, _, _, cx| s.bg(crate::spring_load::cue(&cue_dir, drop_bg, drop_border, cx)).border_1().border_color(drop_border)
+                })
                 .on_drag_move::<ExternalPaths>(crate::folder_view::drop_effect_over(drop_dir.clone()))
+                // files held over a folder of the tree open it, as a click on it does
+                .on_drag_move::<ExternalPaths>({
+                    let (tree, dir) = (cx.entity().downgrade(), drop_dir.clone());
+                    move |ev, window, cx| {
+                        let open = {
+                            let (tree, dir) = (tree.clone(), dir.clone());
+                            move |_: &mut Window, cx: &mut App| {
+                                let _ = tree.update(cx, |_, cx| cx.emit(TreeEvent::Navigate(dir.clone())));
+                            }
+                        };
+                        let inside = ev.bounds.contains(&ev.event.position);
+                        crate::spring_load::hover(&dir, ev, inside, window, cx, &open);
+                    }
+                })
                 .on_drop(move |paths: &ExternalPaths, window, cx| drop_files(paths, drop_dir.clone(), window, cx)))
             .into_any_element()
     }
@@ -1189,6 +1240,8 @@ impl Render for SidebarTree {
         .h(px(1.));
         div()
             .id("folder-tree")
+            .role(Role::Tree)
+            .aria_label(t!("Klasörler"))
             .relative()
             .w_full()
             .h(px(n as f32 * ROW_H))
@@ -1319,6 +1372,7 @@ impl Workspace {
         let folded = self.tree_folded(cx);
         let heading = self.sidebar_fold(
             div().px_2().pt_3().pb_1().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.text_tertiary).child(t!("Klasörler")),
+            t!("Klasörler"),
             "folders",
             folded,
             rail,

@@ -396,7 +396,13 @@ pub fn package_dir(family: &str) -> Option<PathBuf> {
             String::from_utf16_lossy(unsafe { s.as_wide() })
         })
         .collect();
-    let full = &full[iconpick::newest_package(&full)?];
+    package_path(&full[iconpick::newest_package(&full)?])
+}
+
+/// The folder a package (by its full name) is installed in: for a package with an external location (a "sparse" one, the way
+/// OneDrive, Bandizip or PowerToys register their menu commands) the package's own folder under WindowsApps, which holds its
+/// manifest, not the program's folder the registry names. `None` when Windows cannot say.
+pub fn package_path(full: &str) -> Option<PathBuf> {
     let wide = wide_nul(full);
     let mut len = 0u32;
     let r = unsafe { GetPackagePathByFullName(wide.as_ptr(), &mut len, std::ptr::null_mut()) };

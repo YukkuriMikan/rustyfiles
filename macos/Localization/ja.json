@@ -1,4 +1,8 @@
 {
+"Mouse Button %@": "マウスボタン %@",
+"Press a keyboard shortcut or click a mouse side button.": "キーボードショートカットを押すか、マウスのサイドボタンをクリックしてください。",
+"At the top of a drive too": "ドライブの最上位でも",
+"Off, the folders at a drive's top (Macintosh HD, a USB disk) show “Calculate size”: together they are the whole disk.": "オフの場合、ドライブ最上位のフォルダ（Macintosh HD、USB ディスク）は「サイズを計算」を表示します。合わせるとディスク全体になるためです。",
 "Rename with a slow second click": "ゆっくり2回目のクリックで名前を変更",
 "A click on the name of the item already selected starts renaming it, as in Finder.": "選択中の項目の名前をクリックすると、Finder と同じように名前の変更が始まります。",
 "Torrents and magnet links are downloaded with HyperDownload": "トレントとマグネットリンクは HyperDownload でダウンロードされます",
@@ -1076,5 +1080,6 @@
 "Dual pane: each pane shows its path": "2ペイン: 各ペインにパスを表示",
 "Closing the last tab": "最後のタブを閉じるとき",
 "Closes the window": "ウインドウを閉じる",
-"Keeps the window and shows Home": "ウインドウを残してホームを表示"
+"Keeps the window and shows Home": "ウインドウを残してホームを表示",
+"Some mice (such as the Logitech MX Master) send swipe events instead of raw side-button events. If your side buttons don’t work, turn on this option.": "一部のマウス（Logitech MX Master など）は、サイドボタンの入力をスワイプイベントとして送信します。サイドボタンが動作しない場合は、このオプションをオンにしてください。"
 }

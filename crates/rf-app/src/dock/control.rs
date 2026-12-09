@@ -258,7 +258,8 @@ fn wait_until_running(started: Option<Instant>) -> bool {
 /// spawn, at most a few seconds when a dock that was just started has to be stopped again): call it off the UI thread.
 /// Does nothing in a side process (DirectLook, the dock itself) or when `RUSTYFILES_NO_DOCK` is set.
 pub fn sync_process(s: &Settings) {
-    if crate::background::side_process() || disabled_by_environment() {
+    // (nor an Open / Save window another program opened: a helper of a few seconds starts and stops no dock, issue 1459)
+    if crate::background::side_process() || disabled_by_environment() || std::env::args().nth(1).as_deref() == Some("--pick") {
         return;
     }
     let _one_at_a_time = BUSY.lock().unwrap_or_else(|p| p.into_inner());

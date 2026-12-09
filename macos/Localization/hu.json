@@ -1,4 +1,8 @@
 {
+"Mouse Button %@": "%@. egérgomb",
+"Press a keyboard shortcut or click a mouse side button.": "Nyomjon meg egy billentyűparancsot, vagy kattintson az egér oldalsó gombjával.",
+"At the top of a drive too": "A meghajtó gyökerében is",
+"Off, the folders at a drive's top (Macintosh HD, a USB disk) show “Calculate size”: together they are the whole disk.": "Kikapcsolva a meghajtó gyökerében lévő mappák (Macintosh HD, USB-lemez) „Méret kiszámítása” feliratot mutatnak: együtt az egész lemezt adják.",
 "Rename with a slow second click": "Átnevezés lassú második kattintással",
 "A click on the name of the item already selected starts renaming it, as in Finder.": "A már kijelölt elem nevére kattintva megkezdődik az átnevezése, mint a Finderben.",
 "Torrents and magnet links are downloaded with HyperDownload": "A torrentek és magnet linkek a HyperDownloaddal töltődnek le",
@@ -1076,5 +1080,6 @@
 "Dual pane: each pane shows its path": "Kettős panel: minden panel a saját útvonalát mutatja",
 "Closing the last tab": "Az utolsó lap bezárása",
 "Closes the window": "Bezárja az ablakot",
-"Keeps the window and shows Home": "Megtartja az ablakot, és a Kezdőlapot mutatja"
+"Keeps the window and shows Home": "Megtartja az ablakot, és a Kezdőlapot mutatja",
+"Some mice (such as the Logitech MX Master) send swipe events instead of raw side-button events. If your side buttons don’t work, turn on this option.": "Egyes egerek (például a Logitech MX Master) nyers oldalgombesemények helyett lapozási eseményeket küldenek. Ha az oldalgombok nem működnek, kapcsold be ezt a beállítást."
 }

@@ -1,4 +1,8 @@
 {
+"Mouse Button %@": "Кнопка миші %@",
+"Press a keyboard shortcut or click a mouse side button.": "Натисніть сполучення клавіш або бічну кнопку миші.",
+"At the top of a drive too": "І в корені диска",
+"Off, the folders at a drive's top (Macintosh HD, a USB disk) show “Calculate size”: together they are the whole disk.": "Вимкнено: теки в корені диска (Macintosh HD, USB-диск) показують «Обчислити розмір»: разом вони — увесь диск.",
 "Rename with a slow second click": "Перейменування повільним другим клацанням",
 "A click on the name of the item already selected starts renaming it, as in Finder.": "Клацання на назві вже вибраного елемента починає його перейменування, як у Finder.",
 "Torrents and magnet links are downloaded with HyperDownload": "Торенти й magnet-посилання завантажуються через HyperDownload",
@@ -1076,5 +1080,6 @@
 "Dual pane: each pane shows its path": "Дві панелі: кожна панель показує свій шлях",
 "Closing the last tab": "Закриття останньої вкладки",
 "Closes the window": "Закриває вікно",
-"Keeps the window and shows Home": "Залишає вікно й показує домашню папку"
+"Keeps the window and shows Home": "Залишає вікно й показує домашню папку",
+"Some mice (such as the Logitech MX Master) send swipe events instead of raw side-button events. If your side buttons don’t work, turn on this option.": "Деякі миші (наприклад, Logitech MX Master) надсилають події змахування замість вихідних подій бічних кнопок. Якщо бічні кнопки не працюють, увімкніть цей параметр."
 }

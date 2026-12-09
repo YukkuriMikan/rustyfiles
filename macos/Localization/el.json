@@ -1,4 +1,8 @@
 {
+"Mouse Button %@": "Κουμπί ποντικιού %@",
+"Press a keyboard shortcut or click a mouse side button.": "Πατήστε μια συντόμευση πληκτρολογίου ή κάντε κλικ σε ένα πλευρικό κουμπί του ποντικιού.",
+"At the top of a drive too": "Και στη ρίζα ενός δίσκου",
+"Off, the folders at a drive's top (Macintosh HD, a USB disk) show “Calculate size”: together they are the whole disk.": "Ανενεργό: οι φάκελοι στη ρίζα ενός δίσκου (Macintosh HD, δίσκος USB) δείχνουν «Υπολογισμός μεγέθους»: μαζί είναι ολόκληρος ο δίσκος.",
 "Rename with a slow second click": "Μετονομασία με αργό δεύτερο κλικ",
 "A click on the name of the item already selected starts renaming it, as in Finder.": "Ένα κλικ στο όνομα του ήδη επιλεγμένου στοιχείου ξεκινά τη μετονομασία του, όπως στο Finder.",
 "Torrents and magnet links are downloaded with HyperDownload": "Τα torrent και οι σύνδεσμοι magnet λαμβάνονται με το HyperDownload",
@@ -1076,5 +1080,6 @@
 "Dual pane: each pane shows its path": "Διπλό πάνελ: κάθε πάνελ δείχνει τη διαδρομή του",
 "Closing the last tab": "Κλείσιμο της τελευταίας καρτέλας",
 "Closes the window": "Κλείνει το παράθυρο",
-"Keeps the window and shows Home": "Κρατά το παράθυρο και εμφανίζει την Αρχική"
+"Keeps the window and shows Home": "Κρατά το παράθυρο και εμφανίζει την Αρχική",
+"Some mice (such as the Logitech MX Master) send swipe events instead of raw side-button events. If your side buttons don’t work, turn on this option.": "Ορισμένα ποντίκια (όπως το Logitech MX Master) στέλνουν συμβάντα σάρωσης αντί για τα αρχικά συμβάντα των πλευρικών κουμπιών. Αν τα πλευρικά κουμπιά δεν λειτουργούν, ενεργοποιήστε αυτήν την επιλογή."
 }

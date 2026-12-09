@@ -1,4 +1,8 @@
 {
+"Mouse Button %@": "Muisknop %@",
+"Press a keyboard shortcut or click a mouse side button.": "Druk op een toetscombinatie of klik met een zijknop van de muis.",
+"At the top of a drive too": "Ook bovenaan een schijf",
+"Off, the folders at a drive's top (Macintosh HD, a USB disk) show “Calculate size”: together they are the whole disk.": "Uit: de mappen bovenaan een schijf (Macintosh HD, een USB-schijf) tonen ‘Bereken grootte’: samen zijn ze de hele schijf.",
 "Rename with a slow second click": "Hernoemen met een langzame tweede klik",
 "A click on the name of the item already selected starts renaming it, as in Finder.": "Een klik op de naam van het al geselecteerde onderdeel begint met hernoemen, zoals in de Finder.",
 "Torrents and magnet links are downloaded with HyperDownload": "Torrents en magnetlinks worden gedownload met HyperDownload",
@@ -1076,5 +1080,6 @@
 "Dual pane: each pane shows its path": "Dubbel paneel: elk paneel toont zijn pad",
 "Closing the last tab": "Het laatste tabblad sluiten",
 "Closes the window": "Sluit het venster",
-"Keeps the window and shows Home": "Houdt het venster en toont Start"
+"Keeps the window and shows Home": "Houdt het venster en toont Start",
+"Some mice (such as the Logitech MX Master) send swipe events instead of raw side-button events. If your side buttons don’t work, turn on this option.": "Sommige muizen (zoals de Logitech MX Master) sturen veeggebeurtenissen in plaats van onbewerkte gebeurtenissen van de zijknoppen. Schakel deze optie in als de zijknoppen niet werken."
 }

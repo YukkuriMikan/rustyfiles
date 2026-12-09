@@ -1,4 +1,8 @@
 {
+"Mouse Button %@": "마우스 버튼 %@",
+"Press a keyboard shortcut or click a mouse side button.": "키보드 단축키를 누르거나 마우스 측면 버튼을 클릭하세요.",
+"At the top of a drive too": "드라이브 최상위에서도",
+"Off, the folders at a drive's top (Macintosh HD, a USB disk) show “Calculate size”: together they are the whole disk.": "끄면 드라이브 최상위 폴더(Macintosh HD, USB 디스크)는 ‘크기 계산’을 표시합니다. 합치면 디스크 전체이기 때문입니다.",
 "Rename with a slow second click": "천천히 두 번째 클릭해 이름 변경",
 "A click on the name of the item already selected starts renaming it, as in Finder.": "이미 선택된 항목의 이름을 클릭하면 Finder처럼 이름 변경이 시작됩니다.",
 "Torrents and magnet links are downloaded with HyperDownload": "토렌트와 마그넷 링크는 HyperDownload로 다운로드됩니다",
@@ -1076,5 +1080,6 @@
 "Dual pane: each pane shows its path": "듀얼 창: 각 창에 경로 표시",
 "Closing the last tab": "마지막 탭을 닫을 때",
 "Closes the window": "창을 닫음",
-"Keeps the window and shows Home": "창을 유지하고 홈을 표시"
+"Keeps the window and shows Home": "창을 유지하고 홈을 표시",
+"Some mice (such as the Logitech MX Master) send swipe events instead of raw side-button events. If your side buttons don’t work, turn on this option.": "일부 마우스(예: Logitech MX Master)는 측면 버튼의 원시 이벤트 대신 스와이프 이벤트를 보냅니다. 측면 버튼이 작동하지 않으면 이 옵션을 켜세요."
 }

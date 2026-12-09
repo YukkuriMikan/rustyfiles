@@ -1,4 +1,8 @@
 {
+"Mouse Button %@": "მაუსის ღილაკი %@",
+"Press a keyboard shortcut or click a mouse side button.": "დააჭირეთ კლავიატურის მალსახმობს ან მაუსის გვერდით ღილაკს.",
+"At the top of a drive too": "დისკის ზედა დონეზეც",
+"Off, the folders at a drive's top (Macintosh HD, a USB disk) show “Calculate size”: together they are the whole disk.": "გამორთვისას დისკის ზედა დონის საქაღალდეები (Macintosh HD, USB დისკი) აჩვენებს „ზომის გამოთვლას“: ერთად ისინი მთელი დისკია.",
 "Rename with a slow second click": "გადარქმევა ნელი მეორე დაწკაპუნებით",
 "A click on the name of the item already selected starts renaming it, as in Finder.": "უკვე მონიშნული ელემენტის სახელზე დაწკაპუნება იწყებს მის გადარქმევას, როგორც Finder-ში.",
 "Torrents and magnet links are downloaded with HyperDownload": "ტორენტები და magnet ბმულები HyperDownload-ით იწერება",
@@ -1076,5 +1080,6 @@
 "Dual pane: each pane shows its path": "ორმაგი პანელი: თითოეული პანელი თავის ბილიკს აჩვენებს",
 "Closing the last tab": "ბოლო ჩანართის დახურვისას",
 "Closes the window": "ხურავს ფანჯარას",
-"Keeps the window and shows Home": "ტოვებს ფანჯარას და აჩვენებს მთავარს"
+"Keeps the window and shows Home": "ტოვებს ფანჯარას და აჩვენებს მთავარს",
+"Some mice (such as the Logitech MX Master) send swipe events instead of raw side-button events. If your side buttons don’t work, turn on this option.": "ზოგიერთი მაუსი (მაგალითად, Logitech MX Master) გვერდითი ღილაკების დაუმუშავებელი მოვლენების ნაცვლად გადასმის მოვლენებს აგზავნის. თუ გვერდითი ღილაკები არ მუშაობს, ჩართეთ ეს პარამეტრი."
 }

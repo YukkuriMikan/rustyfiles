@@ -1,4 +1,8 @@
 {
+"Mouse Button %@": "Museknap %@",
+"Press a keyboard shortcut or click a mouse side button.": "Tryk på en tastaturgenvej, eller klik på en sideknap på musen.",
+"At the top of a drive too": "Også øverst på et drev",
+"Off, the folders at a drive's top (Macintosh HD, a USB disk) show “Calculate size”: together they are the whole disk.": "Fra: mapperne øverst på et drev (Macintosh HD, en USB-disk) viser “Beregn størrelse”: tilsammen er de hele disken.",
 "Rename with a slow second click": "Omdøb med et langsomt andet klik",
 "A click on the name of the item already selected starts renaming it, as in Finder.": "Et klik på navnet på det allerede valgte emne begynder at omdøbe det, som i Finder.",
 "Torrents and magnet links are downloaded with HyperDownload": "Torrents og magnet-links hentes med HyperDownload",
@@ -1076,5 +1080,6 @@
 "Dual pane: each pane shows its path": "Dobbeltrude: hver rude viser sin sti",
 "Closing the last tab": "Når den sidste fane lukkes",
 "Closes the window": "Lukker vinduet",
-"Keeps the window and shows Home": "Beholder vinduet og viser Hjem"
+"Keeps the window and shows Home": "Beholder vinduet og viser Hjem",
+"Some mice (such as the Logitech MX Master) send swipe events instead of raw side-button events. If your side buttons don’t work, turn on this option.": "Nogle mus (f.eks. Logitech MX Master) sender strygehændelser i stedet for rå hændelser fra sideknapperne. Slå denne indstilling til, hvis sideknapperne ikke virker."
 }

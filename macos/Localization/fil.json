@@ -1,4 +1,8 @@
 {
+"Mouse Button %@": "Button ng Mouse %@",
+"Press a keyboard shortcut or click a mouse side button.": "Pindutin ang keyboard shortcut o i-click ang side button ng mouse.",
+"At the top of a drive too": "Pati sa itaas ng drive",
+"Off, the folders at a drive's top (Macintosh HD, a USB disk) show “Calculate size”: together they are the whole disk.": "Kapag naka-off, ang mga folder sa itaas ng drive (Macintosh HD, USB disk) ay nagpapakita ng “Kalkulahin ang laki”: magkakasama, sila ang buong disk.",
 "Rename with a slow second click": "Palitan ang pangalan sa mabagal na ikalawang click",
 "A click on the name of the item already selected starts renaming it, as in Finder.": "Ang pag-click sa pangalan ng item na napili na ay nagsisimula ng pagpapalit ng pangalan nito, gaya sa Finder.",
 "Torrents and magnet links are downloaded with HyperDownload": "Dina-download ang mga torrent at magnet link gamit ang HyperDownload",
@@ -1076,5 +1080,6 @@
 "Dual pane: each pane shows its path": "Dual pane: bawat pane ay nagpapakita ng path nito",
 "Closing the last tab": "Pagsasara ng huling tab",
 "Closes the window": "Isinasara ang window",
-"Keeps the window and shows Home": "Pinananatili ang window at ipinapakita ang Home"
+"Keeps the window and shows Home": "Pinananatili ang window at ipinapakita ang Home",
+"Some mice (such as the Logitech MX Master) send swipe events instead of raw side-button events. If your side buttons don’t work, turn on this option.": "May ilang mouse (gaya ng Logitech MX Master) na nagpapadala ng mga swipe event sa halip na mga direktang event mula sa mga side button. Kung hindi gumagana ang mga side button, i-on ang opsyong ito."
 }

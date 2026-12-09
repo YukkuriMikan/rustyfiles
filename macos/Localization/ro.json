@@ -1,4 +1,8 @@
 {
+"Mouse Button %@": "Butonul mouse-ului %@",
+"Press a keyboard shortcut or click a mouse side button.": "Apăsați o combinație de taste sau faceți clic cu un buton lateral al mouse-ului.",
+"At the top of a drive too": "Și la rădăcina unei unități",
+"Off, the folders at a drive's top (Macintosh HD, a USB disk) show “Calculate size”: together they are the whole disk.": "Dezactivat: dosarele de la rădăcina unei unități (Macintosh HD, un disc USB) afișează „Calculează dimensiunea”: împreună sunt tot discul.",
 "Rename with a slow second click": "Redenumire cu un al doilea clic lent",
 "A click on the name of the item already selected starts renaming it, as in Finder.": "Un clic pe numele elementului deja selectat începe redenumirea lui, ca în Finder.",
 "Torrents and magnet links are downloaded with HyperDownload": "Torentele și linkurile magnet se descarcă cu HyperDownload",
@@ -1076,5 +1080,6 @@
 "Dual pane: each pane shows its path": "Panou dublu: fiecare panou își arată calea",
 "Closing the last tab": "La închiderea ultimei file",
 "Closes the window": "Închide fereastra",
-"Keeps the window and shows Home": "Păstrează fereastra și afișează Pornire"
+"Keeps the window and shows Home": "Păstrează fereastra și afișează Pornire",
+"Some mice (such as the Logitech MX Master) send swipe events instead of raw side-button events. If your side buttons don’t work, turn on this option.": "Unele mouse-uri (cum ar fi Logitech MX Master) trimit evenimente de glisare în locul evenimentelor brute ale butoanelor laterale. Dacă butoanele laterale nu funcționează, activați această opțiune."
 }

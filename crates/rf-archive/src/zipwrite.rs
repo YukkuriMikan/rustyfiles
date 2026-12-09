@@ -295,7 +295,7 @@ pub(crate) fn write(items: &[Item], part: &Path, level: u32, ctx: &mut CompressC
         ready: Condvar::new(),
         stop: AtomicBool::new(false),
     };
-    let file = File::create(part).with_context(|| crate::tr::tr("Oluşturulamadı: {path}").replace("{path}", &part.display().to_string()))?;
+    let file = crate::create_part(part).with_context(|| crate::tr::tr("Oluşturulamadı: {path}").replace("{path}", &part.display().to_string()))?;
     let mut out = Out { w: BufWriter::with_capacity(1 << 20, file), pos: 0 };
     let mut written: Vec<Written> = Vec::with_capacity(items.len());
     let res = std::thread::scope(|s| -> Result<()> {

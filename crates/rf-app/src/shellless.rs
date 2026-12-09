@@ -78,15 +78,53 @@ pub fn op_failure_text(err: &anyhow::Error) -> String {
             _ => crate::t!("Bazı öğeler silinemedi (kilitli, salt okunur ya da izin yok); geri kalanı silindi. Ayrıntıyı gösterecek Windows kabuğu (Explorer) çalışmıyor.").to_string(),
         };
     }
+    if let Some(s) = err.downcast_ref::<rf_win::fileops::HeldSkipped>() {
+        return held_skipped_text(s);
+    }
     if let Some(s) = err.downcast_ref::<EngineStalled>() {
         return crate::t!("Windows'un dosya motoru {n} saniyede başlamadı; Explorer kapanmış ya da takılmış olabilir. İşlem yine de bitebilir: Windows'un kendi penceresine bakın.").replace("{n}", &s.waited.as_secs().to_string());
     }
     format!("{err:#}")
 }
 
+/// The card's sentence after "Skip" in the "in use" window: what was left, and that the rest was done.
+fn held_skipped_text(s: &rf_win::fileops::HeldSkipped) -> String {
+    let delete = s.held == rf_win::fileops::Held::Delete;
+    match s.left.as_slice() {
+        [one] => {
+            let name = one.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| one.display().to_string());
+            let t = if delete {
+                crate::t!("{name} başka bir programda açık olduğu için atlandı; geri kalanı silindi.")
+            } else {
+                crate::t!("{name} başka bir programda açık olduğu için atlandı; geri kalanı taşındı.")
+            };
+            t.replace("{name}", &name)
+        }
+        many => {
+            let t = if delete {
+                crate::t!("{n} öğe başka bir programda açık olduğu için atlandı; geri kalanı silindi.")
+            } else {
+                crate::t!("{n} öğe başka bir programda açık olduğu için atlandı; geri kalanı taşındı.")
+            };
+            t.replace("{n}", &many.len().to_string())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// After Skip in the "in use" window the card says what was left and that the rest was done, never "Cancelled" (a Discord report).
+    #[test]
+    fn skipping_held_items_says_what_was_left_and_that_the_rest_was_done() {
+        use rf_win::fileops::{Held, HeldSkipped};
+        let one: anyhow::Error = HeldSkipped { held: Held::Delete, left: vec![std::path::PathBuf::from("a.log")] }.into();
+        let text = op_failure_text(&one);
+        assert!(text.contains("a.log") && text.contains(crate::t!("{name} başka bir programda açık olduğu için atlandı; geri kalanı silindi.").split("{name}").nth(1).unwrap()), "{text}");
+        let two: anyhow::Error = HeldSkipped { held: Held::Move, left: vec!["a".into(), "b".into()] }.into();
+        assert_eq!(op_failure_text(&two), crate::t!("{n} öğe başka bir programda açık olduğu için atlandı; geri kalanı taşındı.").replace("{n}", "2"));
+    }
 
     #[test]
     fn the_trials_error_with_no_shell_is_a_missing_shell_and_not_a_moved_app() {

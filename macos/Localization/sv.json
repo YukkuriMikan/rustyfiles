@@ -1,4 +1,8 @@
 {
+"Mouse Button %@": "Musknapp %@",
+"Press a keyboard shortcut or click a mouse side button.": "Tryck på ett kortkommando eller klicka med en sidoknapp på musen.",
+"At the top of a drive too": "Även överst på en enhet",
+"Off, the folders at a drive's top (Macintosh HD, a USB disk) show “Calculate size”: together they are the whole disk.": "Av: mapparna överst på en enhet (Macintosh HD, en USB-disk) visar ”Beräkna storlek”: tillsammans är de hela disken.",
 "Rename with a slow second click": "Byt namn med ett långsamt andra klick",
 "A click on the name of the item already selected starts renaming it, as in Finder.": "Ett klick på namnet på det redan markerade objektet börjar byta namn på det, som i Finder.",
 "Torrents and magnet links are downloaded with HyperDownload": "Torrenter och magnetlänkar hämtas med HyperDownload",
@@ -1076,5 +1080,6 @@
 "Dual pane: each pane shows its path": "Dubbla paneler: varje panel visar sin sökväg",
 "Closing the last tab": "När den sista fliken stängs",
 "Closes the window": "Stänger fönstret",
-"Keeps the window and shows Home": "Behåller fönstret och visar Hem"
+"Keeps the window and shows Home": "Behåller fönstret och visar Hem",
+"Some mice (such as the Logitech MX Master) send swipe events instead of raw side-button events. If your side buttons don’t work, turn on this option.": "Vissa möss (till exempel Logitech MX Master) skickar svephändelser i stället för råa sidoknappshändelser. Aktivera det här alternativet om sidoknapparna inte fungerar."
 }

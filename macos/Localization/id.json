@@ -1,4 +1,8 @@
 {
+"Mouse Button %@": "Tombol Mouse %@",
+"Press a keyboard shortcut or click a mouse side button.": "Tekan pintasan papan ketik atau klik tombol samping mouse.",
+"At the top of a drive too": "Juga di puncak drive",
+"Off, the folders at a drive's top (Macintosh HD, a USB disk) show “Calculate size”: together they are the whole disk.": "Nonaktif: folder di puncak drive (Macintosh HD, disk USB) menampilkan “Hitung ukuran”: bersama-sama mereka adalah seluruh disk.",
 "Rename with a slow second click": "Ganti nama dengan klik kedua yang lambat",
 "A click on the name of the item already selected starts renaming it, as in Finder.": "Klik pada nama item yang sudah dipilih akan mulai mengganti namanya, seperti di Finder.",
 "Torrents and magnet links are downloaded with HyperDownload": "Torrent dan tautan magnet diunduh dengan HyperDownload",
@@ -1076,5 +1080,6 @@
 "Dual pane: each pane shows its path": "Panel ganda: setiap panel menampilkan path-nya",
 "Closing the last tab": "Menutup tab terakhir",
 "Closes the window": "Menutup jendela",
-"Keeps the window and shows Home": "Mempertahankan jendela dan menampilkan Beranda"
+"Keeps the window and shows Home": "Mempertahankan jendela dan menampilkan Beranda",
+"Some mice (such as the Logitech MX Master) send swipe events instead of raw side-button events. If your side buttons don’t work, turn on this option.": "Beberapa mouse (seperti Logitech MX Master) mengirim peristiwa usapan alih-alih peristiwa mentah tombol samping. Jika tombol samping tidak berfungsi, aktifkan opsi ini."
 }

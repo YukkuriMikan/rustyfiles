@@ -169,10 +169,71 @@ extension SettingsContent {
 @MainActor
 enum Shortcuts {
     private static let key = "shortcuts"
+    static let modifiers: NSEvent.ModifierFlags = [.command, .option, .control, .shift]
+
+    static weak var activeRecorder: ShortcutRecorder?
+
+    static func installMouseMonitor() {
+        _ = NSEvent.addLocalMonitorForEvents(matching: [.otherMouseUp, .swipe]) { event in
+            guard let combo = Combo(pointingEvent: event) else { return event }
+            if let recorder = activeRecorder, let window = recorder.window,
+               event.window === window {
+                recorder.takePointingShortcut(combo)
+                return nil
+            }
+            guard NSApp.modalWindow == nil, let window = event.window, window.isKeyWindow,
+                  let menu = NSApp.mainMenu else { return event }
+            let bindings = overrides
+            let items = allItems(menu)
+            if let item = items.first(where: { item in
+                guard let action = item.action else { return false }
+                return bindings[NSStringFromSelector(action)] == combo
+            }), let action = item.action {
+                // An explicit binding takes precedence even if its command is unavailable.
+                item.menu?.update()
+                if item.isEnabled { _ = NSApp.sendAction(action, to: item.target, from: item) }
+                return nil
+            }
+            guard let browser = window.windowController as? BrowserWindowController else { return event }
+            // Explicit swipe shortcuts are opt-in independently of default swipe navigation.
+            if combo.swipeX != nil, !AppSettings.swipeNavigation { return event }
+            // AppKit numbers the first two side buttons 3 and 4 (zero-based).
+            if combo.mouseButton == 3 || combo.swipeX == 1 {
+                browser.goBack(nil)
+            } else if combo.mouseButton == 4 || combo.swipeX == -1 {
+                browser.goForward(nil)
+            } else {
+                return event
+            }
+            return nil
+        }
+    }
 
     struct Combo: Codable, Equatable {
         var key: String
         var mods: UInt
+        var mouseButton: Int? = nil
+
+        init(key: String, mods: UInt) {
+            self.key = key
+            self.mods = mods
+        }
+
+        var swipeX: Int? = nil
+        var isPointingShortcut: Bool { mouseButton != nil || swipeX != nil }
+
+        init?(pointingEvent event: NSEvent) {
+            switch event.type {
+            case .otherMouseUp where event.buttonNumber >= 3:
+                mouseButton = event.buttonNumber
+            case .swipe where event.deltaX != 0 && abs(event.deltaX) > abs(event.deltaY):
+                swipeX = event.deltaX > 0 ? 1 : -1
+            default:
+                return nil
+            }
+            key = ""
+            mods = event.modifierFlags.intersection(Shortcuts.modifiers).rawValue
+        }
 
         var flags: NSEvent.ModifierFlags { NSEvent.ModifierFlags(rawValue: mods) }
 
@@ -182,6 +243,8 @@ enum Shortcuts {
             if flags.contains(.option) { s += "⌥" }
             if flags.contains(.shift) { s += "⇧" }
             if flags.contains(.command) { s += "⌘" }
+            if let mouseButton { return s + String(localized: "Mouse Button \(mouseButton + 1)") }
+            if let swipeX { return s + (swipeX > 0 ? "Swipe →" : "Swipe ←") }
             return s + Shortcuts.keyName(key)
         }
     }
@@ -234,6 +297,7 @@ enum Shortcuts {
     /// The commands that can have a shortcut: every menu command but the system's own.
     static func commands() -> [(selector: String, title: String, menu: String, combo: Combo?)] {
         let bar = MainMenu.make(install: false)
+        let o = overrides
         var out: [(String, String, String, Combo?)] = []
         var seen = Set<String>()
         for top in bar.items {
@@ -242,7 +306,8 @@ enum Shortcuts {
                 let sel = NSStringFromSelector(item.action!)
                 guard seen.insert(sel).inserted, !["terminate:", "hide:", "hideOtherApplications:", "unhideAllApplications:", "performMiniaturize:", "performZoom:", "orderFrontStandardAboutPanel:"].contains(sel)
                 else { continue }
-                let combo = item.keyEquivalent.isEmpty ? nil : Combo(key: item.keyEquivalent, mods: item.keyEquivalentModifierMask.rawValue)
+                let combo = o[sel].flatMap { $0.isPointingShortcut ? $0 : nil }
+                    ?? (item.keyEquivalent.isEmpty ? nil : Combo(key: item.keyEquivalent, mods: item.keyEquivalentModifierMask.rawValue))
                 out.append((sel, item.title, top.title, combo))
             }
         }
@@ -309,8 +374,13 @@ final class ShortcutRecorder: NSView {
 
     override func keyDown(with event: NSEvent) { take(event) }
 
+    func takePointingShortcut(_ binding: Shortcuts.Combo) {
+        combo = binding
+        label.stringValue = binding.label
+    }
+
     private func take(_ event: NSEvent) {
-        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        let mods = event.modifierFlags.intersection(Shortcuts.modifiers)
         guard let chars = event.charactersIgnoringModifiers?.lowercased(), !chars.isEmpty else { return }
         // a plain letter would type in every text field: one modifier at least, unless F-key
         let isFn = chars.unicodeScalars.first.map { Int($0.value) >= NSF1FunctionKey && Int($0.value) <= NSF35FunctionKey } ?? false
@@ -327,9 +397,12 @@ final class ShortcutRecorder: NSView {
         a.messageText = String(localized: "New shortcut for “\(title)”")
         let rec = ShortcutRecorder()
         a.accessoryView = rec
+        a.informativeText = String(localized: "Press a keyboard shortcut or click a mouse side button.")
         a.addButton(withTitle: String(localized: "Save"))
         a.addButton(withTitle: String(localized: "Cancel"))
         a.window.initialFirstResponder = rec
+        Shortcuts.activeRecorder = rec
+        defer { Shortcuts.activeRecorder = nil }
         // the buttons must not take Return / Escape while recording: they are clicked
         a.buttons.forEach { $0.keyEquivalent = "" }
         guard a.runModal() == .alertFirstButtonReturn else { return nil }
@@ -373,6 +446,12 @@ extension SettingsContent {
                 detail: String(localized: "Every menu command can have keys of its own. A shortcut changed here shows in the menu bar at once."),
                 icon: "keyboard",
                 control: .buttons([(String(localized: "Reset all"), { Shortcuts.overrides = [:] })])),
+            .card(
+                title: String(localized: "Swipe to go back and forward"),
+                detail: String(localized: "Two fingers left or right on the trackpad, as in Finder. Follows Trackpad › Swipe between pages in System Settings.")
+                    + "\n" + String(localized: "Some mice (such as the Logitech MX Master) send swipe events instead of raw side-button events. If your side buttons don’t work, turn on this option."),
+                icon: "move-horizontal",
+                control: .toggle(get: { AppSettings.swipeNavigation }, set: { AppSettings.swipeNavigation = $0 })),
         ] + rows
     }
 }

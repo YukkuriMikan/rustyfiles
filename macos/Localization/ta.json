@@ -1,4 +1,8 @@
 {
+"Mouse Button %@": "மவுஸ் பொத்தான் %@",
+"Press a keyboard shortcut or click a mouse side button.": "ஒரு விசைப்பலகை குறுக்குவழியை அழுத்தவும் அல்லது மவுஸின் பக்கப் பொத்தானைக் கிளிக் செய்யவும்.",
+"At the top of a drive too": "இயக்ககத்தின் மேல்மட்டத்திலும்",
+"Off, the folders at a drive's top (Macintosh HD, a USB disk) show “Calculate size”: together they are the whole disk.": "அணைத்திருக்கும்போது இயக்ககத்தின் மேல்மட்டக் கோப்புறைகள் (Macintosh HD, USB வட்டு) “அளவைக் கணக்கிடு” காட்டும்: சேர்ந்து அவை முழு வட்டு.",
 "Rename with a slow second click": "மெதுவான இரண்டாவது கிளிக்கில் பெயர் மாற்று",
 "A click on the name of the item already selected starts renaming it, as in Finder.": "ஏற்கனவே தேர்ந்தெடுத்த உருப்படியின் பெயரைக் கிளிக் செய்தால், Finder போலவே அதன் பெயர் மாற்றம் தொடங்கும்.",
 "Torrents and magnet links are downloaded with HyperDownload": "டோரன்ட்களும் மேக்னெட் இணைப்புகளும் HyperDownload மூலம் பதிவிறக்கப்படும்",
@@ -1076,5 +1080,6 @@
 "Dual pane: each pane shows its path": "இரட்டைப் பலகம்: ஒவ்வொரு பலகமும் அதன் பாதையைக் காட்டும்",
 "Closing the last tab": "கடைசி தாவலை மூடும்போது",
 "Closes the window": "சாளரத்தை மூடும்",
-"Keeps the window and shows Home": "சாளரத்தை வைத்து முகப்பைக் காட்டும்"
+"Keeps the window and shows Home": "சாளரத்தை வைத்து முகப்பைக் காட்டும்",
+"Some mice (such as the Logitech MX Master) send swipe events instead of raw side-button events. If your side buttons don’t work, turn on this option.": "சில மவுஸ்கள் (Logitech MX Master போன்றவை) பக்கப் பொத்தான்களின் நேரடி நிகழ்வுகளுக்குப் பதிலாக ஸ்வைப் நிகழ்வுகளை அனுப்புகின்றன. பக்கப் பொத்தான்கள் செயல்படவில்லை என்றால், இந்த விருப்பத்தை இயக்கவும்."
 }

@@ -1,4 +1,8 @@
 {
+"Mouse Button %@": "滑鼠按鈕 %@",
+"Press a keyboard shortcut or click a mouse side button.": "按下鍵盤快速鍵，或按一下滑鼠側鍵。",
+"At the top of a drive too": "磁碟機頂層也計算",
+"Off, the folders at a drive's top (Macintosh HD, a USB disk) show “Calculate size”: together they are the whole disk.": "關閉時，磁碟機頂層的資料夾（Macintosh HD、USB 磁碟）顯示「計算大小」：它們合起來就是整個磁碟。",
 "Rename with a slow second click": "慢速再次點按以重新命名",
 "A click on the name of the item already selected starts renaming it, as in Finder.": "點按已選取項目的名稱即可開始重新命名，與 Finder 相同。",
 "Torrents and magnet links are downloaded with HyperDownload": "種子和磁力連結使用 HyperDownload 下載",
@@ -970,6 +974,7 @@
 "Invert selection": "反選",
 "Swipe to go back and forward": "輕掃以返回或前進",
 "Two fingers left or right on the trackpad, as in Finder. Follows Trackpad › Swipe between pages in System Settings.": "在觸控板上用兩指向左或向右輕掃，與 Finder 相同。跟隨系統設定中的「觸控板 › 在頁面間輕掃」。",
+"Some mice (such as the Logitech MX Master) send swipe events instead of raw side-button events. If your side buttons don’t work, turn on this option.": "部分滑鼠（例如 Logitech MX Master）會傳送輕掃事件，而非原始側鍵事件。如果側鍵失效，請開啟此選項。",
 "just now": "剛剛",
 "{n} min ago": "{n} 分鐘前",
 "{n} h ago": "{n} 小時前",

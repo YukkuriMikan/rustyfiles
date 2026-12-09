@@ -1,4 +1,8 @@
 {
+"Mouse Button %@": "Maustaste %@",
+"Press a keyboard shortcut or click a mouse side button.": "Drücke ein Tastenkürzel oder klicke eine Seitentaste der Maus.",
+"At the top of a drive too": "Auch oben auf einem Laufwerk",
+"Off, the folders at a drive's top (Macintosh HD, a USB disk) show “Calculate size”: together they are the whole disk.": "Aus: Die Ordner oben auf einem Laufwerk (Macintosh HD, ein USB-Datenträger) zeigen „Größe berechnen“: Zusammen sind sie das ganze Laufwerk.",
 "Rename with a slow second click": "Mit langsamem zweitem Klick umbenennen",
 "A click on the name of the item already selected starts renaming it, as in Finder.": "Ein Klick auf den Namen des bereits ausgewählten Objekts beginnt die Umbenennung, wie im Finder.",
 "Torrents and magnet links are downloaded with HyperDownload": "Torrents und Magnet-Links werden mit HyperDownload geladen",
@@ -1076,5 +1080,6 @@
 "Dual pane: each pane shows its path": "Zwei Bereiche: Jeder zeigt seinen Pfad",
 "Closing the last tab": "Beim Schließen des letzten Tabs",
 "Closes the window": "Schließt das Fenster",
-"Keeps the window and shows Home": "Behält das Fenster und zeigt das Home-Verzeichnis"
+"Keeps the window and shows Home": "Behält das Fenster und zeigt das Home-Verzeichnis",
+"Some mice (such as the Logitech MX Master) send swipe events instead of raw side-button events. If your side buttons don’t work, turn on this option.": "Einige Mäuse (z. B. die Logitech MX Master) senden Wischereignisse statt unverarbeiteter Ereignisse der Seitentasten. Wenn die Seitentasten nicht funktionieren, aktiviere diese Option."
 }

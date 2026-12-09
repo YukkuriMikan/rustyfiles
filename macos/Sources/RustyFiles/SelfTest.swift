@@ -27,6 +27,33 @@ enum SelfTest {
         try? "hello".write(to: a.appendingPathComponent("folder/inner/note.txt"), atomically: true, encoding: .utf8)
         let um = FileUndo.shared.manager
 
+        do {
+            let folder = try Folder.open(path: a.path, column: .name, ascending: true, foldersFirst: true, showHidden: false)
+            let tab = BrowserTab(url: a)
+            tab.folder = folder
+            tab.error = ("old error", false)
+            let list = FileListController()
+            list.show(folder, at: tab.url, selecting: ["big.bin"])
+            tab.url = b
+            check(tab.folder == nil && tab.error == nil, "changing a tab's URL discards the previous listing and error")
+            list.holdWhileLoading()
+            check(list.numberOfRows(in: list.table) > 0 && list.card.blocksFileInteraction,
+                  "the grace period keeps drawing the previous rows without mouse interaction")
+            check(list.url == nil && list.folder == nil && list.selectedURLs.isEmpty && list.contextMenu().items.isEmpty,
+                  "the previous directory is not actionable during the grace period")
+            let next = try Folder.open(path: b.path, column: .name, ascending: true, foldersFirst: true, showHidden: false)
+            list.show(next, at: b, selecting: [])
+            check(list.url == b && !list.card.blocksFileInteraction,
+                  "a quick result replaces the held rows and restores interaction")
+            list.show(folder, at: a, selecting: ["big.bin"])
+            list.holdWhileLoading()
+            list.showLoading()
+            check(list.numberOfRows(in: list.table) == 0 && list.selectedURLs.isEmpty,
+                  "the loading state clears the held rows")
+        } catch {
+            check(false, "directory loading regression fixture opens: \(error)")
+        }
+
         check(AppSettings.normalizedPackageExtension(" .APP ") == "app" && AppSettings.normalizedPackageExtension("xcodeproj") == "xcodeproj",
               "package extension entries normalize case and accept an optional leading dot")
         check([" ", ".", "..app", "bad/path", "app, bundle"].allSatisfy { AppSettings.normalizedPackageExtension($0) == nil },

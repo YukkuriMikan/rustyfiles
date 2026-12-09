@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The Microsoft Store edition's package manifest (notes/design/2026-12-08-store-edition.md). scripts/msix-pack.ps1 fills in the
+  {{...}} values: the identity name and publisher come from Partner Center ("Product identity"), the version is the release's in
+  four parts, the architecture x64 or arm64.
+
+  First version: the features that write the user's registry (default file manager, Open/Save dialogs, the shell switch, the
+  HyperDownload browser hosts) do not reach Windows from inside the package yet; see the design note for how each one is done.
+-->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
+  xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
+  xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap uap3 uap5 desktop rescap">
+
+  <Identity Name="{{NAME}}" Publisher="{{PUBLISHER}}" Version="{{VERSION}}" ProcessorArchitecture="{{ARCH}}" />
+
+  <Properties>
+    <DisplayName>rustyfiles</DisplayName>
+    <PublisherDisplayName>{{PUBLISHER_DISPLAY}}</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="en-us" />
+    <Resource Language="tr-tr" />
+  </Resources>
+
+  <Applications>
+    <Application Id="rustyfiles" Executable="rustyfiles.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="rustyfiles"
+        Description="A fast file manager for Windows, written in Rust."
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png">
+        <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" />
+      </uap:VisualElements>
+      <Extensions>
+        <!-- "rustyfiles" in Run, a terminal or a shortcut starts the packaged app -->
+        <uap3:Extension Category="windows.appExecutionAlias" Executable="rustyfiles.exe" EntryPoint="Windows.FullTrustApplication">
+          <uap3:AppExecutionAlias>
+            <desktop:ExecutionAlias Alias="rustyfiles.exe" />
+          </uap3:AppExecutionAlias>
+        </uap3:Extension>
+        <!-- "Start with Windows" for the packaged app (the Run key would land in the package's private registry); off until the
+             user turns it on -->
+        <uap5:Extension Category="windows.startupTask" Executable="rustyfiles.exe" EntryPoint="Windows.FullTrustApplication">
+          <uap5:StartupTask TaskId="rustyfilesStartup" Enabled="false" DisplayName="rustyfiles" />
+        </uap5:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <Capability Name="internetClient" />
+    <Capability Name="privateNetworkClientServer" />
+    <!-- a desktop program: the whole file system, the admin helper (rf-elevate) -->
+    <rescap:Capability Name="runFullTrust" />
+    <rescap:Capability Name="broadFileSystemAccess" />
+    <rescap:Capability Name="allowElevation" />
+  </Capabilities>
+</Package>
