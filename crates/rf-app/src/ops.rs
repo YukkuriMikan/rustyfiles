@@ -917,12 +917,16 @@ impl FolderView {
             if folder { fileops::new_folder(&dir, &name) } else { fileops::new_text_file(&dir, &name) }
         });
         cx.spawn(async move |this, cx| {
-            if let Ok(path) = task.await {
-                crate::undo::push(crate::undo::UndoOp::Created { path: path.clone() });
-                let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
-                let _ = this.update(cx, |v, cx| {
-                    v.expect_new_item(name, cx);
-                });
+            match task.await {
+                Ok(path) => {
+                    crate::undo::push(crate::undo::UndoOp::Created { path: path.clone() });
+                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+                    let _ = this.update(cx, |v, cx| {
+                        v.expect_new_item(name, cx);
+                    });
+                }
+                // (issue 1858: a failure said nothing at all, so the click looked dead)
+                Err(e) => tell_new_item_failed(e, cx),
             }
         })
         .detach();
@@ -938,16 +942,34 @@ impl FolderView {
         let name = t!("Yeni klasör").to_string();
         let task = cx.background_spawn(async move { fileops::new_folder(&dir, &name) });
         cx.spawn(async move |this, cx| {
-            if let Ok(folder) = task.await {
-                let name = folder.file_name().map(|n| n.to_string_lossy().into_owned());
-                let _ = this.update(cx, |v, cx| {
-                    crate::status_center::transfer(cx, Transfer::Move, items, folder.clone());
-                    v.expect_new_item(name, cx);
-                });
+            match task.await {
+                Ok(folder) => {
+                    let name = folder.file_name().map(|n| n.to_string_lossy().into_owned());
+                    let _ = this.update(cx, |v, cx| {
+                        crate::status_center::transfer(cx, Transfer::Move, items, folder.clone());
+                        v.expect_new_item(name, cx);
+                    });
+                }
+                Err(e) => tell_new_item_failed(e, cx),
             }
         })
         .detach();
     }
+}
+
+/// A new folder or text file could not be made: logged, and told in the active window with Windows' reason (issue 1858: "New Folder
+/// is not working", nothing happened at all).
+fn tell_new_item_failed(e: impl std::fmt::Display, cx: &mut AsyncApp) {
+    let text = format!("{}: {e}", t!("Yeni öğe oluşturulamadı"));
+    log::warn!("new item: {e}");
+    let _ = cx.update(|cx| {
+        if let Some(w) = cx.active_window() {
+            let _ = w.update(cx, |_, window, cx| crate::prompt::notice(t!("Yeni"), text, window, cx));
+        }
+    });
+}
+
+impl FolderView {
 
     /// "Flatten folder": every file in the subfolders of `dir` moves up into `dir` (unique
     /// names on collisions), then the emptied subfolders are removed. Asks first.
@@ -1027,9 +1049,8 @@ impl FolderView {
 
     /// The extension (with its dot) that the list hides for this entry, if any.
     pub(crate) fn hidden_extension(&self, ei: u32, cx: &App) -> Option<String> {
-        let e = self.entry(ei);
-        let hidden = !cx.global::<crate::settings::Settings>().show_extensions && !e.is_dir() && !e.ext.is_empty();
-        hidden.then(|| e.name[e.stem_len()..].to_string())
+        let ext = crate::folder_view::ExtDisplay::from_settings(cx.global::<crate::settings::Settings>());
+        hidden_ext_for(self.entry(ei), ext)
     }
 
     pub fn commit_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1089,7 +1110,7 @@ impl FolderView {
             if let Some(dir) = self.parent_of(ei).map(|d| d.to_path_buf()) {
                 let from = dir.join(&old);
                 let to = dir.join(&new_name);
-                self.set_reselect(new_name.clone());
+                self.set_reselect_renamed(new_name.clone());
                 // (the row shows the new name at once, not the old one until the watcher has seen the rename)
                 self.show_renamed(&old, &new_name);
                 // Explorer-style warning when a file's extension changes.
@@ -1936,4 +1957,40 @@ pub(crate) fn drop_on_program(program: PathBuf, files: Vec<PathBuf>, window: &mu
             _ => {}
         }
     }).detach();
+}
+
+/// The extension (with its dot) that a list hides for `e` under `ext`, preserving its original casing for rename commit.
+fn hidden_ext_for(e: &rf_core::Entry, ext: crate::folder_view::ExtDisplay) -> Option<String> {
+    (!e.is_dir() && ext.hides(&e.ext)).then(|| e.name[e.stem_len()..].to_string())
+}
+
+#[cfg(test)]
+mod hidden_ext_tests {
+    use super::hidden_ext_for;
+    use crate::folder_view::ExtDisplay;
+    use rf_core::{Entry, EntryKind};
+
+    fn file(name: &str) -> Entry {
+        Entry::new(name, EntryKind::File, 0, 0, 0, 0)
+    }
+
+    fn dir(name: &str) -> Entry {
+        Entry::new(name, EntryKind::Dir, 0, 0, 0, 0)
+    }
+
+    #[test]
+    fn shortcut_extension_is_preserved_for_rename_when_hidden() {
+        let all = ExtDisplay { show: true, hide_shortcuts: false };
+        let no_links = ExtDisplay { show: true, hide_shortcuts: true };
+        let none = ExtDisplay { show: false, hide_shortcuts: false };
+
+        assert_eq!(hidden_ext_for(&file("4-Media.lnk"), all), None);
+        assert_eq!(hidden_ext_for(&file("4-Media.lnk"), no_links).as_deref(), Some(".lnk"));
+        assert_eq!(hidden_ext_for(&file("Site.URL"), no_links).as_deref(), Some(".URL"));
+        assert_eq!(hidden_ext_for(&file("Tool.AppRef-MS"), no_links).as_deref(), Some(".AppRef-MS"));
+        assert_eq!(hidden_ext_for(&file("report.pdf"), no_links), None);
+        assert_eq!(hidden_ext_for(&dir("dir.lnk"), no_links), None);
+        assert_eq!(hidden_ext_for(&file(".lnk"), no_links), None);
+        assert_eq!(hidden_ext_for(&file("report.pdf"), none).as_deref(), Some(".pdf"));
+    }
 }

@@ -1,6 +1,7 @@
 //! Markdown, rendered (headings, lists, code, links, tables) instead of the raw text the text
 //! viewer would show. Very large files: the first 2 MB.
 
+use gpui_kit::component::text::{TextView, TextViewState};
 use gpui_kit::*;
 
 use crate::look::viewer::{Prepared, Probe, Viewer};
@@ -11,8 +12,16 @@ const READ_MAX: usize = 2 << 20;
 
 #[derive(Default)]
 pub struct MarkdownViewer {
-    text: Option<SharedString>,
+    /// The rendered text, kept so that Ctrl+A can select all of it.
+    text: Option<Entity<TextViewState>>,
     error: Option<String>,
+}
+
+/// Ctrl+A in a rendered text: selects all of it (the toolkit's own Ctrl+A works only once the text has been clicked).
+pub(crate) fn select_all_key(text: Option<&Entity<TextViewState>>, key: &str, mods: &Modifiers, cx: &mut App) -> bool {
+    let Some(text) = text.filter(|_| key == "a" && mods.control && !mods.alt && !mods.shift && !mods.platform) else { return false };
+    text.update(cx, |t, cx| t.select_all(cx));
+    true
 }
 
 fn read(path: &std::path::Path) -> std::io::Result<String> {
@@ -22,6 +31,50 @@ fn read(path: &std::path::Path) -> std::io::Result<String> {
     // UTF-8 (with or without BOM); anything else shows as best it can
     let s = String::from_utf8_lossy(&buf).into_owned();
     Ok(s.trim_start_matches('\u{feff}').to_string())
+}
+
+/// GitHub's alerts (`> [!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]` on a quote's first line) as a quote under its
+/// title in bold, the way GitHub shows them; the Markdown parser knows nothing of the marker and showed it as text in a plain quote
+/// (Discord, 2026-12-09). The titles stay in English, as on GitHub. Fenced code blocks are left alone.
+pub(crate) fn github_alerts(md: &str) -> String {
+    const KINDS: [(&str, &str); 5] = [("NOTE", "Note"), ("TIP", "Tip"), ("IMPORTANT", "Important"), ("WARNING", "Warning"), ("CAUTION", "Caution")];
+    let mut out = String::with_capacity(md.len() + 64);
+    let mut fence: Option<&str> = None;
+    for line in md.lines() {
+        let t = line.trim_start();
+        if let Some(f) = fence {
+            if t.starts_with(f) {
+                fence = None;
+            }
+        } else if t.starts_with("```") || t.starts_with("~~~") {
+            fence = Some(&t[..3]);
+        } else if let Some(rest) = t.strip_prefix('>')
+            && let Some(inner) = rest.trim_start().strip_prefix("[!")
+            && let Some((kind, after)) = inner.split_once(']')
+            && let Some((_, title)) = KINDS.iter().find(|(k, _)| k.eq_ignore_ascii_case(kind))
+        {
+            let indent = &line[..line.len() - t.len()];
+            let after = after.trim();
+            out.push_str(indent);
+            out.push_str("> **");
+            out.push_str(title);
+            out.push_str("**");
+            if !after.is_empty() {
+                out.push(' ');
+                out.push_str(after);
+            }
+            // (a line of its own, so the text under the title starts a new line in the quote)
+            out.push_str("
+");
+            out.push_str(indent);
+            out.push_str(">
+");
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
 }
 
 /// The HTML blocks of a Markdown text (a README's `<p align="center">` with its links and badges) as plain Markdown (issue 955).
@@ -277,10 +330,10 @@ impl Viewer for MarkdownViewer {
     fn can_handle(&self, f: &Probe) -> bool {
         f.is_file() && EXTENSIONS.contains(&f.ext.as_str())
     }
-    fn prepare(&mut self, f: &Probe, _cx: &mut App) -> Prepared {
+    fn prepare(&mut self, f: &Probe, cx: &mut App) -> Prepared {
         let text = if f.ext == "ipynb" { std::fs::read(&f.path).map_err(|e| e.to_string()).and_then(|b| notebook(&b)) } else { read(&f.path).map_err(|e| e.to_string()) };
         match text {
-            Ok(t) => self.text = Some(html_blocks_as_text(&t).into()),
+            Ok(t) => self.text = Some(cx.new(|cx| TextViewState::markdown(&html_blocks_as_text(&github_alerts(&t)), cx))),
             Err(e) => self.error = Some(e),
         }
         Prepared::new((900.0, 760.0), super::file_name(&f.path))
@@ -296,10 +349,14 @@ impl Viewer for MarkdownViewer {
                 .text_color(p.text)
                 .px_8()
                 .py_6()
-                .child(gpui_kit::component::text::TextView::markdown("dl-md", t.clone()))
+                // (right-to-left paragraphs, headings and lists are drawn by `rtl_markdown`: the toolkit lays them out left to right)
+                .child(TextView::new(t).selectable(true).markdown_extensions(super::rtl_markdown::extensions()))
                 .into_any_element(),
             (None, e) => div().size_full().p_4().text_color(p.danger).child(e.clone().unwrap_or_default()).into_any_element(),
         }
+    }
+    fn on_key(&mut self, key: &str, mods: &Modifiers, _window: &mut Window, cx: &mut App) -> bool {
+        select_all_key(self.text.as_ref(), key, mods, cx)
     }
     fn cleanup(&mut self) {
         self.text = None;
@@ -310,6 +367,40 @@ impl Viewer for MarkdownViewer {
 #[cfg(test)]
 mod tests {
     use super::html_blocks_as_text as tame;
+
+    #[test]
+    fn github_alerts_become_a_titled_quote() {
+        let md = "> [!NOTE]
+> Useful.
+
+> [!warning] Mind this
+> More.
+
+```
+> [!TIP]
+```
+> plain quote
+";
+        assert_eq!(
+            super::github_alerts(md),
+            "> **Note**
+>
+> Useful.
+
+> **Warning** Mind this
+>
+> More.
+
+```
+> [!TIP]
+```
+> plain quote
+"
+        );
+        assert_eq!(super::github_alerts("> [!UNKNOWN]
+"), "> [!UNKNOWN]
+", "only GitHub's five kinds");
+    }
 
     #[test]
     fn a_notebook_becomes_markdown() {

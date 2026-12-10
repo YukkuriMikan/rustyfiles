@@ -608,9 +608,12 @@ pub fn transfer_tracked(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tr
     transfer_through_engine(kind, sources, dest_dir, flags, tracker)
 }
 
-/// `delete` with in-app progress.
+/// `delete` with in-app progress. The app asks its own question before a permanent delete (Settings › "Confirm before deleting"),
+/// so Windows' "Are you sure?" is answered here: the user saw both, ours and then Windows' (issue 1498, after 1.1.6 had answered it
+/// only in the pass for items that need administrator rights).
 pub fn delete_tracked(paths: &[PathBuf], permanent: bool, tracker: Arc<Tracker>) -> anyhow::Result<bool> {
-    delete_through_engine(paths, permanent, FOF_SILENT.0 as u32, tracker)
+    let flags = if permanent { FOF_NOCONFIRMATION.0 as u32 } else { 0 };
+    delete_through_engine(paths, permanent, flags | FOF_SILENT.0 as u32, tracker)
 }
 
 #[cfg(test)]

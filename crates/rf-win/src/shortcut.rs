@@ -106,6 +106,23 @@ fn load_link(path: &Path) -> anyhow::Result<(IShellLinkW, IPersistFile)> {
     }
 }
 
+/// The desktop-absolute parsing name of a `.lnk` target's ID list (for shell targets such as `::{2559A1F3-...}` that have no
+/// file-system path), when readable.
+pub(crate) fn target_parsing_name(path: &Path) -> Option<String> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{SHGetNameFromIDList, SIGDN_DESKTOPABSOLUTEPARSING};
+    let (link, _file) = load_link(path).ok()?;
+    unsafe {
+        let pidl = link.GetIDList().ok()?;
+        let name = SHGetNameFromIDList(pidl, SIGDN_DESKTOPABSOLUTEPARSING);
+        CoTaskMemFree(Some(pidl as *const _));
+        let raw = name.ok()?;
+        let s = raw.to_string().ok();
+        CoTaskMemFree(Some(raw.0 as *const _));
+        s
+    }
+}
+
 /// Reads everything the Shortcut tab shows from a `.lnk` file.
 pub fn details(path: &Path) -> anyhow::Result<Details> {
     let (link, _file) = load_link(path)?;
@@ -169,6 +186,12 @@ pub fn save(path: &Path, d: &Details) -> anyhow::Result<()> {
 /// `rf_core::hotkey`, where they are tested; this is the name the Properties window has always called.
 pub fn hotkey_text(hotkey: u16) -> String {
     rf_core::hotkey::text(hotkey)
+}
+
+pub fn is_access_denied(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<windows::core::Error>()
+        .is_some_and(|e| e.code() == windows::Win32::Foundation::E_ACCESSDENIED)
+        || format!("{err:#}").contains("0x80070005")
 }
 
 #[cfg(test)]
@@ -275,5 +298,15 @@ mod tests {
         assert!(info.args.is_empty());
         assert!(same(&info.working_dir, &dir), "{:?} vs {:?}", info.working_dir, dir);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn access_denied_detection() {
+        let e = anyhow::Error::new(windows::core::Error::from(windows::Win32::Foundation::E_ACCESSDENIED));
+        assert!(is_access_denied(&e));
+        let txt = anyhow::anyhow!("IPersistFile::Save failed (0x80070005)");
+        assert!(is_access_denied(&txt));
+        let other = anyhow::anyhow!("not found");
+        assert!(!is_access_denied(&other));
     }
 }

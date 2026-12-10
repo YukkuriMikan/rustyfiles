@@ -793,6 +793,11 @@ fn open_level(
         } else {
             theme::window_material(background)
         },
+        // GPUI draws a window that is not the active one at 30 frames a second at most (`inactive_frame_interval`, 33 ms), and a
+        // submenu's window never is: the keys stay with the first level. Its highlight then came up to 33 ms after the pointer and
+        // its glide ran in three or four steps, two rows behind a moving pointer (Discord, 2026-12-10: measured with the pointer of a
+        // real hand, the first level drew every 3 ms and the submenu every 33 ms). A menu's window lives only while the menu is open.
+        inactive_frame_interval: None,
         ..Default::default()
     };
     let r = cx.open_window(opts, move |w, cx| {
@@ -1024,6 +1029,13 @@ fn level_height(items: &[Item], quick: bool, m: &Metrics) -> f32 {
     m.pad_y * 2. + if quick { quick_h() } else { 0. } + items.iter().map(|i| i.height(m)).sum::<f32>()
 }
 
+fn keep_open_before_inlined(open: &[usize], inlined_at: Option<usize>) -> bool {
+    match (open.first(), inlined_at) {
+        (Some(&open_ix), Some(at)) => open_ix < at,
+        _ => false,
+    }
+}
+
 impl MenuView {
     /// Replaces the top-level items (a drop-down whose content arrives late).
     pub fn set_root(&mut self, items: Vec<Item>, cx: &mut Context<Self>) {
@@ -1038,14 +1050,15 @@ impl MenuView {
     /// Replaces the lazy submenu `key` in the top level by its (loaded) items.
     pub fn inline_pending(&mut self, key: &'static str, cx: &mut Context<Self>) {
         let Some(Pending::Ready(items)) = self.pending.get(key) else { return };
-        if !self.root.iter().any(|row| matches!(row, Item::Sub { items: Sub::Pending { key: k, .. }, .. } if *k == key)) {
-            return;
-        }
         let items = items.clone();
+        let mut at = None;
         let mut root: Vec<Item> = Vec::with_capacity(self.root.len() + items.len());
-        for it in self.root.iter() {
+        for (i, it) in self.root.iter().enumerate() {
             match it {
-                Item::Sub { items: Sub::Pending { key: k, .. }, .. } if *k == key => root.extend(items.iter().cloned()),
+                Item::Sub { items: Sub::Pending { key: k, .. }, .. } if *k == key => {
+                    at.get_or_insert(i);
+                    root.extend(items.iter().cloned());
+                }
                 other => root.push(other.clone()),
             }
         }
@@ -1053,29 +1066,37 @@ impl MenuView {
         while matches!(root.last(), Some(Item::Separator)) {
             root.pop();
         }
-        self.replace_pending_root(root);
+        let Some(at) = at else { return };
+        self.replace_pending_root(root, Some(at));
         cx.notify();
     }
 
     // Loading shell commands can replace the root between pressing W and F. Keep an unrelated
     // open submenu by its stable key, even if rows ahead of it were inserted or removed.
-    fn replace_pending_root(&mut self, root: Vec<Item>) {
-        let old = self.open.first().and_then(|&ix| self.root.get(ix));
-        let new_ix = match old {
-            Some(Item::Sub { items: Sub::Pending { key, .. }, .. }) => root.iter().position(|r|
-                matches!(r, Item::Sub { items: Sub::Pending { key: k, .. }, .. } if k == key)),
-            _ => None,
-        };
-        if let Some(ix) = new_ix {
-            self.open[0] = ix;
-            if self.hl.is_some_and(|(lv, _)| lv == 0) { self.hl = Some((0, ix)); }
-        } else {
-            self.open.clear();
-            self.hl = None;
+    fn replace_pending_root(&mut self, root: Vec<Item>, inlined_at: Option<usize>) {
+        if !keep_open_before_inlined(&self.open, inlined_at) {
+            let old = self.open.first().and_then(|&ix| self.root.get(ix));
+            let new_ix = match old {
+                Some(Item::Sub { items: Sub::Pending { key, .. }, .. }) => root.iter().position(|r|
+                    matches!(r, Item::Sub { items: Sub::Pending { key: k, .. }, .. } if k == key)),
+                _ => None,
+            };
+            if let Some(ix) = new_ix {
+                self.open[0] = ix;
+                if self.hl.is_some_and(|(lv, _)| lv == 0) { self.hl = Some((0, ix)); }
+            } else {
+                self.open.clear();
+                if self.hl.is_some_and(|(level, _)| level > 0) { self.hl = None; }
+            }
         }
         self.hover_gen += 1;
         self.root = Rc::new(root);
         self.root_gen += 1;
+        if let Some((0, hl)) = self.hl
+            && hl >= self.root.len()
+        {
+            self.hl = None;
+        }
         self.glides.borrow_mut().clear();
     }
 
@@ -1110,7 +1131,7 @@ impl MenuView {
             if let Some(ix) = pos {
                 let mut root: Vec<Item> = self.root.iter().cloned().collect();
                 root.remove(ix);
-                self.replace_pending_root(without_stray_separators(root));
+                self.replace_pending_root(without_stray_separators(root), None);
             }
         }
         cx.notify();
@@ -1247,6 +1268,11 @@ impl MenuView {
                     self.hl = Some((self.open.len(), usize::MAX));
                 }
                 self.skip_to_selectable(if key == "down" { 1 } else { -1 }, cx);
+                // a list taller than the screen scrolls with the highlight (discussion 1868: only the mouse moved it). In the liquid
+                // look the highlight's capsule is the list's first child, so the rows come one later.
+                if let Some((lv, ix)) = self.hl {
+                    self.scroll_of(lv).scroll_to_item(ix + usize::from(self.liquid));
+                }
                 cx.notify();
             }
             "right" => {
@@ -2129,5 +2155,16 @@ mod tests {
         assert_eq!(&light[0..4], &[0, 0, 0, 0], "background stays transparent on light menu");
         assert_eq!(&light[4..7], &[0, 0, 0], "foreground takes light menu dark text colour");
         assert!(light[7] > 200, "foreground stays visible");
+    }
+
+    #[test]
+    fn inlining_late_items_at_the_end_keeps_an_open_submenu_above_them() {
+        use super::keep_open_before_inlined;
+        assert!(keep_open_before_inlined(&[1], Some(5)));
+        assert!(keep_open_before_inlined(&[2, 0], Some(5)));
+        assert!(!keep_open_before_inlined(&[5], Some(5)));
+        assert!(!keep_open_before_inlined(&[6], Some(5)));
+        assert!(!keep_open_before_inlined(&[], Some(5)));
+        assert!(!keep_open_before_inlined(&[1], None));
     }
 }

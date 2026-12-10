@@ -100,21 +100,15 @@ fn exe_from_args(args: impl IntoIterator<Item = String>) -> Option<PathBuf> {
     args.into_iter().find_map(|a| a.strip_prefix("--exe=").map(PathBuf::from)).filter(|p| !p.as_os_str().is_empty())
 }
 
-/// Taskbar windows of the installed rustyfiles, by process.
+/// The processes of the installed rustyfiles that show a taskbar window (a check that waits on no window: issue 1711).
 fn installed_windows() -> Vec<u32> {
     let Some(exe) = installed_exe() else { return Vec::new() };
-    let exe = exe.to_string_lossy().to_lowercase();
-    rf_win::tasklist::tasks()
-        .into_iter()
-        .filter(|t| t.exe.as_ref().is_some_and(|e| e.to_string_lossy().to_lowercase() == exe))
-        .map(|t| t.pid)
-        .collect()
+    rf_win::tasklist::processes_with_task_windows(&exe)
 }
 
 /// Shows the window until the updated rustyfiles has one of its own.
 pub fn run() {
     let before = installed_windows();
-    let started = Instant::now();
     gpui_kit::application().run(move |cx| {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(W), px(H)), cx))),
@@ -168,6 +162,14 @@ pub fn run() {
             }
         })
         .detach();
+        // The two minutes are kept by a timer of their own: they were counted only after each check came back, and a check that
+        // never came back kept the window on screen until something else took the foreground (issue 1711).
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(GIVE_UP).await;
+            log::warn!("update splash: no window of the updated app after {} s; closing", GIVE_UP.as_secs());
+            let _ = cx.update(|cx| cx.quit());
+        })
+        .detach();
         cx.spawn(async move |cx| {
             loop {
                 cx.background_executor().timer(Duration::from_millis(300)).await;
@@ -176,7 +178,7 @@ pub fn run() {
                     .background_executor()
                     .spawn(async move { installed_windows().into_iter().any(|pid| !before.contains(&pid)) })
                     .await;
-                if done || started.elapsed() > GIVE_UP {
+                if done {
                     // a moment for the new window to draw before this one goes
                     cx.background_executor().timer(Duration::from_millis(400)).await;
                     let _ = cx.update(|cx| cx.quit());

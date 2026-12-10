@@ -27,6 +27,16 @@ enum SelfTest {
         try? "hello".write(to: a.appendingPathComponent("folder/inner/note.txt"), atomically: true, encoding: .utf8)
         let um = FileUndo.shared.manager
 
+        let sidebarOrder = AppSettings.defaultSidebarSectionOrder
+        check(AppSettings.normalizedSidebarSectionOrder([]) == sidebarOrder,
+              "a missing sidebar order keeps the original layout")
+        check(AppSettings.normalizedSidebarSectionOrder(["drives", "unknown", "drives"]) == [.drives, .libraries, .pinned, .cloud, .tree, .tags],
+              "the saved sidebar order skips duplicates and unknown sections and appends missing ones")
+        check(SidebarSectionOrderView.moving(sidebarOrder, from: 0, before: sidebarOrder.count) == Array(sidebarOrder.dropFirst()) + [.libraries]
+                && SidebarSectionOrderView.moving(sidebarOrder, from: 1, before: 0).first == .pinned
+                && SidebarSectionOrderView.moving(sidebarOrder, from: 1, before: 2) == sidebarOrder,
+              "a sidebar drop can move a section to either end or leave it in place")
+
         do {
             let folder = try Folder.open(path: a.path, column: .name, ascending: true, foldersFirst: true, showHidden: false)
             let tab = BrowserTab(url: a)
@@ -53,6 +63,21 @@ enum SelfTest {
         } catch {
             check(false, "directory loading regression fixture opens: \(error)")
         }
+
+        let permissionList = FileListController()
+        let permissionHost = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
+        permissionList.card.frame = permissionHost.bounds
+        permissionHost.addSubview(permissionList.card)
+        permissionList.show(error: "Test permission error", at: a, needsAccess: true)
+        permissionList.card.needsLayout = true
+        permissionList.card.layoutSubtreeIfNeeded()
+        let privacyButton = permissionList.card.subviews.compactMap { $0 as? ClosureButton }
+            .first { $0.title == String(localized: "Open Privacy Settings") }
+        let buttonHit = privacyButton.map { button in
+            let center = NSPoint(x: button.frame.midX, y: button.frame.midY)
+            return permissionList.card.hitTest(permissionHost.convert(center, from: permissionList.card)) === button
+        }
+        check(buttonHit == true, "the privacy settings button receives hits above the file view")
 
         check(AppSettings.normalizedPackageExtension(" .APP ") == "app" && AppSettings.normalizedPackageExtension("xcodeproj") == "xcodeproj",
               "package extension entries normalize case and accept an optional leading dot")
@@ -324,7 +349,7 @@ enum SelfTest {
                             ArchiveDrag.current = nil
                             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                                 check(fm.fileExists(atPath: d.appendingPathComponent("inner/note.txt").path), "a folder dragged out of an archive arrives whole")
-                                unreadable(root) { links(root) { inside(root) { finish(root) } } }
+                                unreadable(root) { links(root) { inside(root) { dualPaneMove(root) { finish(root) } } } }
                             }
                         }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
@@ -482,6 +507,62 @@ enum SelfTest {
                 check(vol.map { HomeView.freeBytes($0) > 0 } ?? false, "an exFAT disk's free space is not 0 (issue 758)")
                 _ = hdiutil(["detach", volume.path])
                 done()
+            }
+        }
+    }
+
+    /// 15. moving a file between the two panes updates both panes at once (issue 1357):
+    /// dragging from the active or inactive pane, moving to the other pane, and undoing a move.
+    private static func dualPaneMove(_ root: URL, then done: @escaping () -> Void) {
+        let fm = FileManager.default
+        let leftDir = root.appendingPathComponent("pane-left")
+        let rightDir = root.appendingPathComponent("pane-right")
+        try? fm.createDirectory(at: leftDir, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: rightDir, withIntermediateDirectories: true)
+        let first = leftDir.appendingPathComponent("first.txt")
+        let second = leftDir.appendingPathComponent("second.txt")
+        fm.createFile(atPath: first.path, contents: Data("1".utf8))
+        fm.createFile(atPath: second.path, contents: Data("2".utf8))
+
+        let wc = BrowserWindowController(url: leftDir)
+        wc.toggleDualPane(nil)
+        wc.navigate(to: rightDir)
+
+        func waitUntil(timeout: TimeInterval = 5, _ ready: @escaping () -> Bool, then next: @escaping (Bool) -> Void) {
+            let deadline = Date().addingTimeInterval(timeout)
+            func poll() {
+                if ready() { return next(true) }
+                if Date() >= deadline { return next(false) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { MainActor.assumeIsolated { poll() } }
+            }
+            poll()
+        }
+
+        waitUntil({ wc.leftList.folder?.rowOf(name: "first.txt") != nil && wc.rightList.url == rightDir.standardizedFileURL && wc.rightList.folder != nil }) { ok in
+            check(ok && wc.rightList.folder?.rowOf(name: "first.txt") == nil,
+                  "dual pane starts with files listed in the left pane only")
+            // 15a. drag from active left pane to inactive right pane
+            wc.leftList.onFocus?()
+            wc.rightList.transfer([first], into: rightDir, kind: .move, selectHere: true)
+            waitUntil({ wc.leftList.folder?.rowOf(name: "first.txt") == nil && wc.rightList.folder?.rowOf(name: "first.txt") != nil }) { ok in
+                check(ok, "moving from the active left pane to the right pane removes it from the left pane at once")
+                // 15b. drag from now-inactive left pane to active right pane
+                wc.rightList.transfer([second], into: rightDir, kind: .move, selectHere: true)
+                waitUntil({ wc.leftList.folder?.rowOf(name: "second.txt") == nil && wc.rightList.folder?.rowOf(name: "second.txt") != nil }) { ok in
+                    check(ok, "moving from the inactive left pane to the active right pane removes it from the left pane at once")
+                    // 15c. Move to Other Pane (⇧F6) from right pane back to inactive left pane
+                    wc.moveToOtherPane(nil)
+                    waitUntil({ wc.rightList.folder?.rowOf(name: "second.txt") == nil && wc.leftList.folder?.rowOf(name: "second.txt") != nil }) { ok in
+                        check(ok, "Move to Other Pane updates both the source and destination panes")
+                        // 15d. Undo (⌘Z) brings it back to the right pane and removes it from the left pane
+                        FileUndo.shared.manager.undo()
+                        waitUntil({ wc.leftList.folder?.rowOf(name: "second.txt") == nil && wc.rightList.folder?.rowOf(name: "second.txt") != nil }) { ok in
+                            check(ok, "undoing a dual-pane move updates both panes")
+                            wc.close()
+                            done()
+                        }
+                    }
+                }
             }
         }
     }
