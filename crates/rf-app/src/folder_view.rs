@@ -6791,6 +6791,10 @@ impl FolderView {
     /// files are let go (`ring_drop`).
     fn ring_drag_move(&mut self, at: Point<Pixels>, paths: &[PathBuf], enabled: bool) -> (bool, bool, Option<u64>) {
         use crate::convert_ring as cr;
+        // A right drag is waiting for the drop menu. Resting on the source must not choose a conversion.
+        if gpui_windows::dnd_hint::right_button() {
+            return (false, self.ring.end().is_some(), None);
+        }
         let dir = self.current_dir();
         let r = &mut self.ring;
         r.seen = Some(Instant::now());
