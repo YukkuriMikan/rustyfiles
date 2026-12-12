@@ -2039,6 +2039,26 @@ mod tests {
         assert!(action_for(&[row.enabled(false)], MenuCommand::Delete).is_none());
     }
 
+    #[test]
+    fn sidebar_new_folder_has_explorer_access_keys_without_shell_items() {
+        use super::{MenuCommand, Sub, action_for};
+        use crate::ctx_menu::{own_access_keys, sidebar_new_menu};
+        use std::path::Path;
+
+        assert!(sidebar_new_menu(Path::new(r"\\nas"), |_, _| {}).is_none());
+        for path in [r"C:\", r"C:\Parent", r"\\nas\share"] {
+            let mut rows = [sidebar_new_menu(Path::new(path), |_, _| {}).unwrap()];
+            own_access_keys(&mut rows);
+            assert_eq!(mnemonic_match(&rows, None, 'w'), MnemonicMatch::Activate(0));
+            assert_eq!(rows[0].command(), Some(MenuCommand::New));
+            let Item::Sub { items: Sub::Pending { fallback: Some(children), .. }, .. } = &rows[0] else {
+                panic!("New must work before shell items arrive");
+            };
+            assert_eq!(mnemonic_match(children, None, 'f'), MnemonicMatch::Activate(0));
+            assert!(action_for(children, MenuCommand::NewFolder).is_some());
+        }
+    }
+
     /// Issue 368: when an empty "Show more options" row goes, the separators around it do not pile up.
     #[test]
     fn a_removed_row_leaves_no_stray_separators() {

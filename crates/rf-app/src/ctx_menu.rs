@@ -812,8 +812,7 @@ impl FolderView {
         if redo.is_some() {
             v.push(Item::action(redo_text(redo), icon(L::Redo2), |_, cx| crate::undo::redo(cx)).hint(crate::keymap_editor::menu_keys("Ctrl+Y", cx)));
         }
-        let fallback = Rc::new(own_new_items(me));
-        v.push(Item::Sub { hint: None, mnemonic: None, label: t!("Yeni").into(), icon: icon(L::CirclePlus), items: Sub::Pending { key: "new", fallback: Some(fallback) }, click: None });
+        v.push(new_submenu(own_new_items(me)));
         // (the archive's top level is the archive FILE, which exists: only a real folder is not inside one, issue 447)
         let in_archive = crate::archive_view::split(dir).is_some() && !dir.is_dir();
         if !in_archive {
@@ -1238,12 +1237,26 @@ impl FolderView {
     }
 }
 
+fn new_submenu(items: Vec<Item>) -> Item {
+    let fallback = Rc::new(items);
+    Item::Sub { hint: None, mnemonic: None, label: t!("Yeni").into(), icon: icon(L::CirclePlus), items: Sub::Pending { key: "new", fallback: Some(fallback) }, click: None }
+}
+
+pub(crate) fn sidebar_new_menu(path: &std::path::Path, run: impl Fn(&mut Window, &mut App) + 'static) -> Option<Item> {
+    // A server lists shares. Only the shares and their folders can contain new folders.
+    rf_win::network::server_root(path).is_none().then(|| new_submenu(vec![new_folder_item(run)]))
+}
+
 fn own_new_items(me: &Me) -> Vec<Item> {
     vec![own_new_folder(me), own_new_text(me)]
 }
 
 fn own_new_folder(me: &Me) -> Item {
-    Item::action(t!("Klasör"), MenuIcon::Tinted(L::Folder, crate::theme::kind_color(crate::icons::Category::Folder, true)), act(me, |v, w, cx| v.create_new(true, w, cx)))
+    new_folder_item(act(me, |v, w, cx| v.create_new(true, w, cx)))
+}
+
+fn new_folder_item(run: impl Fn(&mut Window, &mut App) + 'static) -> Item {
+    Item::action(t!("Klasör"), MenuIcon::Tinted(L::Folder, crate::theme::kind_color(crate::icons::Category::Folder, true)), run)
         .bind(MenuCommand::NewFolder).hint("Ctrl+Shift+N")
 }
 

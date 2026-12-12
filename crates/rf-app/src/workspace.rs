@@ -4101,6 +4101,11 @@ impl Workspace {
                 Item::action(t!("Kenar çubuğuna sabitle"), MenuIcon::Lucide(L::Pin), with(|ws, p, _, cx| ws.set_pinned(p, true, cx)))
             },
         ];
+        items.extend(crate::ctx_menu::sidebar_new_menu(&path, with(|ws, p, w, cx| {
+            // Right-clicking a tree row need not open it. Show the target for the list's inline rename.
+            ws.navigate(Location::Path(p), w, cx);
+            ws.active_tab().update(cx, |v, cx| v.create_new(true, w, cx));
+        })));
         // a folder of the user's own in the Drives section (issue 408); a drive is there already
         if !root {
             let listed = cx.global::<crate::settings::Settings>().drive_places.contains(&path);
