@@ -978,6 +978,10 @@ pub fn route_ipc_shown(msg: String, cx: &mut App) -> bool {
         None => (msg, false),
     };
     let (loc, select) = parse_launch(&msg);
+    // the folder is read while its window or tab is made: the view takes the reading over (launch_prefetch)
+    if let Location::Path(p) = &loc {
+        crate::launch_prefetch::start(p);
+    }
     // (with "open folders from other programs in a new window" on, no window takes it as a tab: issue 77)
     let list = if cx.global::<crate::settings::Settings>().launch_in_new_window && !ours {
         Vec::new()
@@ -1118,7 +1122,7 @@ mod new_tab_tests {
 /// the UI thread for seconds); a folder merely named like an archive goes without the button.
 pub(crate) fn tab_terminal_dir(loc: &Location) -> Option<PathBuf> {
     let Location::Path(p) = loc else { return None };
-    (!rf_win::ftp::is_ftp(p) && rf_win::network::server_root(p).is_none() && !crate::nav_touch::may_hold_archive(p))
+    (!rf_win::ftp::is_remote(p) && rf_win::network::server_root(p).is_none() && !crate::nav_touch::may_hold_archive(p))
         .then(|| p.clone())
 }
 
@@ -1471,27 +1475,16 @@ impl Workspace {
             None if PENDING_NAMED.lock().unwrap().is_some() => {
                 let named = PENDING_NAMED.lock().unwrap().take().unwrap_or_default();
                 this.session_name = Some(named.name.clone());
-                for t in &named.tabs {
-                    this.open_tab(session_place(t), window, cx);
-                }
+                this.append_session_tabs(&named.tabs, &named.panes, window, cx);
                 if this.tabs.is_empty() {
                     this.open_tab(Location::Home, window, cx);
-                }
-                for (ix, loc, active) in panes_to_restore(&named.panes, this.tabs.len()) {
-                    this.open_second_pane(ix, loc, active, window, cx);
                 }
                 this.apply_marks(0, &named.marks);
                 let a = named.active.min(this.tabs.len() - 1);
                 this.activate(a, window, cx);
             }
             None if prefs.startup == crate::settings::StartupPref::Continue && !prefs.session_tabs.is_empty() => {
-                for t in &prefs.session_tabs {
-                    this.open_tab(session_place(t), window, cx);
-                }
-                // the tabs that were split in two get their second pane back, at its own folder and with the focus where it was
-                for (ix, loc, active) in panes_to_restore(&prefs.session_panes, this.tabs.len()) {
-                    this.open_second_pane(ix, loc, active, window, cx);
-                }
+                this.append_session_tabs(&prefs.session_tabs, &prefs.session_panes, window, cx);
                 this.apply_marks(0, &prefs.session_tab_marks);
                 let a = prefs.session_active.min(this.tabs.len() - 1);
                 this.activate(a, window, cx);
@@ -1660,6 +1653,25 @@ impl Workspace {
         (left, panes, marks)
     }
 
+    fn append_session_tabs(
+        &mut self,
+        tabs: &[String],
+        panes: &[crate::settings::SessionPane],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let start = self.tabs.len();
+        // The saved layout wins: a default split would already occupy the pane we need to restore.
+        let previous = std::mem::replace(&mut self.single_pane_once, true);
+        for tab in tabs {
+            self.open_tab(session_place(tab), window, cx);
+        }
+        self.single_pane_once = previous;
+        for (ix, loc, active) in panes_to_restore(panes, self.tabs.len() - start) {
+            self.open_second_pane(start + ix, loc, active, window, cx);
+        }
+    }
+
     /// Pins and names the tabs `from..` as the session recorded (`marks`, indexed from `from`): see [`marks_to_restore`].
     fn apply_marks(&mut self, from: usize, marks: &[crate::settings::SessionTabMark]) {
         let n = self.tabs.len().saturating_sub(from);
@@ -1756,7 +1768,7 @@ impl Workspace {
             FolderEvent::ToOtherPane(kind, paths) => {
                 if let Some(other) = this.other_pane(emitter) {
                     let dest = match other.read(cx).location() {
-                        Location::Path(p) if !rf_win::ftp::is_ftp(p) && rf_win::network::server_root(p).is_none() => Some(p.clone()),
+                        Location::Path(p) if !rf_win::ftp::is_remote(p) && rf_win::network::server_root(p).is_none() => Some(p.clone()),
                         _ => None,
                     };
                     if let Some(dest) = dest {
@@ -1839,6 +1851,7 @@ impl Workspace {
                     let _ = view.update(cx, |v, cx| v.refresh(cx));
                 });
             }
+            FolderEvent::SftpQuestion(q) => crate::sftp_ask::ask(q.clone(), emitter.downgrade(), window, cx),
             FolderEvent::BulkRename(paths) => this.open_bulk_rename(paths.clone(), window, cx),
             FolderEvent::AddToShelf(paths) => {
                 let paths = paths.clone();
@@ -2158,15 +2171,10 @@ impl Workspace {
     fn take_named_session(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(named) = cx.global::<crate::settings::Settings>().saved_sessions.iter().find(|s| s.name == name).cloned() else { return };
         let old = self.tabs.len();
-        for t in &named.tabs {
-            self.open_tab(session_place(t), window, cx);
-        }
+        self.append_session_tabs(&named.tabs, &named.panes, window, cx);
         if self.tabs.len() == old {
             // (a session with no tab leaves the window as it is)
             return;
-        }
-        for (ix, loc, active) in panes_to_restore(&named.panes, self.tabs.len() - old) {
-            self.open_second_pane(old + ix, loc, active, window, cx);
         }
         for i in (0..old).rev() {
             let tab = self.tabs.remove(i);
@@ -2856,7 +2864,7 @@ impl Workspace {
             ShelfEvent::Transfer(kind, items) => {
                 let dest = match self.active_tab().read(cx).location() {
                     Location::Path(p)
-                        if !rf_win::ftp::is_ftp(p) && rf_win::network::server_root(p).is_none() =>
+                        if !rf_win::ftp::is_remote(p) && rf_win::network::server_root(p).is_none() =>
                     {
                         Some(p.clone())
                     }
@@ -4398,7 +4406,7 @@ impl Workspace {
         }
         let has = paths
             .iter()
-            .any(|p| !rf_win::ftp::is_ftp(p) && crate::is_dir_bounded(p.clone(), std::time::Duration::from_millis(300)).unwrap_or(false));
+            .any(|p| !rf_win::ftp::is_remote(p) && crate::is_dir_bounded(p.clone(), std::time::Duration::from_millis(300)).unwrap_or(false));
         self.pin_drag_dirs = Some((first.clone(), has));
         has
     }
@@ -4688,6 +4696,8 @@ impl Workspace {
             .border_1()
             .border_color(if focused { p.accent } else { p.border })
             .relative()
+            // the New Year's frost (seasonal.rs)
+            .when(crate::seasonal::on(cx), |d| d.child(crate::seasonal::frost(if explorer_look { f32::from(theme::RADIUS) } else { 18. }, p.dark)))
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if this.search_mode && ev.keystroke.key == "escape" {
                     this.exit_search(window, cx);
@@ -4902,8 +4912,12 @@ impl Workspace {
         let drop = |id: &'static str, icon: L, label: Option<&'static str>, tip: &'static str, enabled: bool, look: crate::toolbar_layout::Look, cx: &mut Context<Self>, which: fn(&Self, &App) -> crate::ctx_menu::BarMenu| {
             // (a word of its own, or the tooltip's: "Sırala ve gruplandır")
             let label: Option<SharedString> = look.word_shown(label.is_some()).then(|| label.map(SharedString::from).unwrap_or_else(|| crate::i18n::t(tip).into()));
+            // (where the button stands, so its menu can open on its left edge: a click carries no bounds, issue 1876)
+            let spot = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
+            let reported = spot.clone();
             h_flex()
                 .id(id)
+                .relative()
                 .role(Role::Button)
                 .aria_label(accessible_name(crate::i18n::t(tip)))
                 .h(px(theme::command_button_px()))
@@ -4920,14 +4934,14 @@ impl Workspace {
                 // (Explorer's "See more" has no arrow, issue 229; nor with Windows' pictures in the other look, issue 403)
                 .when(!(windows_icons && id == "cb-more"), |d| d.child(div().text_color(p.text_secondary).child(toolbar_icon(L::ChevronDown))))
                 .when(enabled, |d| {
-                    d.hover(|s| s.bg(p.hover)).active(|s| s.bg(p.pressed)).on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                    d.hover(|s| s.bg(p.hover)).active(|s| s.bg(p.pressed)).on_click(cx.listener(move |this, _ev: &ClickEvent, window, cx| {
                         let menu = which(this, cx);
-                        // drop down from under the button (the bar's bottom edge)
-                        let bars = theme::address_row_h(windows_theme) + theme::command_bar_h(windows_theme);
-                        let pos = point(ev.position().x - px(14.), theme::titlebar_h() + px(bars));
+                        // drop down from under the button (the bar's bottom edge), its left edge under the button's
+                        let pos = bar_menu_pos(spot.get(), windows_theme);
                         this.active_tab().clone().update(cx, |v, cx| v.show_bar_menu(menu, pos, window, cx));
                     }))
                 })
+                .child(canvas(move |b, _, _| reported.set(b), |_, _, _, _| ()).absolute().top_0().left_0().size_full())
         };
         let sep = || div().w(px(1.)).h(px(20.)).mx_1().bg(p.divider);
         // which buttons the user wants (Settings > Appearance > Toolbar buttons)
@@ -5161,8 +5175,12 @@ impl Workspace {
                 )
             })
             .when(!menu_commands.is_empty(), |d| {
+                // (the same as the buttons above: the menu opens on this button's left edge, issue 1876)
+                let spot = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
+                let reported = spot.clone();
                 d.child(
                     h_flex().id("cb-quick-menu")
+                        .relative()
                         .role(Role::Button).aria_label(menu_name)
                         .h(px(theme::command_button_px())).px_2().gap_1().flex_shrink_0().items_center()
                         .rounded(theme::RADIUS_SM).tab_index(0).cursor_pointer()
@@ -5170,9 +5188,9 @@ impl Workspace {
                         .when(!popups_open, |d| d.tooltip(move |w, cx| crate::preview::clear_of_preview(gpui_kit::component::tooltip::Tooltip::new(menu_name).build(w, cx), cx)))
                         .child(Icon::new(L::Layers).size(px(16.)))
                         .child(Icon::new(L::ChevronDown).size(px(12.)).text_color(p.text_secondary))
-                        .on_click(move |ev, window, cx| {
-                            let bars = theme::address_row_h(windows_theme) + theme::command_bar_h(windows_theme);
-                            let pos = point(ev.position().x - px(14.), theme::TITLEBAR_H + px(bars));
+                        .child(canvas(move |b, _, _| reported.set(b), |_, _, _, _| ()).absolute().top_0().left_0().size_full())
+                        .on_click(move |_ev, window, cx| {
+                            let pos = bar_menu_pos(spot.get(), windows_theme);
                             crate::fluent_menu::show(Menu { quick: Vec::new(), items: menu_commands.clone() }, pos, window, cx);
                         }),
                 )
@@ -5985,7 +6003,7 @@ impl Workspace {
                             shell_right_drop(paths, PathBuf::from("::{645FF040-5081-101B-9F08-00AA002F954E}"), cx, |_| {});
                             return;
                         }
-                        let items: Vec<PathBuf> = paths.paths().iter().filter(|p| !rf_win::ftp::is_ftp(p)).cloned().collect();
+                        let items: Vec<PathBuf> = paths.paths().iter().filter(|p| !rf_win::ftp::is_remote(p)).cloned().collect();
                         if !items.is_empty() {
                             crate::status_center::delete(cx, items, false);
                         }
@@ -7018,6 +7036,33 @@ fn pins_with_inserted(pins: &[PathBuf], dirs: &[PathBuf], at: &Path, after: bool
     (out != pins).then_some(out)
 }
 
+/// Where a command bar button's menu opens: under the bar (the bar's bottom edge) and at the button's left edge, whichever part of the
+/// button the click landed on. The click's own x placed it before, so the menu slid along the button with the cursor (issue 1876).
+///
+/// `button` is the button's place in the window; each button reports it from the canvas inside it, since a mouse click carries none.
+fn bar_menu_pos(button: Bounds<Pixels>, windows_theme: bool) -> Point<Pixels> {
+    let bars = theme::address_row_h(windows_theme) + theme::command_bar_h(windows_theme);
+    point(button.left(), theme::titlebar_h() + px(bars))
+}
+
+#[cfg(test)]
+mod bar_menu_tests {
+    // (not `use super::*` nor `use gpui_kit::*`: either brings gpui's `test` attribute in, and `#[test]` expands into itself)
+    use super::bar_menu_pos;
+    use gpui_kit::{Bounds, point, px, size};
+
+    /// Issue 1876: the menu of the bar's "More" and "New" buttons used to open where the cursor was, so clicking the button's right
+    /// end put the menu there. It stands on the button's left edge, so the same button always opens the menu in the same place.
+    #[test]
+    fn a_command_bar_menu_opens_on_its_buttons_left_edge() {
+        let more = Bounds::new(point(px(512.), px(100.)), size(px(46.), px(32.)));
+        assert_eq!(f32::from(bar_menu_pos(more, false).x), 512., "the menu's left edge is the button's, not the click's");
+        // (a button further right, and the bar's other look: still its own left edge, under the bar)
+        let new = Bounds::new(point(px(96.), px(100.)), size(px(84.), px(32.)));
+        assert_eq!(f32::from(bar_menu_pos(new, true).x), 96., "each button opens its own menu on its own edge");
+    }
+}
+
 #[cfg(test)]
 mod pin_insert_tests {
     // (not `use super::*`: that brings gpui's `test` attribute into scope and #[test] expands into itself)
@@ -7774,6 +7819,9 @@ fn breadcrumbs(path: &Path, real: bool) -> Vec<(String, Location)> {
     if let Some(server) = rf_win::network::server_root(path) {
         return vec![(rf_core::history::redact_credentials(&server), Location::Path(path.to_path_buf()))];
     }
+    if rf_win::ftp::is_ftp(path) {
+        return ftp_breadcrumbs(path);
+    }
     let mut out = Vec::new();
     let mut acc = PathBuf::new();
     for comp in path.components() {
@@ -7792,6 +7840,24 @@ fn breadcrumbs(path: &Path, real: bool) -> Vec<(String, Location)> {
             None => rf_core::history::redact_credentials(comp.as_os_str().to_string_lossy().trim_end_matches('\\')),
         };
         out.push((label, Location::Path(acc.clone())));
+    }
+    out
+}
+
+/// An FTP folder's crumbs, made from its address: the server (its user, never its password, in the label), then each folder. Taken
+/// apart as a path, `ftp://` is no root: its two slashes were lost and every crumb, and a pin made from one, became `ftp:\...`
+/// (issue 1800).
+fn ftp_breadcrumbs(path: &Path) -> Vec<(String, Location)> {
+    let s = path.to_string_lossy().replace('\\', "/");
+    let Some(i) = s.find("://") else { return Vec::new() };
+    let (scheme, rest) = s.split_at(i + 3);
+    let authority = rest.split('/').next().unwrap_or_default();
+    let mut acc = format!("{scheme}{authority}");
+    let mut out = vec![(rf_core::history::redact_credentials(authority), Location::Path(PathBuf::from(&acc)))];
+    for seg in rest[authority.len()..].split('/').filter(|s| !s.is_empty()) {
+        acc.push('/');
+        acc.push_str(seg);
+        out.push((seg.to_string(), Location::Path(PathBuf::from(&acc))));
     }
     out
 }
@@ -7974,6 +8040,17 @@ impl Render for Workspace {
         {
             static FIRST: std::sync::Once = std::sync::Once::new();
             FIRST.call_once(|| crate::start_mark("first render"));
+        }
+        // each window's first render in the hand-over's time marks (a window now and then showed 115 ms later than the others
+        // in twenty handed-over opens, 2026-12-11: whether its render or its showing is late)
+        if rf_win::handover::tracing() {
+            static SEEN: std::sync::Mutex<Vec<gpui_kit::EntityId>> = std::sync::Mutex::new(Vec::new());
+            let id = cx.entity_id();
+            let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+            if !seen.contains(&id) {
+                seen.push(id);
+                rf_win::handover::trace("window: first render");
+            }
         }
         crate::image_cache::set_ui_scale(window.scale_factor());
         // the text size (Settings > Appearance, issue 89): the window's base size, which the texts are given in
@@ -9081,6 +9158,28 @@ mod tests {
         assert_eq!(s, vec![("synology".to_string(), Location::Path(PathBuf::from(r"\\synology")))]);
         let share = breadcrumbs(Path::new(r"\\synology\series\a"), false);
         assert_eq!(share.last().map(|c| &c.1), Some(&Location::Path(PathBuf::from(r"\\synology\series\a"))));
+    }
+
+    /// Issue 1800: an FTP folder's crumbs keep its address. Built from the path's parts, `ftp://u:pw@host/enpub` came out as
+    /// `ftp:\u:pw@host\enpub`, which a pin made from the crumb's menu then kept and could not open after a restart.
+    #[test]
+    fn an_ftp_folders_crumbs_keep_its_address() {
+        let c = breadcrumbs(Path::new("ftp://u:pw@host:2121/enpub/sub"), false);
+        let locs: Vec<_> = c.iter().map(|(_, l)| l.clone()).collect();
+        assert_eq!(
+            locs,
+            vec![
+                Location::Path(PathBuf::from("ftp://u:pw@host:2121")),
+                Location::Path(PathBuf::from("ftp://u:pw@host:2121/enpub")),
+                Location::Path(PathBuf::from("ftp://u:pw@host:2121/enpub/sub")),
+            ]
+        );
+        let labels: Vec<_> = c.iter().map(|(l, _)| l.as_str()).collect();
+        // (the password is never shown in a crumb)
+        assert_eq!(labels, vec!["u@host:2121", "enpub", "sub"]);
+        // the server alone, and a path that came back with backslashes
+        assert_eq!(breadcrumbs(Path::new("ftp://host"), false), vec![("host".to_string(), Location::Path(PathBuf::from("ftp://host")))]);
+        assert_eq!(breadcrumbs(Path::new(r"ftp://host\a"), false).last().map(|c| &c.1), Some(&Location::Path(PathBuf::from("ftp://host/a"))));
     }
 
     #[test]

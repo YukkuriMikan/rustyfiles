@@ -71,18 +71,7 @@ pub fn list_dir(
         Ok(h) => h,
         Err(_) => {
             let err = unsafe { GetLastError() };
-            return Err(match err {
-                ERROR_FILE_NOT_FOUND => return Ok(0), // empty root
-                ERROR_PATH_NOT_FOUND => ListError::NotFound,
-                ERROR_ACCESS_DENIED => ListError::AccessDenied,
-                // ERROR_INVALID_NAME / ERROR_DIRECTORY / ERROR_BAD_PATHNAME
-                e if matches!(e.0, 123 | 267 | 161) => ListError::InvalidName,
-                // ERROR_NOT_READY (empty card reader, ejected disc) / ERROR_DEV_NOT_EXIST
-                e if matches!(e.0, 21 | 55) => ListError::NotReady,
-                // ERROR_BAD_NETPATH / ERROR_BAD_NET_NAME / ERROR_NETWORK_UNREACHABLE / ERROR_LOGON_FAILURE…
-                e if matches!(e.0, 53 | 67 | 1231 | 1222 | 64) => ListError::NetworkPath,
-                e => ListError::Os(e.0),
-            });
+            return find_failure(err.0, is_drive_root(dir));
         }
     };
 
@@ -210,7 +199,42 @@ pub(crate) fn to_entry(d: &WIN32_FIND_DATAW) -> Option<Entry> {
     );
     // (the find data carries a reparse point's tag in `dwReserved0`)
     e.link = a & attrs::REPARSE_POINT != 0 && is_link_tag(d.dwReserved0);
+    e.cloud = a & attrs::REPARSE_POINT != 0 && is_cloud_tag(d.dwReserved0);
     Some(e)
+}
+
+/// What a failed `FindFirstFileExW` on `dir` means for the listing: an empty folder (`Ok(0)`) or an error.
+fn find_failure(code: u32, drive_root: bool) -> Result<usize, ListError> {
+    Err(match code {
+        2 => return Ok(0), // ERROR_FILE_NOT_FOUND: an empty root
+        // ERROR_INVALID_FUNCTION / ERROR_UNRECOGNIZED_VOLUME on a drive's root: a blank CD or DVD (or a disc with no file system
+        // yet), which File Explorer shows as an empty disc to burn; it said "List error (code 1)" (issue 1834)
+        1 | 1005 if drive_root => return Ok(0),
+        3 => ListError::NotFound,      // ERROR_PATH_NOT_FOUND
+        5 => ListError::AccessDenied,  // ERROR_ACCESS_DENIED
+        // ERROR_INVALID_NAME / ERROR_DIRECTORY / ERROR_BAD_PATHNAME
+        123 | 267 | 161 => ListError::InvalidName,
+        // ERROR_NOT_READY (empty card reader, ejected disc) / ERROR_DEV_NOT_EXIST
+        21 | 55 => ListError::NotReady,
+        // ERROR_BAD_NETPATH / ERROR_BAD_NET_NAME / ERROR_NETWORK_UNREACHABLE / ERROR_LOGON_FAILURE…
+        53 | 67 | 1231 | 1222 | 64 => ListError::NetworkPath,
+        e => ListError::Os(e),
+    })
+}
+
+/// `C:\` (also `\\?\C:\`): the top of a drive.
+fn is_drive_root(dir: &Path) -> bool {
+    let s = dir.to_string_lossy();
+    let s = s.strip_prefix(r"\\?\").unwrap_or(&s);
+    let b = s.trim_end_matches('\\').as_bytes();
+    b.len() == 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
+}
+
+/// A Cloud Files placeholder's reparse tag (IO_REPARSE_TAG_CLOUD and its sixteen provider subtypes `0x9000_X01A`).
+fn is_cloud_tag(tag: u32) -> bool {
+    const IO_REPARSE_TAG_CLOUD: u32 = 0x9000_001A;
+    const SUBTYPE_BITS: u32 = 0x0000_F000;
+    tag & !SUBTYPE_BITS == IO_REPARSE_TAG_CLOUD
 }
 
 /// The reparse tags of a symbolic link and of a junction (or a volume mount point): the ones Explorer marks with its arrow.
@@ -223,6 +247,31 @@ fn is_link_tag(tag: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue 1834: a blank disc's root lists as empty, not as "List error (code 1)"; only a drive's root, since the same code
+    /// elsewhere is a real error.
+    #[test]
+    fn a_blank_disc_is_an_empty_drive() {
+        assert_eq!(find_failure(1, true).ok(), Some(0));
+        assert_eq!(find_failure(1005, true).ok(), Some(0));
+        assert!(matches!(find_failure(1, false), Err(ListError::Os(1))));
+        assert!(matches!(find_failure(21, true), Err(ListError::NotReady)));
+        assert_eq!(find_failure(2, false).ok(), Some(0));
+        assert!(is_drive_root(Path::new("E:")) && is_drive_root(Path::new(r"E:\")) && is_drive_root(Path::new(r"\\?\E:\")));
+        assert!(!is_drive_root(Path::new(r"E:\a")) && !is_drive_root(Path::new(r"\\server\share")));
+    }
+
+    /// Issue 1719: Huawei Family Storage marks its folders only with a Cloud Files tag (`0x9000601a`, attributes 0x410), with none
+    /// of the "online only" bits OneDrive sets, so a synced folder that held only folders showed no Status column.
+    #[test]
+    fn a_cloud_files_tag_of_any_provider_is_a_cloud_item() {
+        for tag in [0x9000_001A, 0x9000_401A, 0x9000_601A, 0x9000_701A, 0x9000_F01A] {
+            assert!(is_cloud_tag(tag), "{tag:#x}");
+        }
+        for tag in [0xA000_0003, 0xA000_000C, 0x8000_0013, 0x8000_0017, 0] {
+            assert!(!is_cloud_tag(tag), "{tag:#x}");
+        }
+    }
 
     #[test]
     fn a_folder_with_files_only_has_no_subfolder() {

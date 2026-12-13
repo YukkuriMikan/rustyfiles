@@ -485,6 +485,8 @@ pub enum FolderEvent {
     Escape,
     /// Browsing into a protected archive: (archive, the given password was wrong).
     NeedPassword(PathBuf, bool),
+    /// An SFTP server's listing waits for the user: its key to trust, or a password (issue 1379).
+    SftpQuestion(rf_win::sftp::Question),
     /// Open/Save dialog: files were opened (double click, Enter): they are the answer.
     Picked(Vec<PathBuf>),
     /// Settings → "Typing filters this folder": a letter typed in the list opens the filter bar with it (issue 106).
@@ -1817,6 +1819,7 @@ impl FolderView {
                     .min_w_0()
                     .h(px(24.))
                     .ml(px(-RENAME_INSET))
+                    .mr(px(-(RENAME_INSET + 2.)))
                     .px(px(RENAME_INSET - 1.))
                     .rounded(px(4.))
                     .bg(p.card_bg)
@@ -2062,6 +2065,12 @@ impl FolderView {
         .detach();
     }
 
+    /// Shows `text` where the folder's items would be, as a listing that failed shows its error.
+    pub(crate) fn show_error(&mut self, text: String, cx: &mut Context<Self>) {
+        self.error = Some(text);
+        cx.notify();
+    }
+
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         // (a customised folder's icon may have changed without its time or attributes: ask for those again)
         crate::image_cache::refresh_folder_icons();
@@ -2232,6 +2241,13 @@ impl FolderView {
         self.right_press.clear();
         // (another listing: a click made before it is not the first click of a double click in it)
         self.load_serial += 1;
+        // the letters typed to select an item belong to the folder that goes: kept for their 900 ms, "s" (Enter) "d" looked for "sd" in
+        // the new folder and found nothing, so keyboard users going down three folders by first letters lost a key at each step
+        // (issue 1753)
+        self.typeahead.0.clear();
+        // an item's tip is about an item of the folder that goes: it went only when the pointer moved, so after the mouse's Back
+        // button it stayed on the screen over the other folder (Discord, 2026-12-10)
+        crate::hover_tip::dismiss(cx);
         // every folder landed on (navigating, Back/Forward, a refresh) is remembered for the palette's folder search
         crate::folder_history::record(self.location());
         self.apply_folder_layout(cx);
@@ -2310,7 +2326,7 @@ impl FolderView {
         if self.column_cache.len() != columns {
             cx.notify();
         }
-        let Some(path) = self.location().path().filter(|p| !rf_win::ftp::is_ftp(p)) else { return };
+        let Some(path) = self.location().path().filter(|p| !rf_win::ftp::is_remote(p)) else { return };
         let Some(remote) = touched.changed(path) else { return };
         if !remote && self._watch.is_some() {
             return;
@@ -2431,7 +2447,7 @@ impl FolderView {
             return;
         }
         let Some(path) = self.location().path().map(|p| p.to_path_buf()) else { return };
-        if rf_win::ftp::is_ftp(&path) {
+        if rf_win::ftp::is_remote(&path) {
             return; // no change notifications over FTP; F5 refreshes
         }
         let (tx, mut rx) = mpsc::unbounded::<Option<Vec<(String, Option<Entry>)>>>();
@@ -2757,6 +2773,20 @@ impl FolderView {
                     let _ = tx.unbounded_send(Msg::Done(r.map_err(|e| e.to_string())));
                 })
                 .ok();
+        } else if rf_win::sftp::is_sftp(&path) {
+            // (an error may be a question for the user: the server's key, or a password; see the Done below)
+            let url = path.to_string_lossy().into_owned();
+            std::thread::Builder::new()
+                .name("rf-sftp-list".into())
+                .spawn(move || {
+                    let r = rf_win::sftp::list(&url).map(|es| {
+                        let n = es.len();
+                        let _ = tx.unbounded_send(Msg::Batch(es));
+                        n
+                    });
+                    let _ = tx.unbounded_send(Msg::Done(r.map_err(|e| e.to_string())));
+                })
+                .ok();
         } else if let Some(server) = rf_win::network::server_root(&path) {
             std::thread::Builder::new()
                 .name("rf-shares".into())
@@ -2946,6 +2976,8 @@ impl FolderView {
                 .ok();
         } else {
         let spec = (self.filter.clone(), self.sort, self.group, self.sort_then);
+        // a folder another launch handed over is being read already, since its line arrived (launch_prefetch)
+        let ahead = if soft { None } else { crate::launch_prefetch::take(&path) };
         std::thread::Builder::new()
             .name("rf-list".into())
             .spawn(move || {
@@ -2969,11 +3001,17 @@ impl FolderView {
                                 None => format!("{e:#}"),
                             }),
                     },
-                    None => rf_win::list_dir(&path, 512, &|| cancel.load(Ordering::Relaxed), &mut |b| {
-                        all.extend(b.iter().cloned());
-                        let _ = tx2.unbounded_send(Msg::Batch(b));
-                    })
-                    .map_err(|e| e.to_string()),
+                    None => match ahead {
+                        Some((rx, ahead_cancel)) => crate::launch_prefetch::relay(rx, ahead_cancel, &|| cancel.load(Ordering::Relaxed), &mut |b| {
+                            all.extend(b.iter().cloned());
+                            let _ = tx2.unbounded_send(Msg::Batch(b));
+                        }),
+                        None => rf_win::list_dir(&path, 512, &|| cancel.load(Ordering::Relaxed), &mut |b| {
+                            all.extend(b.iter().cloned());
+                            let _ = tx2.unbounded_send(Msg::Batch(b));
+                        })
+                        .map_err(|e| e.to_string()),
+                    },
                 };
                 // (a sort by tag or path is made from ranks the view makes after the listing: a by-name view
                 // made here would be thrown away)
@@ -3071,6 +3109,10 @@ impl FolderView {
                             let archive = PathBuf::from(&rest[1..]);
                             self.error = Some(t!("Bu arşiv parola ile korunuyor").to_string());
                             cx.emit(FolderEvent::NeedPassword(archive, wrong));
+                        } else if let Some(q) = rf_win::sftp::Question::decode(&e) {
+                            // an SFTP server's key to trust, or a password to type: the workspace asks, then lists again (issue 1379)
+                            self.error = Some(t!("SFTP server is waiting for an answer").to_string());
+                            cx.emit(FolderEvent::SftpQuestion(q));
                         } else if e != "İptal edildi" {
                             self.error = Some(e);
                             self.offer_bitlocker_unlock(cx);
@@ -5123,6 +5165,16 @@ impl FolderView {
             .map(|s| div().w_full().text_xs().line_height(px(TILE_NAME_LINE)).text_center().text_color(p.text_tertiary).whitespace_nowrap().child(s));
         let name_text = crate::rtl::display_text(&self.row_label(e, ext_display, renamed.as_ref()));
         let renaming_here = self.renaming.as_ref().is_some_and(|(i, _)| *i == ei);
+        // the mark of a compared split tab (Shift+F2) in the cell's own space, beside the name: in a corner it covered the name or
+        // the picture (issue 1889). Only a Photos picture, which fills its whole cell, keeps it in the corner (see `finish_cell`).
+        let mark = g.compare_marks.as_ref().and_then(|m| self.compare_mark_of(m, ei)).map(|m| compare::badge(m, vi));
+        let beside_name = |label: AnyElement, mark: Option<Stateful<Div>>| -> AnyElement {
+            match mark {
+                // (the name's own width, so that the mark and the name are centred together under the picture)
+                Some(m) => h_flex().w_full().justify_center().items_start().child(m.mt(px(1.))).child(div().flex_shrink_1().min_w_0().child(label)).into_any_element(),
+                None => label,
+            }
+        };
         // Settings › "Show checkboxes when selecting items" in every layout, not only Details (issues 650, 667)
         let show_checkboxes = cx.global::<crate::settings::Settings>().show_checkboxes;
         // (in the List the checkbox sits in the row ahead of the icon, as in Details: dropping it while renaming moved
@@ -5141,11 +5193,13 @@ impl FolderView {
                 .children(list_check)
                 .child(div().size(icon_box).flex_shrink_0().relative().flex().items_center().justify_center().child(visual).when_some(tag_dot, |d, c| d.child(crate::tags::corner_dot(c, p.card_bg))))
                 .child(
-                // the box grows to the left (border + padding) so the text keeps its place
+                // the box grows both ways, by its border and padding, so the text keeps the name's place and the name's width
+                // (grown only to the left, it was 5 px too narrow and the box scrolled a name that still fitted: issue 1778)
                 div()
                     .flex_1()
                     .h(px(24.))
                     .ml(px(-RENAME_INSET))
+                    .mr(px(-(RENAME_INSET + 2.)))
                     .px(px(RENAME_INSET - 1.))
                     .rounded(px(4.))
                     .bg(p.card_bg)
@@ -5175,7 +5229,7 @@ impl FolderView {
             match style {
             // (compact: the 4 px around the picture, the gap under it and half the cell's padding go, see COMPACT_TILE_SAVE)
             GridStyle::Tiles if crate::settings::compact_items() => {
-                v_flex().px_1().py(px(2.)).items_center().child(div().size(visual_px).relative().flex().items_center().justify_center().child(visual).when_some(tag_dot, |d, c| d.child(crate::tags::corner_dot(c, p.card_bg)))).child(label).children(size_line)
+                v_flex().px_1().py(px(2.)).items_center().child(div().size(visual_px).relative().flex().items_center().justify_center().child(visual).when_some(tag_dot, |d, c| d.child(crate::tags::corner_dot(c, p.card_bg)))).child(beside_name(label, mark)).children(size_line)
             }
             // (Photos has no tile of this kind: its pictures are `photo_cell`s, what is not a picture is drawn as Tiles)
             GridStyle::Tiles | GridStyle::Photos => v_flex()
@@ -5183,7 +5237,7 @@ impl FolderView {
                 .gap_1()
                 .items_center()
                 .child(div().size(visual_px + px(4.)).relative().flex().items_center().justify_center().child(visual).when_some(tag_dot, |d, c| d.child(crate::tags::corner_dot(c, p.card_bg))))
-                .child(label)
+                .child(beside_name(label, mark))
                 .children(size_line),
             GridStyle::Cards => h_flex()
                 .px_2()
@@ -5198,7 +5252,8 @@ impl FolderView {
                         // (with Explorer's measures the name is in the list's 12 px and not heavier, as Explorer's Content and Tiles views write it)
                         .child(div().map(|d| if crate::settings::explorer_metrics() { d.text_size(px(12.)) } else { d.text_sm().font_weight(FontWeight::MEDIUM) }).line_height(px(CARD_NAME_LINE)).whitespace_nowrap().overflow_hidden().text_ellipsis().when(dim, |d| d.opacity(0.6)).on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.name_hit = true)).child(name_text.clone()))
                         .children(facts.unwrap_or_default().into_iter().map(|t| div().text_xs().line_height(px(CARD_FACT_LINE)).text_color(p.text_secondary).whitespace_nowrap().overflow_hidden().text_ellipsis().child(t))),
-                ),
+                )
+                .children(mark),
             GridStyle::List => h_flex()
                 .px_2()
                 .gap_2()
@@ -5219,11 +5274,12 @@ impl FolderView {
                         .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.name_hit = true))
                         .child(div().min_w_0().overflow_hidden().text_ellipsis().child(crate::rtl::display_text(stem)))
                         .when(!ext.is_empty(), |d| d.child(div().flex_shrink_0().child(ext.to_string())))
-                }),
+                })
+                .children(mark),
         }
         };
         let a11y = (name_text.to_string(), a11y_item_description(e, card_dir_size.as_deref()));
-        Some(self.finish_cell(base, vi, ei, part, g, corner_check, renaming_here, a11y, cx))
+        Some(self.finish_cell(base, vi, ei, part, g, corner_check, false, renaming_here, a11y, cx))
     }
 
     /// One picture of the Photos layout: its thumbnail over the whole cell (`g.tile_w` by `g.row_h - 4`, which the layout made the
@@ -5300,18 +5356,19 @@ impl FolderView {
             let ext = ExtDisplay::from_settings(cx.global::<crate::settings::Settings>());
             (crate::rtl::display_text(&self.row_label(e, ext, self.renamed.as_ref())), a11y_item_description(e, None))
         };
-        self.finish_cell(base, vi, ei, part, g, corner_check, renaming_here, a11y, cx).flex_shrink_0()
+        self.finish_cell(base, vi, ei, part, g, corner_check, true, renaming_here, a11y, cx).flex_shrink_0()
     }
 
     /// What every tile of the grid shares once its inside is made (`base`): its box, selection look, mouse and drag handling.
     #[allow(clippy::too_many_arguments)]
-    fn finish_cell(&self, base: Div, vi: usize, ei: u32, part: Option<usize>, g: &GridCellCtx, corner_check: Option<Stateful<Div>>, renaming_here: bool, a11y: (String, String), cx: &mut Context<Self>) -> Stateful<Div> {
+    fn finish_cell(&self, base: Div, vi: usize, ei: u32, part: Option<usize>, g: &GridCellCtx, corner_check: Option<Stateful<Div>>, mark_in_corner: bool, renaming_here: bool, a11y: (String, String), cx: &mut Context<Self>) -> Stateful<Div> {
         let GridCellCtx { hover_select, p, tile_w, row_h, hover, .. } = *g;
         let e = &self.entries[ei as usize];
         let selected = self.selected.contains(&ei);
         let is_cursor = self.cursor == Some(vi);
-        // the mark of a compared split tab (Shift+F2): in the top right corner, as the checkbox is in the top left one
-        let compare_mark = g.compare_marks.as_ref().and_then(|m| self.compare_mark_of(m, ei)).map(|m| compare::badge(m, vi));
+        // the mark of a compared split tab (Shift+F2) on a Photos picture: in the top right corner, as the checkbox is in the top left
+        // one (the picture is the whole cell; the other tiles have it beside the name)
+        let compare_mark = mark_in_corner.then(|| g.compare_marks.as_ref().and_then(|m| self.compare_mark_of(m, ei)).map(|m| compare::badge(m, vi))).flatten();
         let cell = base
             .id(("cell", vi))
             // the same reading as a Details row (see `render_rows`): the name, then what the file is, its size and date
@@ -7254,7 +7311,9 @@ impl FolderView {
                         if crate::nav_touch::may_hold_archive(&p) && !p.exists() && crate::archive_view::split(&p).is_some() {
                             // extracted together, one Status Center entry
                             in_archive.push(p);
-                        } else if rf_win::ftp::is_ftp(&p) {
+                        } else if rf_win::ftp::is_remote(&p) {
+                            // (an SFTP item is refused there with the read-only notice; given to the shell, its address would open
+                            // whatever program claims sftp:// links)
                             open_in_background(p, cx);
                         } else {
                             plain.push(p);
@@ -7314,7 +7373,8 @@ impl FolderView {
             match self.cloud_cache.get() {
                 Some((g, any)) if g == self.entries_gen => any,
                 _ => {
-                    let any = self.entries.iter().any(|e| e.is_cloud_placeholder() || e.attrs & PINNED != 0);
+                    // (or a folder marked only by its Cloud Files tag, issue 1719)
+                    let any = self.entries.iter().any(|e| e.is_cloud_placeholder() || e.cloud || e.attrs & PINNED != 0);
                     self.cloud_cache.set(Some((self.entries_gen, any)));
                     any
                 }
@@ -8027,6 +8087,7 @@ impl FolderView {
                     // (as tall as the row at the tightest size)
                     .h(row_h.min(px(24.)))
                     .ml(px(-RENAME_INSET))
+                    .mr(px(-(RENAME_INSET + 2.)))
                     .px(px(RENAME_INSET - 1.))
                     .rounded(px(4.))
                     .bg(p.card_bg)
@@ -9914,8 +9975,10 @@ fn empty_state(p: &Palette, icon: L, title: String, sub: &'static str) -> impl I
         .when(!sub.is_empty(), |d| d.child(div().text_xs().text_color(p.text_tertiary).child(sub)))
 }
 
-/// Inline rename: how far the edit box reaches left of the name (its border plus padding), so
-/// the text inside starts exactly where the name was drawn.
+/// Inline rename: how far the edit box reaches left and right of the name (its border plus
+/// padding), so the text inside starts exactly where the name was drawn and has the same width to
+/// be read in. The two pixels beyond it on the right are the caret's: a box exactly as wide as the
+/// name still scrolled it, to keep the caret in view (issue 1778).
 const RENAME_INSET: f32 = 5.;
 /// How far the rename field is lifted: the kit's text field draws its line 2 px lower than the row draws the same name, so the
 /// name jumped down when F2 opened the box (issue 1146). Measured in Details (rows of 22 to 52 px), List and Columns.
@@ -10000,6 +10063,11 @@ pub(crate) fn open_in_background(path: PathBuf, cx: &mut App) {
 
 /// [`open_in_background`] for a file of a list sorted this way: an app that walks the file's folder (Photos) walks it in this order.
 pub(crate) fn open_in_background_sorted(path: PathBuf, key: SortKey, ascending: bool, cx: &mut App) {
+    if rf_win::sftp::is_sftp(&path) {
+        // (the first version of SFTP browses only: a file is not downloaded to be opened yet, issue 1379)
+        crate::shell_view::sftp_read_only_notice(cx);
+        return;
+    }
     // (the name test first: it costs nothing, and `exists` on a place that has to wake up holds the UI thread)
     if !rf_win::ftp::is_ftp(&path) && crate::nav_touch::may_hold_archive(&path) && !path.exists() && crate::archive_view::split(&path).is_some() {
         // an item inside an archive: extract just it (Status Center), open the real file
@@ -10181,6 +10249,11 @@ impl Render for FolderView {
                 }
             }))
             .on_action(cx.listener(|this, _: &ClearSelection, window, cx| {
+                // an open convert ring takes Esc for itself: it goes away and the selection stays (it is what the ring was opened for)
+                if this.ring.escape() {
+                    cx.notify();
+                    return;
+                }
                 if QUICK_LOOK_OPEN.load(Ordering::Relaxed) {
                     cx.emit(FolderEvent::QuickLook);
                     return;
