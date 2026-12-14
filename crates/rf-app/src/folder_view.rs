@@ -1199,11 +1199,10 @@ pub struct FolderView {
     /// Last commit per child of the current folder (commit columns), keyed by name.
     git_commits: Option<Arc<std::collections::HashMap<String, rf_win::git::Commit>>>,
     /// Columns view: listings of ancestor / next folders (sorted, filtered).
-    column_cache: std::collections::HashMap<PathBuf, Arc<Vec<Entry>>>,
+    column_cache: HashMap<PathBuf, ColumnListing>,
     /// What the side columns were listed with (the Open/Save window's type patterns, folders only, the sort): the cache is
     /// emptied when it changes (see `ensure_column`).
     column_spec: Option<(String, bool, SortSpec)>,
-    column_pending: HashSet<PathBuf>,
     /// Folder sizes for the Size column: clicked ("Boyutu hesapla") or all visible ones
     /// (Settings → "Calculate folder sizes").
     folder_sizes: std::collections::HashMap<PathBuf, DirSize>,
@@ -1498,7 +1497,6 @@ impl FolderView {
             git_commits: None,
             column_cache: Default::default(),
             column_spec: None,
-            column_pending: HashSet::new(),
             folder_sizes: Default::default(),
             adaptive_pending: false,
             layout_seeded: false,
@@ -1745,12 +1743,11 @@ impl FolderView {
             self.column_cache.clear();
             self.column_spec = Some(now);
         }
-        if self.column_cache.contains_key(&dir) || !self.column_pending.insert(dir.clone()) {
+        if self.column_cache.contains_key(&dir) {
             return;
         }
-        if self.column_cache.len() > 48 {
-            self.column_cache.clear();
-        }
+        let request = Arc::new(());
+        self.column_cache.insert(dir.clone(), ColumnListing::Loading(request.clone()));
         // the list's own visibility rules: hidden, system and dot files (issue 51: "Hidden files and dotfiles can't be hidden as
         // they can in other layouts"; the side columns only looked at the hidden attribute)
         // And, as the current column has them, the Open/Save window's file types and the list's sort. WHY (issue 1177, a video of an
@@ -1774,16 +1771,12 @@ impl FolderView {
             v.sort_by(|a, b| spec.compare(a, b));
             v
         });
-        let listed_with = self.column_spec.clone();
         cx.spawn(async move |this, cx| {
             let v = work.await;
             let _ = this.update(cx, |t, cx| {
-                t.column_pending.remove(&dir);
-                // (listed with types or an order that changed meanwhile: dropped, the next frame asks again)
-                if t.column_spec == listed_with {
-                    t.column_cache.insert(dir, Arc::new(v));
+                if let Some(listing) = t.column_cache.get_mut(&dir) && listing.finish(&request, v) {
+                    cx.notify();
                 }
-                cx.notify();
             });
         })
         .detach();
@@ -1940,6 +1933,10 @@ impl FolderView {
             Some(dir) => column_tail(dir, selected.as_deref(), self.col_end.as_deref()),
             None => selected.into_iter().collect(),
         };
+        if self.column_cache.len() > 48 {
+            // Keep even a long open branch, including the reads that are still in flight.
+            self.column_cache.retain(|dir, _| ancestors.iter().any(|(d, _)| d == dir) || tail.contains(dir));
+        }
         for (d, _) in &ancestors {
             self.ensure_column(d.clone(), cx);
         }
@@ -1972,7 +1969,7 @@ impl FolderView {
         // touchpad, or clicking into a column.
         strip.style().restrict_scroll_to_axis = Some(true);
         for (k, (dir, on_path)) in ancestors.into_iter().enumerate() {
-            let list = self.column_cache.get(&dir).cloned();
+            let list = self.column_cache.get(&dir).and_then(ColumnListing::rows);
             let handle = self.col_scrolls.entry(dir.clone()).or_insert_with(UniformListScrollHandle::new).clone();
             // Bring the highlighted child into view once its listing is loaded.
             if let Some(l) = &list {
@@ -2009,7 +2006,7 @@ impl FolderView {
                 .when(count > 0, |d| d.child(Scrollbar::vertical(&self.scroll).id("col-cur-scrollbar").mode(scrollbar_mode()))),
         );
         for (i, nd) in tail.iter().enumerate() {
-            let list = self.column_cache.get(nd).cloned();
+            let list = self.column_cache.get(nd).and_then(ColumnListing::rows);
             // (its scroll position is kept too: a click in it makes it the list's column, which starts where it stood)
             let handle = self.col_scrolls.entry(nd.clone()).or_insert_with(UniformListScrollHandle::new).clone();
             let child = tail.get(i + 1).map(|d| rf_core::history::display_name(d));
@@ -2261,6 +2258,11 @@ impl FolderView {
         self.right_press.clear();
         self.column_press.clear();
         self.col_end = None;
+        // The watcher updates only the active list. When it becomes a side column again, a
+        // snapshot from before it was active would bring deleted names back.
+        if let Some(dir) = self.current_dir() {
+            self.column_cache.remove(&dir);
+        }
         // (another listing: a click made before it is not the first click of a double click in it)
         self.load_serial += 1;
         // the letters typed to select an item belong to the folder that goes: kept for their 900 ms, "s" (Enter) "d" looked for "sd" in
@@ -2350,7 +2352,9 @@ impl FolderView {
         }
         let Some(path) = self.location().path().filter(|p| !rf_win::ftp::is_remote(p)) else { return };
         let Some(remote) = touched.changed(path) else { return };
-        if !remote && self._watch.is_some() {
+        // Switching columns starts a new watcher and a listing independently. A delete can
+        // fall between them, or its notification can arrive while the list is still loading.
+        if !remote && self._watch.is_some() && self.view_mode != ViewMode::Columns {
             return;
         }
         if !self.loading {
@@ -9819,6 +9823,30 @@ fn column_ancestors(cur: &Path, root: Option<&Path>) -> Vec<PathBuf> {
     chain[..keep].iter().rev().map(|p| p.to_path_buf()).collect()
 }
 
+/// Invalidate pending reads together with finished ones. A read started before a delete or
+/// move can finish after its replacement and must not put the old names back.
+enum ColumnListing {
+    Loading(Arc<()>),
+    Ready(Arc<Vec<Entry>>),
+}
+
+impl ColumnListing {
+    fn finish(&mut self, request: &Arc<()>, rows: Vec<Entry>) -> bool {
+        if matches!(self, Self::Loading(current) if Arc::ptr_eq(current, request)) {
+            *self = Self::Ready(Arc::new(rows));
+            return true;
+        }
+        false
+    }
+
+    fn rows(&self) -> Option<Arc<Vec<Entry>>> {
+        match self {
+            Self::Loading(_) => None,
+            Self::Ready(rows) => Some(rows.clone()),
+        }
+    }
+}
+
 /// A file leaves the open branch alone. Selecting a different folder replaces just the part to its right.
 fn column_tail(dir: &Path, selected: Option<&Path>, previous: Option<&Path>) -> Vec<PathBuf> {
     let branch = selected.unwrap_or(dir);
@@ -11085,7 +11113,19 @@ mod marquee_tests {
 mod column_tests {
     use std::path::{Path, PathBuf};
 
-    use super::{column_ancestors, column_tail};
+    use super::{ColumnListing, column_ancestors, column_tail};
+
+    #[test]
+    fn a_read_from_before_a_deletion_cannot_replace_the_new_listing() {
+        let before = std::sync::Arc::new(());
+        let after = std::sync::Arc::new(());
+        let mut listing = ColumnListing::Loading(after.clone());
+        assert!(!listing.finish(&before, vec![]));
+        assert!(listing.rows().is_none());
+        assert!(listing.finish(&after, vec![]));
+        assert!(!listing.finish(&before, vec![]));
+        assert!(listing.rows().unwrap().is_empty());
+    }
 
     fn dirs(cur: &str, root: Option<&str>) -> Vec<PathBuf> {
         column_ancestors(Path::new(cur), root.map(Path::new))
