@@ -1225,6 +1225,8 @@ pub struct FolderView {
     col_view_w: Pixels,
     /// The last folder shown can be several columns beyond the file that has the keyboard.
     col_end: Option<PathBuf>,
+    /// A folder selected by starting a drag is not a request to open it.
+    col_drag_source: Option<PathBuf>,
     /// The folder of the leftmost column, as last drawn (`column_ancestors`).
     col_root: Option<PathBuf>,
     /// Per-ancestor-column scroll handles, and which (dir, highlighted child) we already scrolled to.
@@ -1509,6 +1511,7 @@ impl FolderView {
             col_reveal: false,
             col_view_w: px(0.),
             col_end: None,
+            col_drag_source: None,
             col_root: None,
             col_scrolls: Default::default(),
             col_scrolled: HashSet::new(),
@@ -1910,6 +1913,10 @@ impl FolderView {
         out
     }
 
+    fn column_cursor_dir(&self) -> Option<PathBuf> {
+        self.cursor_entry().filter(|&ei| self.entries[ei as usize].is_dir()).and_then(|ei| self.path_of(ei))
+    }
+
     fn render_columns(&mut self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         // (a place that is no folder, a tag or search results, is the current column alone: it was an empty view, issue 255)
         let cur = self.current_dir();
@@ -1927,8 +1934,8 @@ impl FolderView {
             self.col_root = Some(dirs.first().unwrap_or(c).clone());
         }
         // A press can still turn into a drag to the open column. Change the branch only on release.
-        let pressed = self.drag_origin.is_some() || self.right_press.pending.is_some() || rf_win::dnd::our_drag_running();
-        let selected = self.cursor_entry().filter(|&ei| !pressed && self.entries[ei as usize].is_dir()).and_then(|ei| self.path_of(ei));
+        let pressed = self.drag_origin.is_some() || self.right_press.pending.is_some();
+        let selected = column_choice(self.column_cursor_dir(), pressed, &mut self.col_drag_source);
         let tail = match &cur {
             Some(dir) => column_tail(dir, selected.as_deref(), self.col_end.as_deref()),
             None => selected.into_iter().collect(),
@@ -2258,6 +2265,7 @@ impl FolderView {
         self.right_press.clear();
         self.column_press.clear();
         self.col_end = None;
+        self.col_drag_source = None;
         // The watcher updates only the active list. When it becomes a side column again, a
         // snapshot from before it was active would bring deleted names back.
         if let Some(dir) = self.current_dir() {
@@ -6007,8 +6015,15 @@ impl FolderView {
             self.drag_origin = None;
             self.slow_click = None;
             self.hover_pick = None;
-            self.start_drag_out(window, cx);
+            self.start_row_drag(window, cx);
         }
+    }
+
+    fn start_row_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.view_mode == ViewMode::Columns {
+            self.col_drag_source = self.column_cursor_dir();
+        }
+        self.start_drag_out(window, cx);
     }
 
     /// Window position → coordinates inside the scrolled list content.
@@ -7155,7 +7170,7 @@ impl FolderView {
     fn right_motion(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(target) = self.right_press.moved(ev.position, ev.pressed_button) {
             match target {
-                RightPressTarget::Selection => self.start_drag_out(window, cx),
+                RightPressTarget::Selection => self.start_row_drag(window, cx),
                 RightPressTarget::Column(path) | RightPressTarget::Recent(path) | RightPressTarget::Place(path) => crate::ops::drag_paths_out(vec![path]),
                 RightPressTarget::Background => {}
             }
@@ -9847,6 +9862,15 @@ impl ColumnListing {
     }
 }
 
+/// After the OS drag ends, the source can still be selected until the move completes.
+/// Keep the destination in view until the next press or a change of keyboard selection.
+fn column_choice(cursor: Option<PathBuf>, pressed: bool, dragged: &mut Option<PathBuf>) -> Option<PathBuf> {
+    if pressed || cursor != *dragged {
+        *dragged = None;
+    }
+    cursor.filter(|_| !pressed && dragged.is_none())
+}
+
 /// A file leaves the open branch alone. Selecting a different folder replaces just the part to its right.
 fn column_tail(dir: &Path, selected: Option<&Path>, previous: Option<&Path>) -> Vec<PathBuf> {
     let branch = selected.unwrap_or(dir);
@@ -11113,7 +11137,20 @@ mod marquee_tests {
 mod column_tests {
     use std::path::{Path, PathBuf};
 
-    use super::{ColumnListing, column_ancestors, column_tail};
+    use super::{ColumnListing, column_ancestors, column_choice, column_tail};
+
+    #[test]
+    fn dragging_a_sibling_keeps_the_destination_until_a_real_click() {
+        let sibling = Some(PathBuf::from("C:/a/other"));
+        let mut dragged = sibling.clone();
+        assert_eq!(column_choice(sibling.clone(), false, &mut dragged), None);
+        assert_eq!(column_choice(sibling.clone(), true, &mut dragged), None);
+        assert_eq!(column_choice(sibling.clone(), false, &mut dragged), sibling);
+        let mut dragged = sibling;
+        let next = Some(PathBuf::from("C:/a/next"));
+        assert_eq!(column_choice(next.clone(), false, &mut dragged), next);
+        assert!(dragged.is_none());
+    }
 
     #[test]
     fn a_read_from_before_a_deletion_cannot_replace_the_new_listing() {
