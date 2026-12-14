@@ -135,6 +135,11 @@ impl TagStore {
         self.items.range(prefix.clone()..).take_while(move |(k, _)| k.starts_with(&prefix)).filter(move |(k, _)| !k[n..].contains('\\')).map(|(_, v)| v)
     }
 
+    /// Every tagged path.
+    pub fn all_paths(&self) -> Vec<PathBuf> {
+        self.items.values().map(|v| v.path.clone()).collect()
+    }
+
     pub fn paths_with(&self, id: u32) -> Vec<PathBuf> {
         self.items.values().filter(|v| v.tags.contains(&id)).map(|v| v.path.clone()).collect()
     }

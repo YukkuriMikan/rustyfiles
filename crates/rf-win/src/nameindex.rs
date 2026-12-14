@@ -1288,10 +1288,10 @@ impl Index {
     /// Writes only the change journal position into `path`, saved earlier from this same index
     /// with no change since (an index whose folders didn't change is current with the journal
     /// up to wherever it is now: the changes went elsewhere on the volume). `Ok(false)` when the
-    /// file doesn't match this index (then save it whole).
+    /// file doesn't match this index (then save it whole). An index with no journal (a FAT or exFAT drive) has nothing to move on:
+    /// a file that matches it is left as it is (issue 2145: it was written whole every minute, 6 MB a minute, for an unchanged index).
     pub fn save_position(&self, path: &Path) -> std::io::Result<bool> {
         use std::io::{Seek, SeekFrom};
-        let Some((jid, jnext)) = self.journal else { return Ok(false) };
         let mut f = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
         let mut magic = [0u8; 8];
         f.read_exact(&mut magic)?;
@@ -1301,6 +1301,7 @@ impl Index {
         if &magic != Self::MAGIC || n != self.parent.len() as u64 || k != self.names.len() as u64 || pl != self.names.pool.len() as u64 {
             return Ok(false);
         }
+        let Some((jid, jnext)) = self.journal else { return Ok(true) };
         let at = 8 + 4 + rl + 24 + 9 * n + 4 * (k + 1) + pl;
         f.seek(SeekFrom::Start(at))?;
         let saved_id = read_u64(&mut f)?;
@@ -1783,6 +1784,26 @@ mod tests {
         // a file of another shape is refused
         back.push(0, "başka", 0);
         assert!(!back.save_position(&file).unwrap());
+        std::fs::remove_file(&file).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Issue 2145: an unchanged index of a drive with no change journal is not written again (the minute's save wrote it whole); one
+    /// whose shape changed still is.
+    #[test]
+    fn an_unchanged_index_with_no_journal_is_not_written_again() {
+        let root = std::env::temp_dir().join(format!("rf-nojournal-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::fs::write(root.join("a/b.txt"), b"x").unwrap();
+        let mut ix = Index::build(&root, &AtomicBool::new(false));
+        ix.journal = None;
+        let file = root.with_extension("nj.rfidx");
+        ix.save(&file).unwrap();
+        let before = std::fs::read(&file).unwrap();
+        assert!(ix.save_position(&file).unwrap(), "nothing to write: the file is current");
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        ix.push(0, "yeni", 0);
+        assert!(!ix.save_position(&file).unwrap(), "another shape: written whole");
         std::fs::remove_file(&file).unwrap();
         std::fs::remove_dir_all(&root).unwrap();
     }

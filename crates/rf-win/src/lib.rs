@@ -91,6 +91,8 @@ pub mod pe;
 pub mod security;
 pub mod signature;
 pub mod shell_switch;
+/// Waking a packaged app that Windows left suspended, when no Explorer is the shell (issue 2279).
+pub mod plm;
 pub mod desktop_colour;
 pub mod statepipe;
 pub mod compat;

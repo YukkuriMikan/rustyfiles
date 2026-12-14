@@ -81,6 +81,8 @@ pub trait HideWorld {
     /// Explorer is the whole reservation - kept by Explorer through every recomputation of the work area. (A work area set behind
     /// Explorer's back is lost at each of them: measured, it came back seconds to a minute later, and never on a second monitor.)
     fn explorer_keeps_bands(&mut self) -> bool { false }
+    /// Whether Explorer's taskbar hides itself now (`None`: not known), for putting the work areas back.
+    fn taskbar_autohides(&mut self) -> Option<bool> { None }
     /// The docks on the other monitors register these bands with Explorer themselves (monitor id, thickness in device px), as the
     /// dock on the primary monitor does with its own. An empty list: none, the registrations are given back. Does not wait.
     fn dock_other_bands(&mut self, bands: &[(String, i32)]) {
@@ -975,7 +977,7 @@ impl Controller {
         let originals = st.original_work_areas();
         if st.pending_restore() {
             let bars: Vec<[i32; 4]> = w.list_taskbars().unwrap_or_else(|_| live.clone()).iter().filter(|b| b.explorer && b.visible).map(|b| b.rect).collect();
-            let back = tbwork::work_restore(&originals, &w.monitors(), &bars);
+            let back = tbwork::work_restore(&originals, &w.monitors(), &bars, w.taskbar_autohides());
             if back.refreshed > 0 || back.dropped > 0 {
                 w.warn(&format!("taskbar: the screen changed while the taskbar was hidden; {} work area(s) worked out again, {} left to Explorer", back.refreshed, back.dropped));
             }

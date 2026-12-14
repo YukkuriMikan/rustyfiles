@@ -409,11 +409,20 @@ pub fn client_origin_in_window(hwnd: isize) -> (i32, i32) {
 /// goes, which is what `place` worked out and what is seen: a window rectangle that is `r` itself would put the visible panel
 /// inside the invisible frame, 8 px in on three sides, if the window has one.
 pub fn show_at(hwnd: isize, r: Rect) -> bool {
+    use windows::Win32::UI::HiDpi::GetDpiForWindow;
     super::island::remember(hwnd, r);
-    let outer = outer_for_client(r, frame_insets(hwnd));
-    unsafe {
-        SetWindowPos(HWND(hwnd as *mut _), Some(HWND_TOPMOST), outer.left, outer.top, outer.width().max(1), outer.height().max(1), SWP_NOACTIVATE | SWP_SHOWWINDOW).is_ok()
+    let h = HWND(hwnd as *mut _);
+    let before = unsafe { GetDpiForWindow(h) };
+    let set = |outer: Rect| unsafe { SetWindowPos(h, Some(HWND_TOPMOST), outer.left, outer.top, outer.width().max(1), outer.height().max(1), SWP_NOACTIVATE | SWP_SHOWWINDOW).is_ok() };
+    let placed = set(outer_for_client(r, frame_insets(hwnd)));
+    // A move onto a display of another scale makes Windows send WM_DPICHANGED during the call, and the toolkit takes the rectangle
+    // it suggests: the window's old size times the ratio of the two scales. The dock's menus are not islands, so `island_proc` does
+    // not put them back, and a menu opened first on a 100 % display after a 150 % one came out too large, the other way round cut off
+    // (issue 2061). Placed again, now at the new scale, the window gets the rectangle asked for (its frame measured again at that scale).
+    if placed && before != 0 && unsafe { GetDpiForWindow(h) } != before {
+        return set(outer_for_client(r, frame_insets(hwnd)));
     }
+    placed
 }
 
 /// Gives the foreground to `hwnd` (the window that had it before the panel): this process had it a moment ago, so Windows allows it.

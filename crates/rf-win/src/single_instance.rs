@@ -246,6 +246,17 @@ pub fn wait_until_gone(what: &str) -> bool {
     }
 }
 
+/// Blocks until the process `pid` has ended. `false` at once when it cannot be opened (already gone, or not ours to wait for).
+pub fn wait_for_process(pid: u32) -> bool {
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE};
+    unsafe {
+        let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) else { return false };
+        let _ = WaitForSingleObject(h, INFINITE);
+        let _ = CloseHandle(h);
+        true
+    }
+}
+
 /// Decides the role. `message` is sent to the primary when one exists ("" = just focus a new window/tab).
 pub fn acquire(message: &str) -> Role {
     acquire_app(&instance_name(), message)

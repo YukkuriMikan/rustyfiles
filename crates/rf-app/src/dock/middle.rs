@@ -623,7 +623,14 @@ impl MiddleIsland {
         let k = host::size_on(self.mon, cx);
         let point = (f32::from(at.x) / k, f32::from(at.y) / k);
         if shows_desktop(clicks, self.last_glass, &self.last_icons, point) {
-            crate::shell::keylayer::toggle_show_desktop();
+            // While HyperIsland has something (shown, or closed by the user), the double click on the island's empty glass is
+            // HyperIsland's: it goes round what is there, closed included (user, 2026-12-13). With nothing there it shows the desktop,
+            // as it always did (issue 1835).
+            if super::hyperisland::takes_double_click(cx) {
+                cx.defer(|cx| super::hyperisland::apply(super::hyperisland::Event::Cycle, cx));
+            } else {
+                crate::shell::keylayer::toggle_show_desktop();
+            }
         }
         self.pressed();
     }

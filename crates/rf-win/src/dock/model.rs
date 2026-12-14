@@ -113,7 +113,7 @@ pub struct DockApp {
     pub icon: IconSource,
     /// Its task windows, the one used last first (the order [`crate::tasklist::tasks`] gives).
     pub windows: Vec<isize>,
-    /// The foreground window is one of them.
+    /// The foreground window is one of them and is not minimized.
     pub active: bool,
 }
 
@@ -304,6 +304,9 @@ fn relaunch_icon(r: &Relaunch, exe: Option<&PathBuf>, has_icon: impl FnOnce(&Pat
 /// The app for a running group, with the reading of a program's resource directory given, so the icon choice is tested without the disk.
 fn running_app_with(group: &str, tasks: &[Task], foreground: isize, has_icon: impl Fn(&Path) -> bool, knows_id: &dyn Fn(&str) -> bool) -> DockApp {
     let first = &tasks[0];
+    // (a minimized window is not the active one: Show Desktop minimizes without giving another window the foreground, and the
+    // foreground stayed on it, so the wide mark stayed under an app that was not on the screen)
+    let active = foreground != 0 && tasks.iter().any(|t| t.hwnd == foreground && !t.minimized);
     let windows: Vec<isize> = tasks.iter().map(|t| t.hwnd).collect();
     if shown_by_explorer(group, first) {
         // (the Control Panel showed with File Explorer's icon and name; Windows' taskbar gives it its own)
@@ -311,7 +314,7 @@ fn running_app_with(group: &str, tasks: &[Task], foreground: isize, has_icon: im
         let icon = if control_panel { IconSource::Shell("shell:ControlPanelFolder".into()) } else { IconSource::Window(first.hwnd) };
         let launch = control_panel.then(|| Launch::Exe { path: first.exe.clone().unwrap_or_default(), args: "shell:ControlPanelFolder".into() });
         let name = if first.title.is_empty() { fallback_name(tasks) } else { first.title.clone() };
-        return DockApp { key: group.to_string(), name, pinned: false, launch, icon, active: windows.contains(&foreground), windows };
+        return DockApp { key: group.to_string(), name, pinned: false, launch, icon, active, windows };
     }
     // what the window asks to be started again with comes before its own program (see `tasklist::Relaunch`)
     let again = first.relaunch.as_ref();
@@ -333,7 +336,7 @@ fn running_app_with(group: &str, tasks: &[Task], foreground: isize, has_icon: im
         (None, None, Some(exe)) => IconSource::File(exe.clone()),
         (None, None, None) => IconSource::Window(first.hwnd),
     };
-    DockApp { key: group.to_string(), name: fallback_name(tasks), pinned: false, launch, icon, active: windows.contains(&foreground), windows }
+    DockApp { key: group.to_string(), name: fallback_name(tasks), pinned: false, launch, icon, active, windows }
 }
 
 /// The middle island's items: the pinned apps in their given order (each with its windows when it is running), then the running apps
@@ -389,13 +392,17 @@ fn merge_with(pins: &[PinnedApp], groups: Vec<(String, Vec<Task>)>, foreground: 
     let mut items = Vec::new();
     for pin in pins {
         let hit = groups.iter().position(|g| g.as_ref().is_some_and(|(k, t)| pin_matches(pin, k, t)));
-        let (key, windows, running_icon) = match hit {
+        let (key, windows, active, running_icon) = match hit {
             Some(i) => {
                 let (k, t) = groups[i].take().unwrap_or_default();
-                let running_icon = if t.is_empty() { None } else { Some(running_app_with(&k, &t, foreground, &has_icon, knows_id).icon) };
-                (k, t.iter().map(|t| t.hwnd).collect::<Vec<_>>(), running_icon)
+                if t.is_empty() {
+                    (k, Vec::new(), false, None)
+                } else {
+                    let app = running_app_with(&k, &t, foreground, &has_icon, knows_id);
+                    (k, app.windows, app.active, Some(app.icon))
+                }
             }
-            None => (pin.aumid.clone().or_else(|| pin.exe.clone()).unwrap_or_else(|| pin.name.to_lowercase()), Vec::new(), None),
+            None => (pin.aumid.clone().or_else(|| pin.exe.clone()).unwrap_or_else(|| pin.name.to_lowercase()), Vec::new(), false, None),
         };
         // A pin's own icon still wins when it is a real icon (a shortcut's icon location, a program with resources). Only a file
         // without any icon of its own - the shell then hands out its generic document picture - yields to the running app's icon.
@@ -409,7 +416,7 @@ fn merge_with(pins: &[PinnedApp], groups: Vec<(String, Vec<Task>)>, foreground: 
             pinned: true,
             launch: Some(pin.launch.clone()),
             icon,
-            active: windows.contains(&foreground),
+            active,
             windows,
         }));
     }
@@ -696,6 +703,24 @@ mod tests {
 
     fn apps(items: &[DockItem]) -> Vec<&DockApp> {
         items.iter().filter_map(|i| if let DockItem::App(a) = i { Some(a) } else { None }).collect()
+    }
+
+    #[test]
+    fn only_a_non_minimized_foreground_window_gets_the_wide_mark() {
+        let exe = r"C:\d\discord.exe";
+        for pins in [vec![], vec![pin("Discord", Some(exe), None)]] {
+            let mut first = task(10, exe, None);
+            first.minimized = true;
+            for (foreground, minimized, active) in [(0, false, false), (99, false, false), (11, false, true), (10, true, false), (10, false, false)] {
+                let mut second = task(11, exe, None);
+                second.minimized = minimized;
+                let items = merge_with(&pins, vec![group(vec![first.clone(), second])], foreground, |_| true, &|_| false);
+                let a = apps(&items);
+                assert_eq!(a.len(), 1);
+                assert_eq!(a[0].windows, vec![10, 11]);
+                assert_eq!(a[0].active, active, "foreground {foreground}, second minimized {minimized}");
+            }
+        }
     }
 
     #[test]

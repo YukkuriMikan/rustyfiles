@@ -120,7 +120,8 @@ fn open_media(path: &std::path::Path) -> Opened {
         return Opened(kind, prepared);
     }
     let name = super::file_name(path);
-    let opened = rf_player::open(path);
+    // (stopped when the window lets the file go, see `LoadAbort`)
+    let opened = rf_player::open_abortable(path, crate::look::window::load_abort(path));
     let (kind, prepared) = match opened {
         Ok(media) => match media.info().video.clone() {
             // FilmCraft decodes on the CPU: 4K, or anything past 1080p60, doesn't keep up (4K60

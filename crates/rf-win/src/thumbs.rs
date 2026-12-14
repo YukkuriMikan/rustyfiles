@@ -594,6 +594,26 @@ impl Lane {
     }
 }
 
+/// Requests made within this long of the newest one belong to the same frame of the same view.
+const ONE_FRAME: std::time::Duration = std::time::Duration::from_millis(12);
+
+/// The request to serve next: the newest frame's first. Newest first across frames keeps what was
+/// scrolled to ahead of what was scrolled past, but a frame asks for its tiles top to bottom, and
+/// taken newest first they filled a freshly opened folder from the bottom row up (#2396).
+fn take_next(stack: &mut Vec<Request>) -> Option<Request> {
+    let i = frame_start(stack, |r| r.queued)?;
+    Some(stack.remove(i))
+}
+
+fn frame_start<T>(stack: &[T], at: impl Fn(&T) -> std::time::Instant) -> Option<usize> {
+    let newest = at(stack.last()?);
+    let mut i = stack.len() - 1;
+    while i > 0 && newest.saturating_duration_since(at(&stack[i - 1])) <= ONE_FRAME {
+        i -= 1;
+    }
+    Some(i)
+}
+
 /// Worker pool for icon/thumbnail extraction. Newest requests are served first (they belong to what the user is
 /// looking at right now). The workers run in background mode (lowest CPU and I/O priority), all alike, so one slow
 /// file (a video, a big PDF) can hold a worker for seconds. A request marked `urgent` goes to a lane of its own
@@ -635,7 +655,7 @@ impl ThumbPool {
                     ensure_com();
                     while rx.recv().is_ok() {
                         loop {
-                            let req = stack.lock().pop();
+                            let req = take_next(&mut stack.lock());
                             let Some(req) = req else { break };
                             let started = std::time::Instant::now();
                             let image = make_or_read(&req).map(Arc::new);
@@ -690,6 +710,19 @@ impl ThumbPool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_newest_frame_is_served_first_and_in_the_order_it_asked() {
+        use std::time::{Duration, Instant};
+        let t = Instant::now();
+        let ms = |n: u64| t + Duration::from_millis(n);
+        // an older frame (0..2 ms), then a newer one (100..103 ms) asked top to bottom
+        let stack = [ms(0), ms(1), ms(2), ms(100), ms(101), ms(103)];
+        assert_eq!(super::frame_start(&stack, |x| *x), Some(3));
+        assert_eq!(super::frame_start(&stack[..3], |x| *x), Some(0));
+        assert_eq!(super::frame_start(&[ms(5)], |x| *x), Some(0));
+        assert_eq!(super::frame_start::<Instant>(&[], |x| *x), None);
+    }
+
     #[test]
     fn a_stand_in_has_the_type_and_nothing_a_windows_name_cannot_hold() {
         use super::stand_in;

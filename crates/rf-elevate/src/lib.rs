@@ -30,7 +30,10 @@ pub mod mft;
 /// The helper's own version: a different one in the app than in Program Files means the copy there is old, and Windows has to be
 /// asked once more to replace it. Raised only when the helper itself changes (not with every release of the app).
 /// 3: the `shortcut` request (#384).
-pub const HELPER_VERSION: u32 = 3;
+/// 4: shortcut changes are confirmed, the file table holds back what the caller may not list.
+/// 5: who may list a folder is read from the folder itself (its descriptor through its file id), not from the volume's $Secure.
+/// 6: the `deleteshared` request (items of the Public Desktop, after the helper's own question).
+pub const HELPER_VERSION: u32 = 6;
 
 /// The helper's file name, beside `rustyfiles.exe` in the app's folder and in Program Files.
 pub const EXE_NAME: &str = "rustyfiles-elevated.exe";
@@ -173,6 +176,26 @@ pub enum Request {
     Mft(char),
     /// Save an existing `.lnk` under the common Start Menu or Desktop folders.
     Shortcut(ShortcutSave),
+    /// Delete items that lie directly in the Public Desktop (the desktop every account shares, where installers put their shortcuts),
+    /// after the helper's own question: any program of the user can reach the helper, so the user's yes is asked for by the helper
+    /// itself, never taken from the caller. At most [`DELETE_SHARED_MAX`] paths.
+    DeleteShared(Vec<String>),
+}
+
+/// The most items one `deleteshared` request may name.
+pub const DELETE_SHARED_MAX: usize = 256;
+
+/// Whether `path` is an item directly inside `dir`: one name below it, not `dir` itself, no `..` or `.` anywhere. Pure (the helper
+/// passes the canonical Public Desktop and checks the item's folder on the disk too).
+pub fn is_direct_child_of(path: &std::path::Path, dir: &std::path::Path) -> bool {
+    if path.components().any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::CurDir)) {
+        return false;
+    }
+    let (p, d) = (norm_win_path(path), norm_win_path(dir));
+    if d.is_empty() || p.len() <= d.len() + 1 || !p.starts_with(&d) || p.as_bytes()[d.len()] != b'\\' {
+        return false;
+    }
+    !p[d.len() + 1..].contains('\\')
 }
 
 fn hex_encode(s: &str) -> String {
@@ -200,7 +223,7 @@ fn hex_decode(h: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-fn norm_win_path(p: &std::path::Path) -> String {
+pub(crate) fn norm_win_path(p: &std::path::Path) -> String {
     let s = p.to_string_lossy().replace('/', "\\");
     let stripped = s.strip_prefix(r"\\?\").unwrap_or(&s);
     stripped.trim_end_matches('\\').to_ascii_lowercase()
@@ -228,6 +251,14 @@ impl Request {
         let line = line.trim_end_matches(['\r', '\n']);
         if line == "version" {
             return Some(Request::Version);
+        }
+        if let Some(rest) = line.strip_prefix("deleteshared\t") {
+            let paths: Option<Vec<String>> = rest.split('\t').map(hex_decode).collect();
+            let paths = paths?;
+            if paths.is_empty() || paths.len() > DELETE_SHARED_MAX || paths.iter().any(|p| p.is_empty()) {
+                return None;
+            }
+            return Some(Request::DeleteShared(paths));
         }
         if let Some(rest) = line.strip_prefix("shortcut\t") {
             let parts: Vec<&str> = rest.split('\t').collect();
@@ -268,6 +299,7 @@ impl Request {
         match self {
             Request::Version => "version".to_string(),
             Request::Mft(l) => format!("mft {l}"),
+            Request::DeleteShared(paths) => format!("deleteshared\t{}", paths.iter().map(|p| hex_encode(p)).collect::<Vec<_>>().join("\t")),
             Request::Shortcut(s) => format!(
                 "shortcut\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                 hex_encode(&s.path),
@@ -306,7 +338,71 @@ pub fn parse_version_answer(s: &str) -> Option<(u32, bool)> {
 /// (the volume's own system files, the root's own entry, reparse points: links and junctions are neither followed nor counted,
 /// like the walk). `Err` when the other end is gone: the caller stops.
 #[cfg(windows)]
-pub fn send_table<W: std::io::Write>(t: &mft::Table, letter: char, out: W) -> std::io::Result<()> {
+/// Which folders' contents may go to the caller: a folder whose own security descriptor lets the caller list it (`listable`, by its
+/// `$Secure` id) and whose every folder above it does too, up to the root. Indexed by record number.
+///
+/// WHY (reported privately): the helper reads the raw file table with administrator rights, and any program of the user may ask it
+/// (the pipe is the user's). Sent whole, the table told such a program the names in folders the user cannot open: other users'
+/// profiles, folders only administrators list. What a plain walk as the user sees is what goes out: a folder the user cannot list
+/// keeps its name in its parent, and nothing below it is sent. A folder without a known descriptor counts as not listable.
+pub fn listable_folders(t: &mft::Table, listable: &mut dyn FnMut(u32) -> bool) -> Vec<bool> {
+    const ROOT: u32 = 5;
+    let n = t.entries.len();
+    let mut security = vec![0u32; n];
+    for &(record, id) in &t.dir_security {
+        if let Some(s) = security.get_mut(record as usize) {
+            *s = id;
+        }
+    }
+    // a folder's parent, by its (first) name
+    let mut parent = vec![u32::MAX; n];
+    for l in &t.links {
+        if t.entries.get(l.record as usize).is_some_and(|e| e.dir()) && parent[l.record as usize] == u32::MAX {
+            parent[l.record as usize] = l.parent;
+        }
+    }
+    let mut own: std::collections::HashMap<u32, bool> = std::collections::HashMap::new();
+    let mut own_ok = |record: u32| -> bool {
+        let id = security[record as usize];
+        id != 0 && *own.entry(id).or_insert_with(|| listable(id))
+    };
+    // 0 not yet known, 1 yes, 2 no
+    let mut state = vec![0u8; n];
+    let mut chain = Vec::new();
+    for start in 0..n as u32 {
+        if !t.entries[start as usize].dir() || state[start as usize] != 0 {
+            continue;
+        }
+        // up to a folder already known (or the root, or a broken chain), then back down
+        chain.clear();
+        let mut at = start;
+        let verdict = loop {
+            if state[at as usize] != 0 {
+                break state[at as usize] == 1;
+            }
+            if chain.len() > 4096 || chain.contains(&at) {
+                break false;
+            }
+            chain.push(at);
+            if at == ROOT {
+                break true;
+            }
+            let p = parent[at as usize];
+            if p as usize >= n {
+                break false;
+            }
+            at = p;
+        };
+        let mut ok = verdict;
+        for &d in chain.iter().rev() {
+            ok = ok && own_ok(d);
+            state[d as usize] = if ok { 1 } else { 2 };
+        }
+    }
+    state.iter().map(|&s| s == 1).collect()
+}
+
+pub fn send_table<W: std::io::Write>(t: &mft::Table, letter: char, shown: &[bool], out: W) -> std::io::Result<()> {
     /// FILE_ATTRIBUTE_REPARSE_POINT
     const REPARSE: u32 = 0x400;
     /// Records below this are NTFS's own files ($MFT, $LogFile, $Bitmap...) and the root folder (5).
@@ -315,7 +411,7 @@ pub fn send_table<W: std::io::Write>(t: &mft::Table, letter: char, out: W) -> st
     w.begin(letter, u32::try_from(t.entries.len()).unwrap_or(u32::MAX))?;
     for l in &t.links {
         let Some(e) = t.entries.get(l.record as usize) else { continue };
-        if !e.used() || l.record < FIRST_USER_RECORD || e.attrs & REPARSE != 0 {
+        if !e.used() || l.record < FIRST_USER_RECORD || e.attrs & REPARSE != 0 || !shown.get(l.parent as usize).copied().unwrap_or(false) {
             continue;
         }
         w.link(&wire::WireLink { record: l.record, parent: l.parent, dir: e.dir(), size: if e.dir() { 0 } else { e.size }, name: t.name(l) })?;
@@ -454,10 +550,37 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn a_folder_the_caller_cannot_list_keeps_its_name_and_sends_nothing_below_it() {
+        let mut t = small_table();
+        // the root may be listed, Docs (record 30) may not
+        t.dir_security = vec![(5, 100), (30, 200)];
+        let mut asked = Vec::new();
+        let shown = listable_folders(&t, &mut |id| {
+            asked.push(id);
+            id == 100
+        });
+        assert!(shown[5] && !shown[30]);
+        assert_eq!(asked.iter().filter(|&&i| i == 100).count(), 1, "each descriptor is checked once");
+        let mut bytes = Vec::new();
+        send_table(&t, 'D', &shown, &mut bytes).unwrap();
+        let mut names = Vec::new();
+        wire::read_stream(&mut &bytes[..], |k| names.push(k.name.to_string()), |_| {}).unwrap();
+        assert!(names.contains(&"Docs".to_string()), "the folder's own name is in its listable parent");
+        assert!(!names.contains(&"a.txt".to_string()), "nothing inside it goes out");
+        // a folder below the root whose descriptor is unknown counts as not listable, and so does everything under it
+        t.dir_security = vec![(5, 100)];
+        let shown = listable_folders(&t, &mut |id| id == 100);
+        assert!(shown[5] && !shown[30]);
+        // no descriptor for the root: nothing at all
+        t.dir_security = vec![];
+        assert!(listable_folders(&t, &mut |_| true).iter().all(|s| !s));
+    }
+
+    #[test]
     fn the_table_goes_out_as_the_names_disk_usage_counts() {
         let t = small_table();
         let mut bytes = Vec::new();
-        send_table(&t, 'D', &mut bytes).unwrap();
+        send_table(&t, 'D', &vec![true; t.entries.len()], &mut bytes).unwrap();
         let mut got = Vec::new();
         let (v, n) = wire::read_stream(&mut &bytes[..], |k| got.push((k.record, k.parent, k.dir, k.size, k.name.to_string())), |_| {}).unwrap();
         assert_eq!((v, n), ('D', 4));
@@ -491,6 +614,29 @@ mod tests {
         for bad in [&["install"][..], &["install", "--user", "S-1-5-21-x"], &["serve", "x"], &["run", "--user", SID], &[]] {
             assert_eq!(parse_args(&s(bad)), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn delete_shared_request_roundtrips_and_rejects_bad_inputs() {
+        let req = Request::DeleteShared(vec![r"C:\Users\Public\Desktop\Steam.lnk".into(), r"C:\Users\Public\Desktop\Tools".into()]);
+        assert_eq!(Request::parse(&req.line()), Some(req));
+        for bad in ["deleteshared", "deleteshared\t", "deleteshared\t00", "deleteshared\tzz", "deleteshared\t41\t"] {
+            assert_eq!(Request::parse(bad), None, "{bad:?}");
+        }
+        let many = Request::DeleteShared(vec!["a".into(); DELETE_SHARED_MAX + 1]);
+        assert_eq!(Request::parse(&many.line()), None, "not more than the limit");
+    }
+
+    #[test]
+    fn only_items_directly_in_the_folder_may_be_deleted() {
+        let d = std::path::Path::new(r"C:\Users\Public\Desktop");
+        assert!(is_direct_child_of(std::path::Path::new(r"C:\Users\Public\Desktop\Steam.lnk"), d));
+        assert!(is_direct_child_of(std::path::Path::new(r"\\?\c:\users\public\desktop\Tools"), d));
+        assert!(!is_direct_child_of(d, d));
+        assert!(!is_direct_child_of(std::path::Path::new(r"C:\Users\Public\Desktop\Tools\a.lnk"), d));
+        assert!(!is_direct_child_of(std::path::Path::new(r"C:\Users\Public\Desktop2\a.lnk"), d));
+        assert!(!is_direct_child_of(std::path::Path::new(r"C:\Users\Public\Desktop\..\Documents"), d));
+        assert!(!is_direct_child_of(std::path::Path::new(r"C:\Windows\a.dll"), d));
     }
 
     #[test]

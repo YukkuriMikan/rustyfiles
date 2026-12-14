@@ -1074,7 +1074,10 @@ pub(crate) fn footer(ws: &mut Workspace, s: &Rc<PickSession>, p: &Palette, windo
         .bg(p.hover)
         .border_1()
         .border_color(p.border)
-        .child(div().flex_1().min_w_0().child(crate::text_menu::input(&s.name).appearance(false).prefix(prefix)))
+        .child(div().flex_1().min_w_0().child(
+            // (right-to-left names: the selection lit where the letters are, as in the other boxes, #2015)
+            crate::rtl::selection(&s.name, rems(0.875), crate::text_menu::input(&s.name).appearance(false).prefix(prefix)),
+        ))
         .relative()
         .child(uia_place(s, rf_win::picker_uia::PickerPart::Name));
     let action_row = h_flex()

@@ -17,7 +17,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 
 use crate::addons::{self, AddonInfo, Manifest};
-use crate::settings_view::{button, card, section};
+use crate::settings_view::{button, card, card_body_marked, section, shell};
 use crate::t;
 use crate::theme::Palette;
 
@@ -69,6 +69,7 @@ fn description(id: &str) -> Option<&'static str> {
     match id {
         "hyperdownload" => Some(t!("İndirme yöneticisi: bir dosyayı birçok bağlantıyla birden indirir, duraklatılıp kaldığı yerden sürdürülür; torrent ve magnet bağlantılarını da indirir")),
         "hypertask" => Some(t!("Görev yöneticisi: çalışan işlemler, hizmetler ve işlemci, bellek, disk, ağ ve ekran kartı kullanımı")),
+        "inalterm" => Some(t!("Terminal: bölünmüş paneller, dosya ağacı, HyperGlass ve Zed temaları")),
         _ => None,
     }
 }
@@ -545,7 +546,11 @@ pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
             }
             (None, None) => div().into_any_element(),
         };
-        out.push(card(p, L::Download, &info.name, Some(&desc), control));
+        out.push(
+            shell(p)
+                .child(card_body_marked(p, L::Download, info.name.clone().into(), info.experimental, Some(desc.into()), Some(control)))
+                .into_any_element(),
+        );
         if id == crate::hyperdownload::ID && have.is_some() {
             out.push(download_folder_card(p, cx));
             let own = cx.global::<crate::settings::Settings>().hd_own_window;

@@ -77,7 +77,7 @@ fn page_title(page: Page, name: &str) -> String {
 }
 
 /// The quiet pill next to an experimental page's name in the page list (the same for every such page).
-fn experimental_pill(p: &Palette) -> Div {
+pub(crate) fn experimental_pill(p: &Palette) -> Div {
     div().flex_shrink_0().whitespace_nowrap().px(px(6.)).py(px(1.)).rounded_full().border_1().border_color(p.border).text_size(px(10.)).text_color(p.text_secondary).child(t!("Deneysel"))
 }
 
@@ -300,7 +300,40 @@ fn note_setting(title: &str, desc: Option<&str>) {
     });
 }
 
-/// The settings whose title or description has every word of `query` (case-insensitive).
+/// The words people use for a setting when they ask for it (on Discord and GitHub, December 2026) that its own title and description
+/// do not hold: the search finds the setting by them too, in English and in Turkish. Keyed by the setting's title (its Turkish
+/// source text, as drawn); a test checks that every title still exists.
+const SEARCH_WORDS: &[(&str, &str)] = &[
+    ("Arka plan malzemesi", "glass transparent see-through blur acrylic mica solid screenshot screen sharing cam şeffaf saydam bulanık ekran görüntüsü paylaşım"),
+    ("Açılır menü malzemesi", "glass transparent blur right-click context menu cam şeffaf saydam sağ tık"),
+    ("Düz arka plan", "glass transparent see-through blur opaque taskbar screenshot screen sharing cam şeffaf saydam bulanık görev çubuğu ekran görüntüsü"),
+    ("Simge büyütme", "zoom magnify hover grow bigger animation icons taskbar yakınlaştır büyüt büyüme hover animasyon simge görev çubuğu"),
+    ("Pencere büyütüldüğünde dock'u incelt", "zoom grow hover bigger smaller shrink taskbar animation maximized büyüme küçülme görev çubuğu animasyon"),
+    ("Windows görev çubuğu tamamen gizli kalsın", "taskbar slides pops up auto-hide autohide windows taskbar shows görev çubuğu otomatik gizle çıkıyor beliriyor"),
+    ("Dock'u otomatik gizle", "taskbar auto-hide autohide hide görev çubuğu otomatik gizle sakla"),
+    ("Dock boyutu", "size bigger smaller icons tray scale boyut büyük küçük simge tepsi"),
+    ("Sıkışık tepsi", "tray icons spacing system tray notification area tepsi simge aralık bildirim alanı"),
+    ("Windows Görev Yöneticisi yerine HyperTask'ı aç", "task manager taskmgr ctrl shift esc görev yöneticisi"),
+    ("Klasör boyutlarını hesapla", "folder size sizes size column klasör boyutu boyut sütunu"),
+    ("Küçük resimleri göster", "thumbnails previews pictures images önizleme resim görsel"),
+    ("Boşluk QuickLook'u açsın", "space spacebar preview quick look boşluk tuşu önizleme"),
+    ("Sağ tık menüsünde her zaman tüm komutlar", "right-click context menu missing commands shift create shortcut sağ tık eksik komut kısayol oluştur"),
+    ("Animasyonlar", "animation motion effects reduce animasyon hareket efekt"),
+    ("Hızlı dosya işlemleri", "copy move speed slow stuck engine kopyala taşı hız yavaş takılıyor motor"),
+    ("Başka yerden açılan klasörler", "new tab new window separate windows open folder tabs explorer win+e double click desktop yeni sekme yeni pencere ayrı pencere klasör aç sekmeler masaüstü"),
+    ("Varsayılan dosya yöneticisi olarak ayarla", "default file explorer win+e replace explorer open folders varsayılan dosya gezgini explorer yerine"),
+    ("Explorer'da açılan klasör pencereleri", "file explorer windows replace explorer catch dosya gezgini explorer yerine"),
+    ("Windows kabuğu olarak rustyfiles (deneysel)", "shell explorer.exe replace explorer desktop taskbar start menu kabuk masaüstü görev çubuğu başlat"),
+    ("Pencere kapatılınca arka planda çalışmaya devam et", "background tray fast start win+e speed arka plan tepsi hızlı açılış"),
+    ("Windows başladığında rustyfiles'ı aç", "startup autostart boot sign in başlangıç otomatik başlat açılış"),
+];
+
+/// [`SEARCH_WORDS`] of a setting by its title as drawn, in whatever language is active ("" when it has none).
+fn search_words(title: &str) -> &'static str {
+    SEARCH_WORDS.iter().find(|(t, _)| *t == title || crate::i18n::t(t) == title).map_or("", |(_, w)| w)
+}
+
+/// The settings whose title, description or [`SEARCH_WORDS`] have every word of `query` (case-insensitive).
 fn matching(all: Vec<Found>, query: &str) -> Vec<Found> {
     let words: Vec<String> = query.split_whitespace().map(rf_core::entry::fold_case).collect();
     let mut seen = HashSet::new();
@@ -309,7 +342,7 @@ fn matching(all: Vec<Found>, query: &str) -> Vec<Found> {
             // (the English name too, in any other language: issue 381, a setting known from an English issue or changelog)
             let desc = f.desc.as_deref().unwrap_or("");
             let english = [crate::i18n::english_of(&f.title), crate::i18n::english_of(desc)];
-            let text = rf_core::entry::fold_case(&format!("{} {} {}", f.title, desc, english.iter().flatten().copied().collect::<Vec<_>>().join(" ")));
+            let text = rf_core::entry::fold_case(&format!("{} {} {} {}", f.title, desc, english.iter().flatten().copied().collect::<Vec<_>>().join(" "), search_words(&f.title)));
             !words.is_empty() && words.iter().all(|w| text.contains(w.as_str()))
         })
         // (a setting drawn twice on a page is one result)
@@ -780,6 +813,11 @@ pub(crate) fn beside(control: AnyElement) -> Div {
 }
 
 pub(crate) fn card_body(p: &Palette, icon: L, title: SharedString, desc: Option<SharedString>, control: Option<AnyElement>) -> Div {
+    card_body_marked(p, icon, title, false, desc, control)
+}
+
+/// [`card_body`], with the "Experimental" pill after the title when `experimental` (an add-on that says so in `addons.json`).
+pub(crate) fn card_body_marked(p: &Palette, icon: L, title: SharedString, experimental: bool, desc: Option<SharedString>, control: Option<AnyElement>) -> Div {
     note_setting(&title, desc.as_deref());
     let marked = title.clone();
     let row = h_flex()
@@ -803,7 +841,13 @@ pub(crate) fn card_body(p: &Palette, icon: L, title: SharedString, desc: Option<
                         .flex_1()
                         .min_w_0()
                         .gap_0p5()
-                        .child(div().text_sm().child(title.clone()))
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .child(div().text_sm().child(title.clone()))
+                                .when(experimental, |r| r.child(experimental_pill(p))),
+                        )
                         .children(desc.map(|d| desc_view(p, &title, d))),
                 ),
         )
@@ -1185,7 +1229,15 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
     let (title, body): (String, Vec<AnyElement>) = if page_shown {
         match at.sub {
             // a category: the cards of its sub-pages
-            None => (cat_name.to_string(), nav::subs(at.cat).into_iter().enumerate().map(|(i, info)| sub_card(p, i, info)).collect()),
+            None => {
+                let mut cards: Vec<AnyElement> = nav::subs(at.cat).into_iter().enumerate().map(|(i, info)| sub_card(p, i, info)).collect();
+                // "How rustyfiles runs" stands above General's sub-pages: the choice people ask about most (`run_mode`)
+                if at.cat == nav::Cat::General {
+                    cards.insert(0, run_mode_card(p, &s));
+                    cards.insert(1, launch_window_card(p, &s));
+                }
+                (cat_name.to_string(), cards)
+            }
             Some(sub) => {
                 let info = nav::info(sub);
                 // the path on top, when the category has a list to go back to
@@ -1502,6 +1554,192 @@ fn quick_search_cards(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement
     ]
 }
 
+/// The shell switch off: Explorer is the shell again from the next sign-in.
+fn shell_off(guard: &std::path::Path) {
+    if let Err(e) = rf_win::shell_switch::set(guard, false) {
+        log::warn!("shell switch off: {e}");
+    }
+    // the user's own bare-desktop colour back in the registry (see rf-win's `desktop_colour`)
+    if let Some(dir) = crate::settings::app_dir() {
+        std::thread::spawn(move || rf_win::desktop_colour::give_back(&dir));
+    }
+}
+
+/// The shell switch on, asked once more first (it changes what Windows starts at the next sign-in); `then` runs after a "yes".
+fn ask_shell_on(guard: std::path::PathBuf, window: &mut Window, cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
+    let rx = crate::prompt::pick_rich(
+        t!("rustyfiles Windows kabuğu olsun mu?"),
+        t!("Bir sonraki oturum açışında Explorer başlamaz; masaüstü, görev çubuğu ve Başlat rustyfiles'tan gelir. Deneysel: bazı Windows parçaları (bildirimler, bazı uygulamaların açılışı) eksik kalabilir. Geri dönmek için bu anahtarı kapatıp oturumu yeniden açın; oturum açarken Shift basılı tutmak da o seferlik Explorer'ı açar.").to_string(),
+        None,
+        vec![(t!("Evet, aç").into(), crate::prompt::Kind::Primary), (t!("İptal").into(), crate::prompt::Kind::Normal)],
+        window,
+        cx,
+    );
+    cx.spawn(async move |cx| {
+        if rx.await == Ok(0) {
+            if let Err(e) = rf_win::shell_switch::set(&guard, true) {
+                log::warn!("shell switch on: {e}");
+            }
+            cx.update(|cx| {
+                // the Dock is the shell then: its switch goes on with this one (issue 1085)
+                crate::dock_page::switch_on_for_shell(cx);
+                then(cx);
+                cx.refresh_windows()
+            });
+        }
+    })
+    .detach();
+}
+
+/// Where a folder opened from outside goes (`launch_in_new_window`), under "How rustyfiles runs" at the top of General. It was a switch
+/// in the Tabs part ("Open folders from other programs in a new window") that people asking on Discord and GitHub could not find.
+fn launch_window_card(p: &Palette, s: &Settings) -> AnyElement {
+    card(
+        p,
+        L::AppWindow,
+        t!("Başka yerden açılan klasörler"),
+        Some(t!("Win+E, masaüstü, Explorer'ın yerine açılan klasörler ve diğer programlar: açık pencerede yeni bir sekmede ya da kendi penceresinde açılır.")),
+        dropdown(
+            "launch-newwin",
+            p,
+            s.launch_in_new_window,
+            vec![(false, t!("Yeni sekmede").to_string()), (true, t!("Yeni pencerede").to_string())],
+            |s, v| s.launch_in_new_window = v,
+        ),
+    )
+}
+
+/// The name of a mode of [`run_mode_card`].
+fn run_mode_name(m: crate::run_mode::Mode) -> &'static str {
+    use crate::run_mode::Mode;
+    match m {
+        Mode::Beside => t!("Explorer'ın yanında"),
+        Mode::Instead => t!("Explorer'ın yerine"),
+        Mode::WithDock => t!("Explorer'ın yerine, Dock'la"),
+        Mode::Shell => t!("Windows kabuğu (deneysel)"),
+    }
+}
+
+/// "How rustyfiles runs" (`run_mode`): the four set-ups people use as one choice at the top of General. Picking one sets the
+/// switches below together; they stay for fine control, and the card says "Custom" when they make no mode.
+fn run_mode_card(p: &Palette, s: &Settings) -> AnyElement {
+    use crate::run_mode::{Facts, Mode};
+    let guard = std::env::current_exe().ok().and_then(|e| rf_win::shell_switch::guard_next_to(&e)).filter(|_| !rf_win::package::is_packaged());
+    let facts: Facts = crate::run_mode::facts(
+        s,
+        crate::DEFAULT_FM.load(std::sync::atomic::Ordering::Relaxed),
+        rf_win::dialogs::starts_with_windows(),
+        guard.as_ref().map(|g| rf_win::shell_switch::is_on(g)),
+    );
+    let now = crate::run_mode::mode_of(&facts);
+    let desc = match now {
+        Some(Mode::Beside) => t!("rustyfiles bir uygulama gibi açılır; klasörler, Win+E ve Windows'un görev çubuğu Explorer'da kalır."),
+        Some(Mode::Instead) => t!("Klasörler ve Win+E rustyfiles'ta açılır; Windows'un görev çubuğu ve masaüstü kalır. rustyfiles Windows'la başlar ve arka planda bekler."),
+        Some(Mode::WithDock) => t!("Klasörler ve Win+E rustyfiles'ta açılır; Windows'un görev çubuğu yerine rustyfiles'ın Dock'u, Başlat'ı ve masaüstü gelir. Explorer arkada çalışmaya devam eder."),
+        Some(Mode::Shell) => t!("Oturum açınca Explorer hiç başlamaz; masaüstü, Dock, Başlat ve klasörler rustyfiles'tan gelir."),
+        None => t!("Anahtarlarınız (Başlangıç ve Dock ve kabuk sayfalarında) bu modlardan birine uymuyor. Bir mod seçmek onları birlikte değiştirir."),
+    };
+    // one box per mode, side by side (wrapping on a narrow window); "Custom" is a box of its own, shown only while the switches make
+    // no mode: it says where the window stands and is not something to pick
+    let pp = *p;
+    let tile = move |id: &'static str, icon: L, name: &'static str, line: &'static str, selected: bool| {
+        div()
+            .id(id)
+            .px_3()
+            .py_2p5()
+            .rounded(theme::RADIUS)
+            .border_1()
+            .border_color(if selected { pp.accent } else { pp.border })
+            .when(selected, |d| d.bg(pp.accent.opacity(0.14)))
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_start()
+                            .child(Icon::new(icon).size(px(15.)).mt(px(2.)).flex_shrink_0().text_color(if selected { pp.accent } else { pp.text }))
+                            .child(div().flex_1().min_w_0().text_sm().child(name)),
+                    )
+                    .child(div().text_xs().text_color(pp.text_secondary).child(line)),
+            )
+    };
+    let mut tiles: Vec<AnyElement> = Vec::new();
+    for m in Mode::ALL.into_iter().filter(|m| *m != Mode::Shell || guard.is_some()) {
+        let (id, icon, line) = match m {
+            Mode::Beside => ("run-mode-beside", L::AppWindow, t!("Yalnızca uygulama")),
+            Mode::Instead => ("run-mode-instead", L::FolderOpen, t!("Klasörler ve Win+E rustyfiles'ta")),
+            Mode::WithDock => ("run-mode-dock", L::PanelBottom, t!("Ayrıca Dock, Başlat ve masaüstü")),
+            Mode::Shell => ("run-mode-shell", L::Monitor, t!("Explorer hiç başlamaz")),
+        };
+        let selected = now == Some(m);
+        let guard = guard.clone();
+        tiles.push(
+            tile(id, icon, run_mode_name(m), line, selected)
+                .when(!selected, |d| d.cursor_pointer().hover(move |st| st.bg(pp.accent.opacity(0.06))))
+                .on_click(move |_, window, cx| {
+                    if !selected {
+                        choose_run_mode(m, facts, guard.clone(), window, cx);
+                    }
+                })
+                .into_any_element(),
+        );
+    }
+    if now.is_none() {
+        tiles.push(tile("run-mode-custom", L::SlidersHorizontal, t!("Özel"), t!("Anahtarlar bir moda uymuyor"), true).into_any_element());
+    }
+    shell(p)
+        .child(card_body(p, L::AppWindow, t!("rustyfiles nasıl çalışsın").into(), Some(desc.into()), None))
+        // (equal columns, so the boxes line up: two of them a row for the four modes, three when "Custom" is a fifth)
+        .child(div().grid().grid_cols(if tiles.len() > 4 { 3 } else { 2 }).gap_2().px_4().pb_4().children(tiles))
+        .into_any_element()
+}
+
+/// Sets what a mode of [`run_mode_card`] changes: the plain settings at once, what lives in Windows' registry off this thread, the
+/// shell switch through its own question.
+fn choose_run_mode(to: crate::run_mode::Mode, now: crate::run_mode::Facts, guard: Option<std::path::PathBuf>, window: &mut Window, cx: &mut App) {
+    let running_as_shell = rf_win::shellhost::mode::detect() == rf_win::shellhost::ShellMode::Shell;
+    let plan = crate::run_mode::plan(to, &now, running_as_shell);
+    let apply = move |cx: &mut App| {
+        settings::update(cx, |s| crate::run_mode::apply_settings(s, &plan));
+        let (fm, start) = (plan.default_fm, plan.start_with_windows);
+        if let (true, Ok(exe)) = (fm.is_some() || start.is_some(), std::env::current_exe().map(|e| rf_win::package::launch_path(&e))) {
+            std::thread::spawn(move || {
+                if let Some(on) = fm {
+                    let classes = rf_win::default_fm::CLASSES;
+                    let r = if on { rf_win::default_fm::enable(&exe.display().to_string(), classes) } else { rf_win::default_fm::disable(classes) };
+                    if let Err(e) = r {
+                        log::warn!("run mode, default file manager: {e:#}");
+                    }
+                    crate::DEFAULT_FM.store(rf_win::default_fm::is_enabled(classes), std::sync::atomic::Ordering::Relaxed);
+                }
+                if let Some(on) = start
+                    && let Err(e) = rf_win::dialogs::set_start_with_windows(&exe, on)
+                {
+                    log::warn!("run mode, start with Windows: {e}");
+                }
+            });
+        }
+        cx.refresh_windows();
+    };
+    match (plan.shell, guard) {
+        (Some(true), Some(g)) => ask_shell_on(g, window, cx, apply),
+        (Some(false), Some(g)) => {
+            shell_off(&g);
+            apply(cx);
+        }
+        _ => apply(cx),
+    }
+    if plan.dock_kept_for_now {
+        crate::prompt::notice(
+            t!("rustyfiles nasıl çalışsın"),
+            t!("Bir sonraki oturum açışında Explorer geri gelir. O zamana kadar Dock açık kalır, çünkü şu an Explorer çalışmıyor ve Dock olmadan görev çubuğu olmazdı; sonra Dock ve kabuk sayfasından kapatabilirsiniz.").to_string(),
+            window,
+            cx,
+        );
+    }
+}
+
 fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     let mut v = vec![
         card(
@@ -1724,13 +1962,6 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     ));
     v.push(card(
         p,
-        L::AppWindow,
-        t!("Diğer programlardan açılan klasörler yeni pencerede açılsın"),
-        Some(t!("Win+E, masaüstü ya da başka bir program bir klasör açtığında açık pencerede yeni sekme yerine yeni bir pencere açılır.")),
-        sw("launch-newwin", p, s.launch_in_new_window, |s, v| s.launch_in_new_window = v),
-    ));
-    v.push(card(
-        p,
         L::Save,
         t!("Kayıtlı oturumlar bu pencerede açılsın"),
         Some(t!("Sekme menüsünden açılan oturum, yeni pencere yerine bu penceredeki sekmelerin yerini alır (kapanan sekmeler Ctrl+Shift+T ile geri gelir).")),
@@ -1806,7 +2037,7 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         None,
         move || {
             type Set = fn(&mut Settings, bool);
-            let rows: [(&str, bool, Set); 19] = [
+            let rows: [(&str, bool, Set); 20] = [
                 (t!("Yeni sekmede aç"), m.open_in_new_tab, |s, v| s.menu.open_in_new_tab = v),
                 (t!("Yeni sekmede arka planda aç"), m.open_in_background_tab, |s, v| s.menu.open_in_background_tab = v),
                 (t!("Yeni pencerede aç"), m.open_in_new_window, |s, v| s.menu.open_in_new_window = v),
@@ -1822,6 +2053,7 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 (t!("Gönder"), m.send_to, |s, v| s.menu.send_to = v),
                 (t!("Yazdır"), m.print, |s, v| s.menu.print = v),
                 (t!("Klasöre taşı"), m.move_to, |s, v| s.menu.move_to = v),
+                (t!("Git alt menüsü (depo başlat, klonla)"), m.git_menu, |s, v| s.menu.git_menu = v),
                 (t!("Aç"), m.open, |s, v| s.menu.open = v),
                 (t!("Özellikler"), m.properties, |s, v| s.menu.properties = v),
                 (t!("Yenile"), m.refresh, |s, v| s.menu.refresh = v),
@@ -3666,6 +3898,13 @@ fn layout(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         ),
         card(
             p,
+            L::MousePointer,
+            t!("Ctrl+tekerlek yalnızca kaydırsın"),
+            Some(t!("Açıkken Ctrl basılıyken de tekerlek ve dokunmatik yüzey listeyi kaydırır; Ctrl+tıklamayla seçerken görünüm değişmez.")),
+            sw("ctrl-wheel-scrolls", p, s.ctrl_wheel_scrolls, |s, v| s.ctrl_wheel_scrolls = v),
+        ),
+        card(
+            p,
             L::LayoutGrid,
             t!("Varsayılan düzen"),
             Some(t!("Uyarlanabilir: çoğunlukla resim/video olan klasörler ızgarada açılır.")),
@@ -5109,6 +5348,9 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     ]);
     part_at(out.len(), Sub::GeneralStartup);
     out.extend(vec![
+        // (also at the top of General's own page, above its sub-pages; here the search finds it)
+        run_mode_card(p, s),
+        launch_window_card(p, s),
         card(
             p,
             L::Power,
@@ -5338,38 +5580,11 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             switch("shell-switch", p, on, move |window, cx| {
                 let guard = guard.clone();
                 if on {
-                    if let Err(e) = rf_win::shell_switch::set(&guard, false) {
-                        log::warn!("shell switch off: {e}");
-                    }
-                    // the user's own bare-desktop colour back in the registry (see rf-win's `desktop_colour`)
-                    if let Some(dir) = crate::settings::app_dir() {
-                        std::thread::spawn(move || rf_win::desktop_colour::give_back(&dir));
-                    }
+                    shell_off(&guard);
                     window.refresh();
                     return;
                 }
-                // turning it on is asked once more: it changes what Windows starts at the next sign-in
-                let rx = crate::prompt::pick_rich(
-                    t!("rustyfiles Windows kabuğu olsun mu?"),
-                    t!("Bir sonraki oturum açışında Explorer başlamaz; masaüstü, görev çubuğu ve Başlat rustyfiles'tan gelir. Deneysel: bazı Windows parçaları (bildirimler, bazı uygulamaların açılışı) eksik kalabilir. Geri dönmek için bu anahtarı kapatıp oturumu yeniden açın; oturum açarken Shift basılı tutmak da o seferlik Explorer'ı açar.").to_string(),
-                    None,
-                    vec![(t!("Evet, aç").into(), crate::prompt::Kind::Primary), (t!("İptal").into(), crate::prompt::Kind::Normal)],
-                    window,
-                    cx,
-                );
-                cx.spawn(async move |cx| {
-                    if rx.await == Ok(0) {
-                        if let Err(e) = rf_win::shell_switch::set(&guard, true) {
-                            log::warn!("shell switch on: {e}");
-                        }
-                        cx.update(|cx| {
-                            // the Dock is the shell then: its switch goes on with this one (issue 1085)
-                            crate::dock_page::switch_on_for_shell(cx);
-                            cx.refresh_windows()
-                        });
-                    }
-                })
-                .detach();
+                ask_shell_on(guard, window, cx, |_| {});
             }),
         ));
     }
@@ -6175,6 +6390,21 @@ mod search_tests {
         assert_eq!(titles("ÖNİZLEME"), vec!["Önizleme paneli"]);
         assert_eq!(titles("ilerleme"), vec!["İlerleme çubuğu"]);
         assert!(titles("   ").is_empty());
+    }
+
+    /// The words people ask with find the setting they mean, and every setting the list names still exists under that title.
+    #[test]
+    fn settings_are_found_by_the_words_people_ask_with() {
+        for (title, _) in super::SEARCH_WORDS {
+            assert!(crate::i18n_en::EN.iter().any(|(tr, _)| tr == title), "no setting is called {title:?} any more");
+        }
+        let f = |title: &str| Found { title: title.into(), desc: None, sub: Sub::AppearanceTheme, expander: None };
+        let all = vec![f("Düz arka plan"), f("Simge büyütme"), f("Klasör boyutlarını hesapla"), f("Önizleme paneli")];
+        let titles = |q: &str| matching(all.clone(), q).into_iter().map(|f| f.title).collect::<Vec<_>>();
+        assert_eq!(titles("transparent"), vec!["Düz arka plan"]);
+        assert_eq!(titles("zoom"), vec!["Simge büyütme"]);
+        assert_eq!(titles("folder size"), vec!["Klasör boyutlarını hesapla"]);
+        assert_eq!(titles("şeffaf"), vec!["Düz arka plan"]);
     }
 
     /// Pull request 1103: "Klasöre taşı" is a new row of the item menu, so its switch is off by default, and the search finds it by

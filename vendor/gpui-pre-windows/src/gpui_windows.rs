@@ -1,5 +1,6 @@
 #![cfg(target_os = "windows")]
 
+mod autohint;
 mod clipboard;
 mod demand;
 mod destination_list;

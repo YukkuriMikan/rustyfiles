@@ -217,8 +217,8 @@ pub(crate) fn entries() -> Vec<Entry> {
             dock,
             L::PanelBottom,
             t!("Dock tarzı"),
-            Some(t!("Tek çubukta üç ada, ekranın tüm genişliğinde tek bir çubukta birleşir; çubuğun görünüşü \"Büyütülmüş pencerede dock arka planı\" seçiminden gelir. \"Pencereler dock'un altına girmesin\" açıkken çalışır; tam ekranda ve otomatik gizlenince yine gizlenir.")),
-            Control::Pick(|s| u8::from(s.dock_backdrop_always), |s, v| s.dock_backdrop_always = v == 1, style_choices),
+            Some(t!("Tek çubukta üç ada, ekranın tüm genişliğinde tek bir çubukta birleşir: yalnızca bir pencere büyütülmüşken ya da her zaman. Çubuğun görünüşü \"Büyütülmüş pencerede dock arka planı\" seçiminden gelir. \"Pencereler dock'un altına girmesin\" açıkken çalışır; tam ekranda ve otomatik gizlenince yine gizlenir.")),
+            Control::Pick(style_of, set_style, style_choices),
         ),
         e(
             "dock-maximized-backdrop",
@@ -575,6 +575,16 @@ pub(crate) fn entries() -> Vec<Entry> {
         e("dock-city-edit", "dock_weather_city", Left, dock, L::MapPin, t!("Hava durumu şehri"), None, Control::City(|s| s.dock_weather_city.as_str(), |s, v| s.dock_weather_city = v)),
         // ---- ORTA ADA
         e(
+            "dock-hyperisland",
+            "dock_hyperisland",
+            Middle,
+            dock,
+            L::Sparkles,
+            t!("HyperIsland (deneysel)"),
+            Some(t!("Ses, parlaklık, kulaklık, şarj, klavye dili ya da bir USB sürücü değişince orta ada yukarı doğru büyüyüp bunu kısa bir süre gösterir. Tıklayınca ayrıntılar açılır, çift tıklayınca ötekilere geçer.")),
+            Control::Switch(|s| s.dock_hyperisland, |s, v| s.dock_hyperisland = v),
+        ),
+        e(
             "dock-hover-previews",
             "dock_hover_previews",
             Middle,
@@ -922,13 +932,39 @@ fn preview_choices() -> Vec<(u8, String)> {
 
 /// What the style's dropdown writes: one bar while the backdrop is off also picks the merged glass, so the bar shows at once (the
 /// entry's own setter writes the field alone, which ties the entry to it in the tests).
-fn set_style(s: &mut Settings, v: u8) {
-    s.set_dock_backdrop_always(v == 1);
+/// The Dock's style from the two fields that make it: 0 separate islands, 1 one bar while a window is maximized (the backdrop on),
+/// 2 always one bar (`dock_backdrop_always`). People who picked "Separate islands" after trying one bar kept the backdrop that one
+/// bar had turned on, and saw one bar again at every maximized window ("I set separate but it shows one dock"): the style shows that
+/// case as its own choice now, and "Separate islands" turns the backdrop off.
+fn style_of(s: &Settings) -> u8 {
+    if s.dock_backdrop_always {
+        2
+    } else if s.dock_maximized_backdrop.is_on() {
+        1
+    } else {
+        0
+    }
 }
 
-/// The Dock's two styles, as the values of `dock_backdrop_always` (0: off, 1: on).
+fn set_style(s: &mut Settings, v: u8) {
+    match v {
+        0 => {
+            s.set_dock_backdrop_always(false);
+            s.dock_maximized_backdrop = DockMaximizedBackdrop::Off;
+        }
+        1 => {
+            s.set_dock_backdrop_always(false);
+            if !s.dock_maximized_backdrop.is_on() {
+                s.dock_maximized_backdrop = DockMaximizedBackdrop::MergeBar;
+            }
+        }
+        _ => s.set_dock_backdrop_always(true),
+    }
+}
+
+/// The Dock's three styles, as [`style_of`] numbers them.
 fn style_choices() -> Vec<(u8, String)> {
-    vec![(0, t!("Ayrı adalar").into()), (1, t!("Tek çubuk").into())]
+    vec![(0, t!("Ayrı adalar").into()), (1, t!("Büyütülmüş pencerede tek çubuk").into()), (2, t!("Her zaman tek çubuk").into())]
 }
 
 fn radius_choices() -> Vec<(u8, String)> {
@@ -969,7 +1005,6 @@ fn live_control(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
             )
         }
         Control::Pick(get, set, choices) => {
-            let set: fn(&mut Settings, u8) = if e.field == "dock_backdrop_always" { set_style } else { set };
             dropdown(e.id, p, get(s), choices(), set)
         }
         Control::AppsWhere(get, set) => dropdown(e.id, p, get(s), apps_where_choices(), set),
@@ -1198,7 +1233,7 @@ mod tests {
         let ids = |sec: Section| g.iter().find(|(s, _)| *s == sec).map(|(_, v)| v.iter().map(|e| e.field).collect::<Vec<_>>()).unwrap();
         assert_eq!(ids(Section::General), ["dock_enabled", "dock_reserve", "dock_backdrop_always", "dock_maximized_backdrop", "shell_taskbar_fully_hidden", "dock_minimize_flight", "dock_position", "dock_size", "dock_side_tall", "dock_autohide", "dock_autohide_windows", "dock_autohide_delay", "dock_autohide_slide", "dock_opaque", "dock_adaptive_tone", "dock_performance", "dock_show_desktop", "dock_gap_menu", "dock_hypertask", "dock_tray_compact", "dock_pins_left", "dock_apps_left", "dock_labels", "dock_tray_two_rows", "dock_all_monitors", "dock_magnify", "dock_lively", "dock_lock_icons", "dock_corner_radius", "dock_preview_size", "dock_scroll_volume", "dock_switcher_hover_selects", "dock_start_grow"]);
         assert_eq!(ids(Section::Left), ["dock_own_start", "dock_start_main_only", "dock_start_recommended", "dock_search", "dock_search_hypersearch", "dock_weather_city"]);
-        assert_eq!(ids(Section::Middle), ["dock_hover_previews", "dock_preview_middle_close", "dock_app_menu", "dock_thin_when_maximized", "dock_compact_when_thin", "dock_apps_where", "dock_hide_recycle_bin", "dock_hide_downloads", "dock_running_divider", "dock_app_badges", "dock_ignored_apps"]);
+        assert_eq!(ids(Section::Middle), ["dock_hyperisland", "dock_hover_previews", "dock_preview_middle_close", "dock_app_menu", "dock_thin_when_maximized", "dock_compact_when_thin", "dock_apps_where", "dock_hide_recycle_bin", "dock_hide_downloads", "dock_running_divider", "dock_app_badges", "dock_ignored_apps"]);
         assert_eq!(ids(Section::Right), ["dock_own_control_centre", "dock_volume_preview_sound", "dock_own_calendar", "dock_calendar_url", "dock_own_notifications", "dock_battery_level", "dock_clock_seconds"]);
     }
 
@@ -1298,6 +1333,11 @@ mod tests {
             let after = after.as_object().unwrap();
             let all: HashSet<&String> = before.keys().chain(after.keys()).collect();
             let changed: Vec<&String> = all.into_iter().filter(|k| before.get(*k) != after.get(*k)).collect();
+            // (the Dock's style is made of two fields, see `style_of`: its control may write either)
+            if e.field == "dock_backdrop_always" {
+                assert!(!changed.is_empty() && changed.iter().all(|k| *k == "dock_backdrop_always" || *k == "dock_maximized_backdrop"), "the style changed {changed:?}");
+                continue;
+            }
             assert_eq!(changed.len(), 1, "{} changed {changed:?}", e.field);
             assert_eq!(changed[0], e.field, "the control of {} changed {}", e.field, changed[0]);
         }
@@ -1378,13 +1418,23 @@ mod tests {
         assert!(matches!(style.control, Control::Pick(..)), "the style is a choice, not a switch inside the backdrop's card");
         // choosing one bar while the backdrop is off gives it the merged glass, so the bar shows at once
         let mut s = Settings::default();
-        if let Control::Pick(get, _, _) = style.control {
+        if let Control::Pick(get, set, _) = style.control {
             assert_eq!(get(&s), 0);
-            super::set_style(&mut s, 1);
+            set(&mut s, 2);
+            assert_eq!(get(&s), 2);
+            assert!(s.dock_backdrop_always);
+            assert_eq!(s.dock_maximized_backdrop, crate::settings::DockMaximizedBackdrop::MergeBar);
+            // back to separate islands: no bar at a maximized window either (it was left on, and people saw one bar there)
+            set(&mut s, 0);
+            assert_eq!(get(&s), 0);
+            assert!(!s.dock_backdrop_always);
+            assert!(!s.dock_maximized_backdrop.is_on());
+            // one bar only while a window is maximized keeps a look that was picked
+            s.dock_maximized_backdrop = crate::settings::DockMaximizedBackdrop::Solid;
             assert_eq!(get(&s), 1);
+            set(&mut s, 1);
+            assert_eq!((s.dock_backdrop_always, s.dock_maximized_backdrop), (false, crate::settings::DockMaximizedBackdrop::Solid));
         }
-        assert!(s.dock_backdrop_always);
-        assert_eq!(s.dock_maximized_backdrop, crate::settings::DockMaximizedBackdrop::MergeBar);
         let p = Palette::light();
         let s = Settings { dock_enabled: true, ..Default::default() };
         let sections = grouped(&all).len();

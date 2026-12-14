@@ -128,7 +128,11 @@ pub fn item_quick(sel: &[Kind], ctx: ItemCtx) -> Quick {
     // only the user's own files change: not the Public Desktop's (administrator rights) and not a system icon
     let own = !sel.is_empty() && sel.iter().all(|k| matches!(k, Kind::File { origin: Origin::User, .. }));
     let can_change = own && !ctx.read_only;
-    Quick { cut: can_change, copy: sel.iter().any(|k| !k.is_virtual()), rename: can_change && sel.len() == 1, delete: can_change }
+    // ...except a delete, which takes the Public Desktop's items too, after a question and Windows' administrator prompt (the rule is
+    // `policy::delete_items`; a scratch desktop, `bin_locked`, leaves the real Public Desktop alone)
+    let origins: Option<Vec<Origin>> = sel.iter().map(|k| if let Kind::File { origin, .. } = k { Some(*origin) } else { None }).collect();
+    let delete = !sel.is_empty() && origins.is_some_and(|o| super::policy::delete_items(ctx.read_only, ctx.bin_locked, &o).is_ok());
+    Quick { cut: can_change, copy: sel.iter().any(|k| !k.is_virtual()), rename: can_change && sel.len() == 1, delete }
 }
 
 // ---------------------------------------------------------------- the empty desktop
@@ -439,8 +443,8 @@ mod tests {
         let q = |sel: &[Kind], ro: bool| item_quick(sel, ItemCtx { read_only: ro, bin_full: false, bin_locked: false });
         assert_eq!(q(&[file()], false), Quick { cut: true, copy: true, rename: true, delete: true });
         assert_eq!(q(&[file(), dir()], false), Quick { cut: true, copy: true, rename: false, delete: true }, "rename is for one");
-        assert_eq!(q(&[public()], false), Quick { cut: false, copy: true, rename: false, delete: false }, "the Public Desktop is copied, not changed");
-        assert_eq!(q(&[file(), public()], false), Quick { cut: false, copy: true, rename: false, delete: false });
+        assert_eq!(q(&[public()], false), Quick { cut: false, copy: true, rename: false, delete: true }, "the Public Desktop is copied, and deleted only for everyone");
+        assert_eq!(q(&[file(), public()], false), Quick { cut: false, copy: true, rename: false, delete: true });
         assert_eq!(q(&[v(VirtualKind::RecycleBin)], false), Quick { cut: false, copy: false, rename: false, delete: false }, "a system icon is not a file");
         assert_eq!(q(&[file()], true), Quick { cut: false, copy: true, rename: false, delete: false }, "the protected preview only copies");
         assert!(q(&[file(), v(VirtualKind::ThisPc)], false).copy);

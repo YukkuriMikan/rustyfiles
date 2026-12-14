@@ -133,6 +133,13 @@ package = "zed-scap"
 version = "=0.3.11"
 package = "gpui-pre-scheduler"
 
+# rustyfiles fork: light automatic hinting of fonts without hints (src/autohint.rs).
+[target.'cfg(target_os = "windows")'.dependencies.skrifa]
+version = "0.50"
+
+[target.'cfg(target_os = "windows")'.dependencies.zeno]
+version = "0.3.3"
+
 [target.'cfg(target_os = "windows")'.dependencies.smallvec]
 version = "1.6"
 features = [

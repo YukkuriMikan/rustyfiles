@@ -145,9 +145,9 @@ fn check_debug_layer_available() -> bool {
     {
         use windows::Win32::Graphics::Dxgi::{DXGIGetDebugInterface1, IDXGIInfoQueue};
 
-        unsafe { DXGIGetDebugInterface1::<IDXGIInfoQueue>(0) }
-            .log_err()
-            .is_some()
+        // (missing unless Windows' optional Graphics Tools are installed: DXGI_ERROR_SDK_COMPONENT_MISSING, 0x887A002D, is the usual
+        // answer, and the warning below says it once; logging it as an error put an untranslated error line in every debug start)
+        unsafe { DXGIGetDebugInterface1::<IDXGIInfoQueue>(0) }.is_ok()
     }
     #[cfg(not(debug_assertions))]
     {
@@ -161,8 +161,8 @@ fn get_dxgi_factory(debug_layer_available: bool) -> Result<IDXGIFactory6> {
         DXGI_CREATE_FACTORY_DEBUG
     } else {
         #[cfg(debug_assertions)]
-        log::warn!(
-            "Failed to get DXGI debug interface. DirectX debugging features will be disabled."
+        log::info!(
+            "No DXGI debug interface (Windows' Graphics Tools are not installed): DirectX debugging features are off."
         );
         DXGI_CREATE_FACTORY_FLAGS::default()
     };

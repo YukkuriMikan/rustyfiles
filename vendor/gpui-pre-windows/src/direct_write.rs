@@ -34,6 +34,9 @@ struct FontInfo {
     features: IDWriteTypography,
     fallbacks: Option<IDWriteFontFallback>,
     font_collection: IDWriteFontCollection1,
+    /// rustyfiles fork: set on the first glyph drawn; `Some` for a face DirectWrite would draw
+    /// without hinting, whose glyphs `autohint` draws instead.
+    autohint: std::sync::OnceLock<Option<std::sync::Arc<crate::autohint::AutohintFace>>>,
 }
 
 pub(crate) struct DirectWriteTextSystem {
@@ -516,6 +519,7 @@ impl DirectWriteState {
                     features: direct_write_features,
                     fallbacks,
                     font_collection: collection.clone(),
+                    autohint: std::sync::OnceLock::new(),
                 };
                 Some(font_info)
             });
@@ -821,7 +825,36 @@ impl DirectWriteState {
         Ok(glyph_analysis)
     }
 
+    /// rustyfiles fork: the face to draw this glyph with the automatic hinter, if it is one
+    /// DirectWrite draws without hinting (see `autohint.rs`).
+    fn autohint_face(
+        &self,
+        params: &RenderGlyphParams,
+    ) -> Option<std::sync::Arc<crate::autohint::AutohintFace>> {
+        if params.is_emoji || !*crate::autohint::ENABLED {
+            return None;
+        }
+        let font = &self.fonts[params.font_id.0];
+        font.autohint
+            .get_or_init(|| crate::autohint::AutohintFace::for_face(&font.font_face))
+            .clone()
+    }
+
     fn raster_bounds(
+        &self,
+        components: &DirectWriteComponents,
+        params: &RenderGlyphParams,
+    ) -> Result<Bounds<DevicePixels>> {
+        if let Some(bounds) = self
+            .autohint_face(params)
+            .and_then(|face| face.raster_bounds(params))
+        {
+            return Ok(bounds);
+        }
+        self.direct_write_raster_bounds(components, params)
+    }
+
+    fn direct_write_raster_bounds(
         &self,
         components: &DirectWriteComponents,
         params: &RenderGlyphParams,
@@ -885,6 +918,11 @@ impl DirectWriteState {
                     .flat_map(|pixel| [0, 0, 0, pixel])
                     .collect::<Vec<_>>()
             }
+        } else if let Some(bitmap) = self
+            .autohint_face(params)
+            .and_then(|face| face.rasterize(params, glyph_bounds))
+        {
+            bitmap
         } else {
             self.rasterize_monochrome(components, params, glyph_bounds)?
         };
@@ -2050,6 +2088,7 @@ fn is_line_separator(character: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{DirectWriteState, DirectWriteTextSystem, GPUState, GlyphLayerTexture};
+    use gpui::{Bounds, FontId, GlyphId, SUBPIXEL_VARIANTS_X};
     use crate::direct_write::ClusterAnalyzer;
     use crate::directx_devices::DirectXDevices;
     use anyhow::Result;
@@ -2168,6 +2207,338 @@ mod tests {
                     }
                 }
             }
+        }
+        Ok(())
+    }
+
+    // rustyfiles fork: tests of the automatic hinter's path (`autohint.rs`). Fonts that are not
+    // installed are skipped with a note: Windows ships no unhinted font, so the unhinted cases
+    // need Cal Sans UI or Bricolage Grotesque installed (both OFL).
+
+    fn autohint_params(font_id: FontId, glyph_id: GlyphId, font_size: f32) -> RenderGlyphParams {
+        RenderGlyphParams {
+            font_id,
+            glyph_id,
+            font_size: px(font_size),
+            subpixel_variant: point(0u8, 0u8),
+            scale_factor: 1.0,
+            is_emoji: false,
+            subpixel_rendering: false,
+            dilation: 0,
+        }
+    }
+
+    /// Finds `family` among the installed fonts. `AUTOHINT_TEST_FONTS` (paths separated by `;`)
+    /// adds font files first, as an app adds its own fonts.
+    fn installed_font(text_system: &DirectWriteTextSystem, family: &str) -> Option<FontId> {
+        if let Ok(paths) = std::env::var("AUTOHINT_TEST_FONTS") {
+            let fonts = paths
+                .split(';')
+                .filter_map(|path| std::fs::read(path.trim()).ok())
+                .map(std::borrow::Cow::Owned)
+                .collect::<Vec<_>>();
+            text_system.add_fonts(fonts).ok()?;
+        }
+        let weight = std::env::var("AUTOHINT_PROBE_WEIGHT")
+            .ok()
+            .and_then(|weight| weight.parse().ok())
+            .map_or(FontWeight::NORMAL, FontWeight);
+        let font_id = text_system.font_id(&Font {
+            family: family.to_string().into(),
+            weight,
+            ..Default::default()
+        });
+        let found = font_id.as_ref().is_ok_and(|&font_id| {
+            // An unknown family falls back to the system UI font.
+            let state = text_system.state.read();
+            let face = &state.fonts[font_id.0].font_face;
+            super::font_face_to_font(face, &text_system.components.locale)
+                .is_some_and(|font| font.family.as_ref() == family)
+        });
+        if !found {
+            let similar: Vec<_> = text_system
+                .all_font_names()
+                .into_iter()
+                .filter(|name| name.contains(family.split(' ').next().unwrap_or(family)))
+                .collect();
+            println!("{family} is not installed, skipped ({font_id:?}, similar: {similar:?})");
+            return None;
+        }
+        font_id.ok()
+    }
+
+    fn classify(text_system: &DirectWriteTextSystem, font_id: FontId) -> crate::autohint::Hinting {
+        let state = text_system.state.read();
+        crate::autohint::AutohintFace::classify(&state.fonts[font_id.0].font_face)
+            .unwrap()
+            .0
+    }
+
+    #[test]
+    fn autohint_leaves_instructed_fonts_to_direct_write() -> Result<()> {
+        use crate::autohint::Hinting;
+        let text_system = DirectWriteTextSystem::new(None)?;
+        for family in ["Segoe UI", "Cascadia Mono", "Consolas", "Arial"] {
+            if let Some(font_id) = installed_font(&text_system, family) {
+                assert_eq!(classify(&text_system, font_id), Hinting::Instructed, "{family}");
+            }
+        }
+        if let Some(font_id) = installed_font(&text_system, "Segoe UI Emoji") {
+            assert_eq!(classify(&text_system, font_id), Hinting::Other);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn autohint_takes_unhinted_and_cff_fonts() -> Result<()> {
+        use crate::autohint::Hinting;
+        let text_system = DirectWriteTextSystem::new(None)?;
+        for family in ["Cal Sans UI", "Bricolage Grotesque"] {
+            if let Some(font_id) = installed_font(&text_system, family) {
+                assert_eq!(classify(&text_system, font_id), Hinting::Auto, "{family}");
+            }
+        }
+        Ok(())
+    }
+
+    /// The automatic hinter's mask sits where DirectWrite's does: same scale, origin and
+    /// subpixel offset, within the pixel that vertical hinting may move an edge by.
+    #[test]
+    fn autohint_bounds_follow_direct_write() -> Result<()> {
+        let text_system = DirectWriteTextSystem::new(None)?;
+        for family in ["Cal Sans UI", "Bricolage Grotesque"] {
+            let Some(font_id) = installed_font(&text_system, family) else {
+                continue;
+            };
+            let state = text_system.state.read();
+            for ch in ['H', 'o', 'x', 'g', 'l'] {
+                let glyph_id = text_system.glyph_for_char(font_id, ch).unwrap();
+                for (font_size, scale_factor) in [(13.0, 1.0), (13.0, 1.5), (40.0, 1.0)] {
+                    for subpixel_x in 0..SUBPIXEL_VARIANTS_X {
+                        for subpixel_rendering in [false, true] {
+                            let params = RenderGlyphParams {
+                                scale_factor,
+                                subpixel_variant: point(subpixel_x, 0),
+                                subpixel_rendering,
+                                ..autohint_params(font_id, glyph_id, font_size)
+                            };
+                            let ours = state.raster_bounds(&text_system.components, &params)?;
+                            let theirs = state
+                                .direct_write_raster_bounds(&text_system.components, &params)?;
+                            let bitmap = state.rasterize_glyph(&text_system.components, &params, ours)?.1;
+                            let their_bitmap =
+                                state.rasterize_monochrome(&text_system.components, &params, theirs)?;
+                            let channels = if subpixel_rendering { 4 } else { 1 };
+                            assert_eq!(
+                                bitmap.len(),
+                                (ours.size.width.0 * ours.size.height.0) as usize * channels
+                            );
+                            // DirectWrite's bounds carry a spare row or column and its CFF
+                            // stems are darkened, so compare where each mask is at least half
+                            // covered: left, top, right, bottom in device pixels.
+                            let ink = |b: Bounds<DevicePixels>, mask: &[u8]| {
+                                let width = b.size.width.0 as usize;
+                                let mut edges = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
+                                for (ix, px) in mask.chunks(channels).enumerate() {
+                                    if px.iter().take(3).any(|&a| a >= 128) {
+                                        let x = b.origin.x.0 + (ix % width) as i32;
+                                        let y = b.origin.y.0 + (ix / width) as i32;
+                                        edges = [
+                                            edges[0].min(x),
+                                            edges[1].min(y),
+                                            edges[2].max(x),
+                                            edges[3].max(y),
+                                        ];
+                                    }
+                                }
+                                edges
+                            };
+                            let (a, b) = (ink(ours, &bitmap), ink(theirs, &their_bitmap));
+                            assert!(a[0] != i32::MAX, "{family} {ch:?} has ink");
+                            for (a, b) in a.into_iter().zip(b) {
+                                assert!(
+                                    (a - b).abs() <= 1,
+                                    "{family} {ch:?} {font_size}px x{scale_factor} \
+                                     variant {subpixel_x} cleartype {subpixel_rendering}: \
+                                     ink edges ours {a:?}, DirectWrite {b:?}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// At UI sizes the light hinter puts the x-height on a whole pixel: the top row of 'o',
+    /// 'x', 'z' and 'e' is the same and nearly solid, where DirectWrite leaves a faint row.
+    #[test]
+    fn autohint_snaps_the_x_height() -> Result<()> {
+        let text_system = DirectWriteTextSystem::new(None)?;
+        for family in ["Cal Sans UI", "Bricolage Grotesque"] {
+            let Some(font_id) = installed_font(&text_system, family) else {
+                continue;
+            };
+            let state = text_system.state.read();
+            for font_size in [12.0, 13.0, 14.0] {
+                let tops: Vec<i32> = ['o', 'x', 'z', 'e', 'n', 'u']
+                    .into_iter()
+                    .map(|ch| {
+                        let glyph_id = text_system.glyph_for_char(font_id, ch).unwrap();
+                        let params = autohint_params(font_id, glyph_id, font_size);
+                        let bounds = state.raster_bounds(&text_system.components, &params).unwrap();
+                        let (_, mask) = state
+                            .rasterize_glyph(&text_system.components, &params, bounds)
+                            .unwrap();
+                        let width = bounds.size.width.0 as usize;
+                        // The first row whose darkest pixel is at least half covered.
+                        let row = mask
+                            .chunks(width)
+                            .position(|row| row.iter().any(|&a| a >= 128))
+                            .unwrap();
+                        bounds.origin.y.0 + row as i32
+                    })
+                    .collect();
+                assert!(
+                    tops.windows(2).all(|w| (w[0] - w[1]).abs() <= 0),
+                    "{family} {font_size}px x-height rows differ: {tops:?}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Prints DirectWrite's and the automatic hinter's masks side by side. Run with
+    /// `cargo test --lib autohint_probe -- --ignored --nocapture` (`AUTOHINT_PROBE_FONT`,
+    /// `AUTOHINT_PROBE_TEXT`, `AUTOHINT_PROBE_SIZE` choose what).
+    #[test]
+    #[ignore]
+    fn autohint_probe() -> Result<()> {
+        let text_system = DirectWriteTextSystem::new(None)?;
+        let family = std::env::var("AUTOHINT_PROBE_FONT").unwrap_or("Cal Sans UI".into());
+        let text = std::env::var("AUTOHINT_PROBE_TEXT").unwrap_or("oZeroxH".into());
+        let font_size: f32 = std::env::var("AUTOHINT_PROBE_SIZE")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(13.0);
+        let Some(font_id) = installed_font(&text_system, &family) else {
+            return Ok(());
+        };
+        println!("{family}: {:?}", classify(&text_system, font_id));
+        let state = text_system.state.read();
+        let shades = |a: u8| b" .:-=+*#%@"[(a as usize * 9 + 127) / 255] as char;
+        for ch in text.chars() {
+            let glyph_id = text_system.glyph_for_char(font_id, ch).unwrap();
+            let params = autohint_params(font_id, glyph_id, font_size);
+            let theirs = state.direct_write_raster_bounds(&text_system.components, &params)?;
+            let their_mask = state.rasterize_monochrome(&text_system.components, &params, theirs)?;
+            let ours = state.raster_bounds(&text_system.components, &params)?;
+            let our_mask = state.rasterize_glyph(&text_system.components, &params, ours)?.1;
+            let ink = |mask: &[u8]| mask.iter().map(|&a| a as u64).sum::<u64>() as f64 / 255.0;
+            println!(
+                "{ch:?} DirectWrite {theirs:?} ink {:.1} | autohint {ours:?} ink {:.1}",
+                ink(&their_mask),
+                ink(&our_mask)
+            );
+            let top = theirs.origin.y.0.min(ours.origin.y.0);
+            let bottom = (theirs.origin.y.0 + theirs.size.height.0)
+                .max(ours.origin.y.0 + ours.size.height.0);
+            let left = theirs.origin.x.0.min(ours.origin.x.0);
+            let right = (theirs.origin.x.0 + theirs.size.width.0)
+                .max(ours.origin.x.0 + ours.size.width.0);
+            let sample = |b: Bounds<DevicePixels>, mask: &[u8], x: i32, y: i32| {
+                let (bx, by) = (x - b.origin.x.0, y - b.origin.y.0);
+                if bx < 0 || by < 0 || bx >= b.size.width.0 || by >= b.size.height.0 {
+                    0
+                } else {
+                    mask[(by * b.size.width.0 + bx) as usize]
+                }
+            };
+            for y in top..bottom {
+                let row = |b, mask: &[u8]| -> String {
+                    (left..right).map(|x| shades(sample(b, mask, x, y))).collect()
+                };
+                println!(
+                    "{y:4} |{}|  |{}|",
+                    row(theirs, &their_mask),
+                    row(ours, &our_mask)
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Time to rasterize glyphs (what a glyph atlas miss costs) on each path. Run with
+    /// `cargo test --release --lib autohint_timing -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn autohint_timing() -> Result<()> {
+        let text_system = DirectWriteTextSystem::new(None)?;
+        let family = std::env::var("AUTOHINT_PROBE_FONT").unwrap_or("Cal Sans UI".into());
+        let Some(font_id) = installed_font(&text_system, &family) else {
+            return Ok(());
+        };
+        let state = text_system.state.read();
+        let glyphs: Vec<GlyphId> = ('!'..='~')
+            .filter_map(|ch| text_system.glyph_for_char(font_id, ch))
+            .collect();
+        // The font's first glyph: reading the font file and the hinter's analysis of the font.
+        let start = std::time::Instant::now();
+        let first = autohint_params(font_id, glyphs[0], 11.0);
+        let bounds = state.raster_bounds(&text_system.components, &first)?;
+        state.rasterize_glyph(&text_system.components, &first, bounds)?;
+        println!(
+            "{family}: first glyph of the font {:.2} ms",
+            start.elapsed().as_secs_f64() * 1e3
+        );
+        for subpixel_rendering in [false, true] {
+            // Distinct sizes so every round sets the hinter up again, like a new size would.
+            let sizes = (0..20).map(|i| 12.0 + i as f32 * 0.25);
+            let mut direct_write = std::time::Duration::ZERO;
+            let mut autohint = std::time::Duration::ZERO;
+            let mut setup = std::time::Duration::ZERO;
+            let mut count = 0;
+            for font_size in sizes {
+                let first = RenderGlyphParams {
+                    subpixel_rendering,
+                    ..autohint_params(font_id, glyphs[0], font_size)
+                };
+                let start = std::time::Instant::now();
+                let bounds = state.raster_bounds(&text_system.components, &first)?;
+                state.rasterize_glyph(&text_system.components, &first, bounds)?;
+                setup += start.elapsed();
+                for &glyph_id in &glyphs[1..] {
+                    for subpixel_x in 0..SUBPIXEL_VARIANTS_X {
+                        let params = RenderGlyphParams {
+                            subpixel_rendering,
+                            subpixel_variant: point(subpixel_x, 0),
+                            ..autohint_params(font_id, glyph_id, font_size)
+                        };
+                        let start = std::time::Instant::now();
+                        let bounds =
+                            state.direct_write_raster_bounds(&text_system.components, &params)?;
+                        if bounds.size.width.0 > 0 {
+                            state.rasterize_monochrome(&text_system.components, &params, bounds)?;
+                        }
+                        direct_write += start.elapsed();
+                        let start = std::time::Instant::now();
+                        let bounds = state.raster_bounds(&text_system.components, &params)?;
+                        if bounds.size.width.0 > 0 {
+                            state.rasterize_glyph(&text_system.components, &params, bounds)?;
+                        }
+                        autohint += start.elapsed();
+                        count += 1;
+                    }
+                }
+            }
+            println!(
+                "{family} cleartype={subpixel_rendering}: {count} glyphs, DirectWrite {:.1} us, \
+                 autohint {:.1} us per glyph (bounds + mask); first glyph of a new size {:.2} ms",
+                direct_write.as_secs_f64() * 1e6 / count as f64,
+                autohint.as_secs_f64() * 1e6 / count as f64,
+                setup.as_secs_f64() * 1e3 / 20.0,
+            );
         }
         Ok(())
     }

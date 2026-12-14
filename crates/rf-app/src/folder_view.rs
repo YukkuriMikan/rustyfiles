@@ -2034,6 +2034,10 @@ impl FolderView {
         if let (Location::RecycleBin, Some(rv)) = (self.location(), self.recycle.clone()) {
             rv.update(cx, |r, cx| r.reload(cx));
         }
+        // (the disk analysis measures again: issue 2172)
+        if let (Location::DiskUsage(_), Some(dv)) = (self.location(), self.disk_usage.clone()) {
+            dv.update(cx, |d, cx| d.rescan(cx));
+        }
     }
 
     /// A drive that could not be read because BitLocker keeps it locked: Windows' own unlock window opens, as from Explorer, and
@@ -3012,6 +3016,23 @@ impl FolderView {
                         })
                         .map_err(|e| e.to_string()),
                     },
+                };
+                // A network folder refused for want of a sign-in (issue 2294: "Listing error (code 1326)", and nothing asked for a
+                // name and password): Windows' own sign-in window, once, as Explorer does, and the folder is read again.
+                let r = match r {
+                    Err(e)
+                        if !soft && !cancel.load(Ordering::Relaxed) && rf_win::network::sign_in_error(&e) && rf_win::localized::is_network(&path) =>
+                    {
+                        match rf_win::network::sign_in_place(&path) {
+                            Some(place) if rf_win::network::sign_in(&place) => rf_win::list_dir(&path, 512, &|| cancel.load(Ordering::Relaxed), &mut |b| {
+                                all.extend(b.iter().cloned());
+                                let _ = tx2.unbounded_send(Msg::Batch(b));
+                            })
+                            .map_err(|e| e.to_string()),
+                            _ => Err(e),
+                        }
+                    }
+                    r => r,
                 };
                 // (a sort by tag or path is made from ranks the view makes after the listing: a by-name view
                 // made here would be thrown away)
@@ -8594,6 +8615,10 @@ impl FolderView {
                                     if phase != DispatchPhase::Capture || !ev.modifiers.control || !bounds.contains(&ev.position) {
                                         return;
                                     }
+                                    // (Settings: Ctrl+wheel only scrolls, issue 2174)
+                                    if cx.global::<crate::settings::Settings>().ctrl_wheel_scrolls {
+                                        return;
+                                    }
                                     // (with Shift held the wheel arrives as a sideways scroll; a mouse's notch comes as the lines Windows
                                     // scrolls for one, 3 out of the box, and is one step, as in Explorer: issue 333, a notch skipped two
                                     // layouts)
@@ -9118,7 +9143,7 @@ impl FolderView {
             let use_win = windows_icons.applies(is_dir);
             // Settings › "Windows' icons while pictures load": Windows' own icon for the item's type, as the lists show, instead of ours
             let picture = match (picture, use_win, r.target.parent()) {
-                (None, true, Some(dir)) => self.images.update(cx, |c, cx| c.windows_icon(dir, &e, crate::image_cache::ICON_PX, cx)),
+                (None, true, Some(dir)) => self.images.update(cx, |c, cx| c.windows_icon(dir, &e, crate::image_cache::row_icon_px(), cx)),
                 (picture, _, _) => picture,
             };
             // folders under their Explorer name (Downloads → İndirilenler)

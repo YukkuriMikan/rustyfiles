@@ -198,6 +198,7 @@ impl EjectView {
             r.busy = Some(letter);
             r.failed = None;
         });
+        let label = drives(cx).into_iter().find(|(l, _)| *l == letter).map(|(_, n)| n).unwrap_or_default();
         cx.spawn(async move |_, cx| {
             let done = cx
                 .background_executor()
@@ -225,6 +226,10 @@ impl EjectView {
                 // (a drive that is still there after a removal that "worked" is in use after all)
                 let still = now.iter().any(|(l, _)| *l == letter);
                 let left = now.len();
+                // HyperIsland says the drive may be pulled out now
+                if !failed && !still {
+                    super::hyperisland::sources::push(rf_win::dock::hyperisland::Activity::SafeToRemove { letter, label: label.clone() }, cx);
+                }
                 cx.update_global::<Removables, _>(|r, _| {
                     r.busy = None;
                     r.failed = (failed || still).then(|| (letter, Instant::now()));

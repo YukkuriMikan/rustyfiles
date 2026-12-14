@@ -52,15 +52,21 @@ pub fn info(path: &Path) -> std::io::Result<Info> {
 
 /// Bytes the file occupies: compressed size rounded up to whole clusters.
 pub fn size_on_disk(path: &Path) -> Option<u64> {
+    let raw = held_bytes(path)?;
+    let cluster = cluster_size(path).unwrap_or(4096).max(1);
+    Some(raw.div_ceil(cluster) * cluster)
+}
+
+/// What the file system holds of the file's data: less than its size for an NTFS-compressed or
+/// sparse file, its size for any other.
+pub fn held_bytes(path: &Path) -> Option<u64> {
     let w = wide(path);
     let mut high = 0u32;
     let low = unsafe { GetCompressedFileSizeW(PCWSTR(w.as_ptr()), Some(&mut high)) };
     if low == INVALID_FILE_SIZE && unsafe { windows::Win32::Foundation::GetLastError() }.0 != 0 {
         return None;
     }
-    let raw = ((high as u64) << 32) | low as u64;
-    let cluster = cluster_size(path).unwrap_or(4096).max(1);
-    Some(raw.div_ceil(cluster) * cluster)
+    Some(((high as u64) << 32) | low as u64)
 }
 
 fn cluster_size(path: &Path) -> Option<u64> {

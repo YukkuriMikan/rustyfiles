@@ -14,5 +14,5 @@ pub use clock::Clock;
 pub use convert::to_bgra;
 pub use player::{Player, PlayerState};
 pub use present::{Presenter, render_offscreen};
-pub use source::{Frame, Media, Planes, can_open, open};
+pub use source::{Frame, Media, Planes, can_open, open, open_abortable};
 pub use stream::{HttpReader, head as stream_head, open_stream};

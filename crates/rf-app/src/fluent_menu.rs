@@ -499,6 +499,11 @@ pub fn is_open(cx: &App) -> bool {
     host(cx).is_some()
 }
 
+/// Whether `view` is the menu that is open now (a menu that was replaced or closed is not).
+pub fn is_showing(view: &Entity<MenuView>, cx: &App) -> bool {
+    host(cx).is_some_and(|h| h.view == *view)
+}
+
 /// Whether an open menu belongs to `window`.
 pub fn is_open_for(window: WindowId, cx: &App) -> bool {
     host(cx).is_some_and(|h| h.main.window_id() == window)

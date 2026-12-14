@@ -230,6 +230,10 @@ pub struct Workspace {
     rail_peek_open: bool,
     rail_peek_closing: bool,
     rail_peek_serial: u64,
+    /// The pointer is on the rail, and where it has been resting: the full sidebar opens only once it rests there (the Dock's rule,
+    /// `rf_win::dock::thin::Intent`), not for a pointer passing over the rail on its way to the list.
+    rail_hovering: bool,
+    rail_intent: rf_win::dock::thin::Intent,
     preview_w: f32,
     /// The preview pane at the bottom: its height, the measured row and the debounced write (idle while the pane is at the right).
     preview_dock: preview_dock::Dock,
@@ -275,6 +279,9 @@ pub struct Workspace {
     open_libraries: std::collections::HashSet<PathBuf>,
     /// This window answers another app's Open/Save dialog (see `picker`).
     picker: Option<std::rc::Rc<crate::picker::PickSession>>,
+    /// The menu of an address bar arrow that is open, and the folder it lists (`None`: the drives). While it is open, resting on
+    /// another arrow opens that one's menu, as in Explorer (Discord, 2026-12-13).
+    crumb_open: Option<(Option<PathBuf>, Entity<crate::fluent_menu::MenuView>)>,
     /// Counts the dialog's size changes: only the last one is kept (`set_picker`).
     picker_size_gen: u64,
     /// Window width from the last frame (breadcrumb collapsing).
@@ -1424,6 +1431,8 @@ impl Workspace {
             rail_peek_open: false,
             rail_peek_closing: false,
             rail_peek_serial: 0,
+            rail_hovering: false,
+            rail_intent: rf_win::dock::thin::Intent::default(),
             preview_w: prefs.preview_width.clamp(PREVIEW_MIN, PREVIEW_MAX),
             preview_dock: preview_dock::Dock::new(prefs.preview_height),
             _width_save: None,
@@ -1450,6 +1459,7 @@ impl Workspace {
             side_tree: Default::default(),
             open_libraries: Default::default(),
             picker: None,
+            crumb_open: None,
             picker_size_gen: 0,
             viewport_w: 1300.,
             crumb_room: Default::default(),
@@ -2488,6 +2498,7 @@ impl Workspace {
     /// Breadcrumb chevron: pick a subfolder of `dir` (or a drive when `dir` is None).
     fn crumb_menu(&mut self, dir: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let is_drives = dir.is_none();
+        let dir_shown = dir.clone();
         // List on a worker (can stall on network/optical drives); the shell thread only shows the menu.
         let listing = cx.background_spawn(async move {
             let mut entries: Vec<(String, PathBuf)> = match &dir {
@@ -2512,7 +2523,7 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             use crate::fluent_menu::{Item, Menu, MenuIcon};
             let entries = listing.await;
-            let _ = this.update_in(cx, |_, window, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 let me = cx.entity().downgrade();
                 let folder = MenuIcon::Tinted(L::Folder, crate::theme::kind_color(crate::icons::Category::Folder, true));
                 let items: Vec<Item> = if entries.is_empty() {
@@ -2532,10 +2543,19 @@ impl Workspace {
                 };
                 // (the surface of the file list's menu in either look, issue 294: in the Explorer look this list came on the other
                 // menus' material while the context menu beside it was Explorer's opaque one)
-                crate::fluent_menu::show_context_original_icons(Menu { quick: Vec::new(), items }, pos, window, cx);
+                let view = crate::fluent_menu::show_context_original_icons(Menu { quick: Vec::new(), items }, pos, window, cx);
+                this.crumb_open = Some((dir_shown, view));
             });
         })
         .detach();
+    }
+
+    /// The pointer came onto the arrow of `dir`: when the menu of another arrow is open, this arrow's menu takes its place.
+    fn crumb_hovered(&mut self, dir: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let other_open = self.crumb_open.as_ref().is_some_and(|(shown, view)| *shown != dir && crate::fluent_menu::is_showing(view, cx));
+        if other_open {
+            self.crumb_menu(dir, window, cx);
+        }
     }
 
     /// Boşluk: DirectLook'a (ayrı süreç) aç/kapat iletisi. DirectLook kapalıyken bir şey yapmaz.
@@ -2795,7 +2815,8 @@ impl Workspace {
                                 cx.stop_propagation();
                             }
                         }))
-                        .child(crate::text_menu::input(&self.filter_input).appearance(false).cleanable(true)),
+                        // (right-to-left text: the selection is drawn where its letters are, as in the rename boxes, issue 2015)
+                        .child(crate::rtl::selection(&self.filter_input, rems(0.875), crate::text_menu::input(&self.filter_input).appearance(false).cleanable(true))),
                 )
                 .into_any_element(),
         )
@@ -4608,9 +4629,10 @@ impl Workspace {
 
         let suggestions = if self.search_mode { self.render_search_history(p, cx) } else { self.render_suggestions(p, cx) };
         let field: AnyElement = if searching {
-            crate::text_menu::input(&self.search).appearance(false).cleanable(true).into_any_element()
+            // (Arabic or Persian typed here: Ctrl+A lit one letter, issue 2015; the rename boxes' way draws the whole selection)
+            crate::rtl::selection(&self.search, rems(0.875), crate::text_menu::input(&self.search).appearance(false).cleanable(true)).into_any_element()
         } else if self.editing_address {
-            crate::text_menu::input(&self.address).appearance(false).into_any_element()
+            crate::rtl::selection(&self.address, rems(0.875), crate::text_menu::input(&self.address).appearance(false)).into_any_element()
         } else {
             self.render_breadcrumb(&loc, p, cx).into_any_element()
         };
@@ -5384,7 +5406,7 @@ impl Workspace {
                     .rounded(theme::RADIUS_SM)
                     .bg(p.hover)
                     .child(Icon::new(L::Search).size(px(14.)).text_color(p.text_secondary))
-                    .child(crate::text_menu::input(&search).appearance(false).cleanable(true)),
+                    .child(crate::rtl::selection(&search, rems(0.875), crate::text_menu::input(&search).appearance(false).cleanable(true))),
             )
             .child(
                 cmd("rb-settings", L::Settings, "Geri Dönüşüm Kutusu ayarları", true)
@@ -5475,6 +5497,14 @@ impl Workspace {
                 .rounded(theme::RADIUS_SM)
                 .hover(|s| s.bg(p.hover))
                 .child(Icon::new(L::ChevronRight).size(px(12.)).text_color(p.text_tertiary))
+                .on_hover({
+                    let dir = dir.clone();
+                    cx.listener(move |this, hovered: &bool, window, cx| {
+                        if *hovered {
+                            this.crumb_hovered(dir.clone(), window, cx);
+                        }
+                    })
+                })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.crumb_menu(dir.clone(), window, cx);
@@ -6016,8 +6046,9 @@ impl Workspace {
         let position = cx.global::<crate::settings::Settings>().recycle_pin_position.unwrap_or(len).min(len);
         let active = self.active_tab().read(cx).location() == &Location::RecycleBin;
         let accent = p.accent;
+        // in the accent like the other pinned items, instead of the muted grey used beside Settings at the bottom
         let item = self.sidebar_item(
-            "sb-recycle".into(), L::Trash, p.text_secondary, t!("Geri Dönüşüm Kutusu").into(),
+            "sb-recycle".into(), L::Trash, p.accent, t!("Geri Dönüşüm Kutusu").into(),
             Location::RecycleBin, active, true, None, p, cx, &["user-trash"],
         );
         div().id("sb-recycle-pin-wrap").flex_shrink_0()
@@ -6212,7 +6243,15 @@ impl Workspace {
         // the open folder is already a selected row of the sidebar (a pinned folder or a drive): the tree draws no second selection
         let mut shown_elsewhere = pinned.iter().any(|f| cur == Location::Path(f.path.clone()));
         let labels = {
-            let named: Vec<(String, &std::path::Path)> = pinned.iter().map(|f| (crate::i18n::td(&f.title), f.path.as_path())).collect();
+            // a pin named after its folder shows the folder's own name from desktop.ini, as the list and Explorer do (#2379; the
+            // cache only: the places' reading filled it on a worker)
+            let named: Vec<(String, &std::path::Path)> = pinned
+                .iter()
+                .map(|f| {
+                    let own = (f.title == rf_core::history::pin_name(&f.path)).then(|| rf_win::localized::label_if_known(&f.path)).flatten();
+                    (own.map_or_else(|| crate::i18n::td(&f.title), |l| l.to_string()), f.path.as_path())
+                })
+                .collect();
             crate::places::pin_labels(&named)
         };
         let mut recycle_item = bin_layout.recycle_in_pinned.then(|| self.pinned_recycle_item(p, cx).into_any_element());
@@ -7254,6 +7293,38 @@ const RAIL_IN_MS: u64 = 130;
 
 /// The width of the sidebar that is coming out of the rail, for how far out it is (0: the rail's own width, 1: the full width;
 /// past 1 while the spring swings, by a few px). Never narrower than the rail.
+impl Workspace {
+    /// One look at the pointer on the rail (`pos`: window coordinates): the full sidebar opens once it has kept within
+    /// `INTENT_SLACK` units of one place for `INTENT_MS` (`rf_win::dock::thin::Intent`, the Dock's rule).
+    fn rail_intent_look(&mut self, pos: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let s = window.scale_factor();
+        let (x, y) = ((f32::from(pos.x) * s) as i32, (f32::from(pos.y) * s) as i32);
+        let slack = (rf_win::dock::thin::INTENT_SLACK * s).round() as i32;
+        if self.rail_intent.inside(rf_win::process_age_ms(), x, y, slack) {
+            self.open_rail_peek(window, cx);
+        }
+    }
+
+    /// The full sidebar comes out over the content.
+    fn open_rail_peek(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.rail_peek[1] {
+            // before the sidebar covers it: a column near the rail's left edge, clear of the icons
+            let s = window.scale_factor();
+            let height = f32::from(window.viewport_size().height);
+            let at = |v: f32| (v * s) as i32;
+            let dark = Palette::for_window(window).dark;
+            // (over glass the screen shows the desktop behind the window, not the window's tint; before a new dialog finishes
+            // presenting, it can show the caller app behind it, issue 851)
+            self.rail_peek_bg = rf_win::window::screen_color(crate::look::window::hwnd_of(window), at(3.), at(110.), at(height - 60.))
+                .filter(|_| self.glass_hwnd == 0)
+                .map(|[r, g, b]| Hsla::from(gpui_kit::rgb(u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b))))
+                .filter(|c| rail_peek_color_matches(*c, dark));
+        }
+        self.rail_peek[0] = true;
+        cx.notify();
+    }
+}
+
 fn rail_peek_width(full: f32, shown: f32) -> f32 {
     (RAIL_W + (full - RAIL_W) * shown).max(RAIL_W)
 }
@@ -7412,6 +7483,13 @@ pub fn edit_in_text_editor(paths: Vec<PathBuf>, editor: String) {
     });
 }
 
+/// VS Code's `code` launcher as the PATH has it (`code.cmd`, `code.exe`, `code.bat`, in that order within each folder): only the PATH's
+/// absolute folders, never the current folder.
+fn code_on_path() -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).filter(|d| d.is_absolute()).find_map(|d| ["code.cmd", "code.exe", "code.bat"].iter().map(|n| d.join(n)).find(|p| p.is_file()))
+}
+
 /// Drop onto a sidebar entry / breadcrumb segment: Explorer rules (same volume = move).
 /// Opens `dir` in the user's editor (`ide` path, else VS Code's `code` launcher).
 pub fn open_in_ide(dir: PathBuf, ide: String) {
@@ -7422,8 +7500,14 @@ pub fn open_in_ide(dir: PathBuf, ide: String) {
             // "automatic": the first of the editors we know that is installed (`rf_win::editors`; looked for here, on this thread)
             match rf_win::editors::installed().first() {
                 Some(editor) => std::process::Command::new(&editor.exe).arg(&dir).spawn(),
-                // none of them: `code` on the PATH, as it always was (a .cmd launcher: through cmd, without a console window)
-                None => std::process::Command::new("cmd").args(["/c", "code", "."]).current_dir(&dir).creation_flags(CREATE_NO_WINDOW).spawn(),
+                // None of them: `code` on the PATH, as it always was. Looked for on the PATH only and started by its full path, with the
+                // folder as an argument: `cmd /c code .` run inside the folder found a `code.cmd` or `code.exe` IN that folder first (cmd
+                // searches the current folder before the PATH), so opening a downloaded folder could run a program it carried
+                // (reported privately).
+                None => match code_on_path() {
+                    Some(code) => std::process::Command::new(code).arg(&dir).creation_flags(CREATE_NO_WINDOW).spawn(),
+                    None => Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no editor found and no `code` on the PATH")),
+                },
             }
         } else {
             std::process::Command::new(&ide).arg(&dir).spawn()
@@ -8366,9 +8450,12 @@ impl Render for Workspace {
                 .child(action("star-no", t!("Bir daha gösterme"), false))
         });
         // one suggestion at a time, when something on screen showed it would help (suggest.rs); never while a copy runs
+        // (something rustyfiles turned on by itself is said first, once, in place of a tip: notices.rs)
         let tip_strip = if self.picker.is_none() {
-            let busy = self.ops.read(cx).running() > 0;
-            crate::suggest::strip(&p, busy, cx)
+            crate::notices::strip(&p, cx).or_else(|| {
+                let busy = self.ops.read(cx).running() > 0;
+                crate::suggest::strip(&p, busy, cx)
+            })
         } else {
             None
         };
@@ -8578,7 +8665,13 @@ impl Render for Workspace {
                 .border_color(p.divider)
                 .child(self.shelf.clone())
         });
-        let pane_shown = self.preview_open && self.compact.is_none() && room_for_preview && self.active_tab().read(cx).location().path().is_some();
+        // (a search started on Home has no folder (`Location::path` is None, issue 377), but its results are files like any other:
+        // the pane shows them too, issue 2351)
+        let previewable = {
+            let loc = self.active_tab().read(cx).location();
+            loc.path().is_some() || matches!(loc, Location::Search { .. })
+        };
+        let pane_shown = self.preview_open && self.compact.is_none() && room_for_preview && previewable;
         // (the toolbar is drawn before this: a change of room draws once more, so its button follows)
         if self.preview_no_room == room_for_preview {
             self.preview_no_room = !room_for_preview;
@@ -8765,6 +8858,15 @@ impl Render for Workspace {
                 });
             }))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+                // With a DirectLook preview on the screen, Ctrl+W closes the preview and keeps the tab; the next one closes the tab
+                // (issue 2292: DirectLook opens without the keyboard, so the key came here and closed the tab behind it)
+                if crate::folder_view::QUICK_LOOK_OPEN.load(std::sync::atomic::Ordering::Relaxed) {
+                    crate::look::ipc::send(crate::look::ipc::Msg::Close, false);
+                    crate::folder_view::QUICK_LOOK_OPEN.store(false, std::sync::atomic::Ordering::Relaxed);
+                    *LOOK_FOLLOWED.lock().unwrap() = None;
+                    cx.notify();
+                    return;
+                }
                 let i = this.active;
                 this.close_tab(i, window, cx)
             }))
@@ -8941,25 +9043,50 @@ impl Render for Workspace {
                             .when(windows_theme && !glass_peek, |d| d.border_r_1().border_color(p.divider))
                             .child(div().h_full().when(glass_peek, |d| d.opacity(0.)).child(s))
                             .child(resize_handle("sidebar-resize", ResizeSidebar, false))
-                            // on the rail, hovering opens the full sidebar over the content
+                            // on the rail, a pointer that RESTS opens the full sidebar over the content: a pointer only passing over
+                            // the rail (on its way from the window's edge to the list, in an Open/Save dialog that starts with the rail)
+                            // opened it and covered the files; the Dock had the same fault and the same cure (5 units, 50 ms)
                             .on_hover(cx.listener(|this, h: &bool, window, cx| {
-                                if this.sidebar_rail && this.rail_peek[0] != *h {
-                                    if *h && !this.rail_peek[1] {
-                                        // before the sidebar covers it: a column near the rail's
-                                        // left edge, clear of the icons
-                                        let s = window.scale_factor();
-                                        let height = f32::from(window.viewport_size().height);
-                                        let at = |v: f32| (v * s) as i32;
-                                        let dark = Palette::for_window(window).dark;
-                                        // (over glass the screen shows the desktop behind the window, not the window's tint;
-                                        // before a new dialog finishes presenting, it can show the caller app behind it, issue 851)
-                                        this.rail_peek_bg = rf_win::window::screen_color(crate::look::window::hwnd_of(window), at(3.), at(110.), at(height - 60.))
-                                            .filter(|_| this.glass_hwnd == 0)
-                                            .map(|[r, g, b]| Hsla::from(gpui_kit::rgb(u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b))))
-                                            .filter(|c| rail_peek_color_matches(*c, dark));
+                                if !this.sidebar_rail {
+                                    return;
+                                }
+                                this.rail_hovering = *h;
+                                this.rail_intent.outside();
+                                if !*h {
+                                    if this.rail_peek[0] {
+                                        this.rail_peek[0] = false;
+                                        cx.notify();
                                     }
-                                    this.rail_peek[0] = *h;
-                                    cx.notify();
+                                    return;
+                                }
+                                if this.rail_peek[0] {
+                                    return;
+                                }
+                                this.rail_intent_look(window.mouse_position(), window, cx);
+                                // (a pointer that stops dead sends no more moves: it is looked at a few times a second while it is on the
+                                // rail and the sidebar is not out yet)
+                                cx.spawn_in(window, async move |this, cx| {
+                                    loop {
+                                        cx.background_executor().timer(std::time::Duration::from_millis(25)).await;
+                                        let go_on = this
+                                            .update_in(cx, |this, window, cx| {
+                                                if !this.sidebar_rail || !this.rail_hovering || this.rail_peek[0] {
+                                                    return false;
+                                                }
+                                                this.rail_intent_look(window.mouse_position(), window, cx);
+                                                !this.rail_peek[0]
+                                            })
+                                            .unwrap_or(false);
+                                        if !go_on {
+                                            break;
+                                        }
+                                    }
+                                })
+                                .detach();
+                            }))
+                            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
+                                if this.sidebar_rail && this.rail_hovering && !this.rail_peek[0] {
+                                    this.rail_intent_look(ev.position, window, cx);
                                 }
                             }))
                             // drawn after the list and the preview, so it lies over them

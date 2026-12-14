@@ -957,8 +957,66 @@ unsafe extern "system" fn worker_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
     unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
 }
 
+/// The program a running process file belongs to, when it is one of the live wallpaper programs that look for the desktop's `WorkerW`:
+/// Wallpaper Engine's player (`wallpaper32.exe`, `wallpaper64.exe`) and Lively (its main program and its players all begin with
+/// `lively`). Compared without case; anything else is `None`.
+pub fn wallpaper_app_of(exe_name: &str) -> Option<&'static str> {
+    let e = exe_name.to_ascii_lowercase();
+    if e == "wallpaper32.exe" || e == "wallpaper64.exe" {
+        Some("Wallpaper Engine")
+    } else if e.starts_with("lively") && e.ends_with(".exe") {
+        Some("Lively")
+    } else {
+        None
+    }
+}
+
+/// The first live wallpaper program (see [`wallpaper_app_of`]) running in this session, by a process snapshot (a few ms; not for the
+/// UI thread).
+pub fn wallpaper_app_running() -> Option<&'static str> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
+    use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+    let session = |pid: u32| {
+        let mut s = 0u32;
+        // SAFETY: `s` is a valid out-pointer.
+        unsafe { ProcessIdToSessionId(pid, &mut s) }.is_ok().then_some(s)
+    };
+    let ours = session(unsafe { GetCurrentProcessId() })?;
+    let mut found = None;
+    // SAFETY: the snapshot handle is used and closed here; `e.dwSize` is set as the API asks.
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+        let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(snap, &mut e).is_ok();
+        while more && found.is_none() {
+            let len = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(e.szExeFile.len());
+            if let Some(app) = wallpaper_app_of(&String::from_utf16_lossy(&e.szExeFile[..len]))
+                && session(e.th32ProcessID) == Some(ours)
+            {
+                found = Some(app);
+            }
+            more = Process32NextW(snap, &mut e).is_ok();
+        }
+        let _ = CloseHandle(snap);
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_live_wallpaper_programs_are_known_by_their_files() {
+        assert_eq!(super::wallpaper_app_of("wallpaper64.exe"), Some("Wallpaper Engine"));
+        assert_eq!(super::wallpaper_app_of("Wallpaper32.EXE"), Some("Wallpaper Engine"));
+        assert_eq!(super::wallpaper_app_of("Lively.exe"), Some("Lively"));
+        assert_eq!(super::wallpaper_app_of("Lively.PlayerWebView2.exe"), Some("Lively"));
+        // the Steam UI of Wallpaper Engine and unrelated names are not players
+        assert_eq!(super::wallpaper_app_of("wallpaperui.exe"), None);
+        assert_eq!(super::wallpaper_app_of("wallpaper64.dll"), None);
+        assert_eq!(super::wallpaper_app_of("explorer.exe"), None);
+    }
+
     use super::*;
 
     #[test]

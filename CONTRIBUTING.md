@@ -38,6 +38,10 @@ Working with an AI coding tool? Point it at [AGENTS.md](AGENTS.md) first: the sa
 - **One change per pull request.** Small and focused PRs are reviewed and merged fastest; a PR that
   does three things usually waits for the slowest of them.
 - **Say what was wrong and how you tried the fix**, with a picture for anything visible.
+- **Please try it yourself before you send it**, as far as you can: run the build, do what the issue
+  describes, and show us the result (a screenshot, or a short GIF for anything that moves). A change
+  we have seen working is reviewed and merged much sooner. If you could not try it (no Windows 10 at
+  hand, no second monitor), just say so.
 - **New settings are off by default** unless the change fixes something, and each has a switch of its
   own in Settings.
 - **Commit titles:** short and plain English, under 72 characters.

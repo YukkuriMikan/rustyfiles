@@ -215,6 +215,10 @@ impl HideWorld for RealWorld {
         crate::dock::system::give_back_edge();
     }
 
+    fn taskbar_autohides(&mut self) -> Option<bool> {
+        crate::taskbar_autohide::get()
+    }
+
     fn explorer_keeps_bands(&mut self) -> bool {
         // (a message to Explorer: asked at most twice a second, the edge is looked at more often than that)
         let now = std::time::Instant::now();

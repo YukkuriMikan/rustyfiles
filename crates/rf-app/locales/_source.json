@@ -18710,22 +18710,11 @@
   "en": "Seasonal"
  },
  {
-  "id": "b0d8f967",
-  "key": "Yılbaşı süsleri açık",
-  "tr": "Yılbaşı süsleri açık",
-  "en": "New Year's decorations are on"
- },
- {
-  "id": "a52c0f25",
-  "key": "Dock'un adalarında kar, arama kutularında buz var. İstersen Ayarlar › Genel › Sezonsal'dan kapatabilirsin.",
-  "tr": "Dock'un adalarında kar, arama kutularında buz var. İstersen Ayarlar › Genel › Sezonsal'dan kapatabilirsin.",
-  "en": "Snow on the Dock's islands, ice on the search fields. You can turn them off in Settings › General › Seasonal."
- },
- {
   "id": "87627701",
   "key": "Süsleri kapat",
   "tr": "Süsleri kapat",
-  "en": "Turn off"
+  "en": "Turn off",
+  "note": "Button in a notice: switches off the feature the notice is about (the New Year's decorations, running in the background). Not the PC."
  },
  {
   "id": "47619b06",
@@ -18954,5 +18943,295 @@
   "key": "invalid SFTP address",
   "tr": "invalid SFTP address",
   "en": "invalid SFTP address"
+ },
+ {
+  "id": "29388166",
+  "key": "Masaüstünde kısayol oluştur",
+  "tr": "Masaüstünde kısayol oluştur",
+  "en": "Create desktop shortcut"
+ },
+ {
+  "id": "20d7b7f3",
+  "key": "Arka planı kapat",
+  "tr": "Arka planı kapat",
+  "en": "Turn off",
+  "note": "Button in a notice: switches off the feature the notice is about (the New Year's decorations, running in the background). Not the PC."
+ },
+ {
+  "id": "0ba00915",
+  "key": "Desteği kapat",
+  "tr": "Desteği kapat",
+  "en": "Turn it off",
+  "note": "Button in a notice: switches off live wallpaper support. Not the PC."
+ },
+ {
+  "id": "17a4394d",
+  "key": "Yönetici yardımcısı için bir güvenlik güncellemesi var. Güncellemek için Windows bir kez izin soracak.",
+  "tr": "Yönetici yardımcısı için bir güvenlik güncellemesi var. Güncellemek için Windows bir kez izin soracak.",
+  "en": "There is a security update for the administrator helper. Windows asks once to update it."
+ },
+ {
+  "id": "333aa96e",
+  "key": "Yardımcıyı kapat",
+  "tr": "Yardımcıyı kapat",
+  "en": "Turn the helper off"
+ },
+ {
+  "id": "ae423813",
+  "key": "Yılbaşı süsleri açık: Dock'ta kar, arama kutularında buz. Ayarlar › Genel › Sezonsal'dan kapatabilirsin.",
+  "tr": "Yılbaşı süsleri açık: Dock'ta kar, arama kutularında buz. Ayarlar › Genel › Sezonsal'dan kapatabilirsin.",
+  "en": "New Year's decorations are on: snow on the Dock, ice on the search fields. You can turn them off in Settings › General › Seasonal."
+ },
+ {
+  "id": "b7922dfd",
+  "key": "rustyfiles artık pencere kapanınca arka planda hazır bekliyor, böylece klasörler birkaç kat hızlı açılıyor. Bildirim alanında simgesi durur.",
+  "tr": "rustyfiles artık pencere kapanınca arka planda hazır bekliyor, böylece klasörler birkaç kat hızlı açılıyor. Bildirim alanında simgesi durur.",
+  "en": "rustyfiles now stays ready in the background when its window closes, so folders open several times faster. Its icon stays in the notification area."
+ },
+ {
+  "id": "7ded94d3",
+  "key": "Canlı duvar kâğıdı programı çalıştığı için canlı duvar kâğıdı desteği açıldı: duvar kâğıdı simgelerin arkasında görünür.",
+  "tr": "Canlı duvar kâğıdı programı çalıştığı için canlı duvar kâğıdı desteği açıldı: duvar kâğıdı simgelerin arkasında görünür.",
+  "en": "Live wallpaper support was turned on because a live wallpaper program is running: its wallpaper shows behind the icons."
+ },
+ {
+  "id": "2444b918",
+  "key": "Terminal: bölünmüş paneller, dosya ağacı, HyperGlass ve Zed temaları",
+  "tr": "Terminal: bölünmüş paneller, dosya ağacı, HyperGlass ve Zed temaları",
+  "en": "Terminal: split panes, a file tree, HyperGlass and Zed themes"
+ },
+ {
+  "id": "65436334",
+  "key": "inalterm'de aç",
+  "tr": "inalterm'de aç",
+  "en": "Open in inalterm"
+ },
+ {
+  "id": "416ac717",
+  "key": "Bu bilgisayardaki bütün hesapların masaüstünde. Herkes için kalıcı olarak silinecek; Windows yönetici izni isteyecek.",
+  "tr": "Bu bilgisayardaki bütün hesapların masaüstünde. Herkes için kalıcı olarak silinecek; Windows yönetici izni isteyecek.",
+  "en": "On the desktop of every account on this PC. It will be deleted for everyone, for good; Windows will ask for administrator permission."
+ },
+ {
+  "id": "964ee8a1",
+  "key": "Bu bilgisayardaki bütün hesapların masaüstünde. Herkes için Geri Dönüşüm Kutusu'na taşınacak; Windows yönetici izni isteyecek.",
+  "tr": "Bu bilgisayardaki bütün hesapların masaüstünde. Herkes için Geri Dönüşüm Kutusu'na taşınacak; Windows yönetici izni isteyecek.",
+  "en": "On the desktop of every account on this PC. It will be moved to the Recycle Bin for everyone; Windows will ask for administrator permission."
+ },
+ {
+  "id": "111dad69",
+  "key": "Herkes için silinsin mi?",
+  "tr": "Herkes için silinsin mi?",
+  "en": "Delete for everyone?"
+ },
+ {
+  "id": "299a4127",
+  "key": "Herkes için sil",
+  "tr": "Herkes için sil",
+  "en": "Delete for everyone"
+ },
+ {
+  "id": "07591739",
+  "key": "Silinmedi: Windows'un yönetici izni verilmedi",
+  "tr": "Silinmedi: Windows'un yönetici izni verilmedi",
+  "en": "Not deleted: Windows' administrator permission was not given"
+ },
+ {
+  "id": "6fd7badd",
+  "key": "Ortak masaüstündeki bazı öğeler silinemedi",
+  "tr": "Ortak masaüstündeki bazı öğeler silinemedi",
+  "en": "Some items of the Public Desktop could not be deleted"
+ },
+ {
+  "id": "c5a08756",
+  "key": "HyperIsland (deneysel)",
+  "tr": "HyperIsland (deneysel)",
+  "en": "HyperIsland (experimental)"
+ },
+ {
+  "id": "62d7d1fb",
+  "key": "Ses, parlaklık, kulaklık, şarj, klavye dili ya da bir USB sürücü değişince orta ada yukarı doğru büyüyüp bunu kısa bir süre gösterir. Tıklayınca ayrıntılar açılır, çift tıklayınca ötekilere geçer.",
+  "tr": "Ses, parlaklık, kulaklık, şarj, klavye dili ya da bir USB sürücü değişince orta ada yukarı doğru büyüyüp bunu kısa bir süre gösterir. Tıklayınca ayrıntılar açılır, çift tıklayınca ötekilere geçer.",
+  "en": "When the volume, the brightness, a headset, the charger, the keyboard language or a USB drive changes, the middle island grows upwards and shows it for a moment. Click it for details; double-click to switch between them."
+ },
+ {
+  "id": "e4959a05",
+  "key": "Bu bağlantı açılsın mı?",
+  "tr": "Bu bağlantı açılsın mı?",
+  "en": "Open this link?"
+ },
+ {
+  "id": "d3e3d9b8",
+  "key": "Bu bağlantı bir web sayfası değil. Açılınca bir program başlayabilir ya da başka bir bilgisayardaki bir klasöre bağlanılabilir:",
+  "tr": "Bu bağlantı bir web sayfası değil. Açılınca bir program başlayabilir ya da başka bir bilgisayardaki bir klasöre bağlanılabilir:",
+  "en": "This link is not a web page. Opening it can start a program or connect to a folder on another computer:"
+ },
+ {
+  "id": "6ad73ecb",
+  "key": "Ctrl+tekerlek yalnızca kaydırsın",
+  "tr": "Ctrl+tekerlek yalnızca kaydırsın",
+  "en": "Ctrl+wheel only scrolls"
+ },
+ {
+  "id": "1df8ec1d",
+  "key": "Açıkken Ctrl basılıyken de tekerlek ve dokunmatik yüzey listeyi kaydırır; Ctrl+tıklamayla seçerken görünüm değişmez.",
+  "tr": "Açıkken Ctrl basılıyken de tekerlek ve dokunmatik yüzey listeyi kaydırır; Ctrl+tıklamayla seçerken görünüm değişmez.",
+  "en": "On: with Ctrl held the wheel and the touchpad still scroll the list, so selecting with Ctrl+click does not change the view."
+ },
+ {
+  "id": "693bcb19",
+  "key": "Git alt menüsü (depo başlat, klonla)",
+  "tr": "Git alt menüsü (depo başlat, klonla)",
+  "en": "Git submenu (initialize, clone a repository)"
+ },
+ {
+  "id": "2512ce68",
+  "key": "rustyfiles nasıl çalışsın",
+  "tr": "rustyfiles nasıl çalışsın",
+  "en": "How rustyfiles runs"
+ },
+ {
+  "id": "5ef4cf82",
+  "key": "Explorer'ın yanında",
+  "tr": "Explorer'ın yanında",
+  "en": "Beside Explorer"
+ },
+ {
+  "id": "298bb25c",
+  "key": "Explorer'ın yerine",
+  "tr": "Explorer'ın yerine",
+  "en": "Instead of Explorer"
+ },
+ {
+  "id": "2788e767",
+  "key": "Explorer'ın yerine, Dock'la",
+  "tr": "Explorer'ın yerine, Dock'la",
+  "en": "Instead of Explorer, with the Dock"
+ },
+ {
+  "id": "66f7cde5",
+  "key": "Windows kabuğu (deneysel)",
+  "tr": "Windows kabuğu (deneysel)",
+  "en": "As the Windows shell (experimental)"
+ },
+ {
+  "id": "ab76380c",
+  "key": "rustyfiles bir uygulama gibi açılır; klasörler, Win+E ve Windows'un görev çubuğu Explorer'da kalır.",
+  "tr": "rustyfiles bir uygulama gibi açılır; klasörler, Win+E ve Windows'un görev çubuğu Explorer'da kalır.",
+  "en": "rustyfiles opens like any app; folders, Win+E and Windows' taskbar stay with Explorer."
+ },
+ {
+  "id": "e55cbed8",
+  "key": "Klasörler ve Win+E rustyfiles'ta açılır; Windows'un görev çubuğu ve masaüstü kalır. rustyfiles Windows'la başlar ve arka planda bekler.",
+  "tr": "Klasörler ve Win+E rustyfiles'ta açılır; Windows'un görev çubuğu ve masaüstü kalır. rustyfiles Windows'la başlar ve arka planda bekler.",
+  "en": "Folders and Win+E open in rustyfiles; Windows' taskbar and desktop stay. rustyfiles starts with Windows and waits in the background."
+ },
+ {
+  "id": "29d26c9d",
+  "key": "Klasörler ve Win+E rustyfiles'ta açılır; Windows'un görev çubuğu yerine rustyfiles'ın Dock'u, Başlat'ı ve masaüstü gelir. Explorer arkada çalışmaya devam eder.",
+  "tr": "Klasörler ve Win+E rustyfiles'ta açılır; Windows'un görev çubuğu yerine rustyfiles'ın Dock'u, Başlat'ı ve masaüstü gelir. Explorer arkada çalışmaya devam eder.",
+  "en": "Folders and Win+E open in rustyfiles, and rustyfiles' Dock, Start and desktop take the place of Windows' taskbar. Explorer keeps running underneath."
+ },
+ {
+  "id": "fb67d3f7",
+  "key": "Oturum açınca Explorer hiç başlamaz; masaüstü, Dock, Başlat ve klasörler rustyfiles'tan gelir.",
+  "tr": "Oturum açınca Explorer hiç başlamaz; masaüstü, Dock, Başlat ve klasörler rustyfiles'tan gelir.",
+  "en": "Explorer does not start at sign-in; the desktop, Dock, Start and folders come from rustyfiles."
+ },
+ {
+  "id": "3d5b3d3a",
+  "key": "Anahtarlarınız (Başlangıç ve Dock ve kabuk sayfalarında) bu modlardan birine uymuyor. Bir mod seçmek onları birlikte değiştirir.",
+  "tr": "Anahtarlarınız (Başlangıç ve Dock ve kabuk sayfalarında) bu modlardan birine uymuyor. Bir mod seçmek onları birlikte değiştirir.",
+  "en": "Your switches (on the Start and Dock and shell pages) don't match one of these modes. Choosing a mode sets them together."
+ },
+ {
+  "id": "22be6178",
+  "key": "Bir sonraki oturum açışında Explorer geri gelir. O zamana kadar Dock açık kalır, çünkü şu an Explorer çalışmıyor ve Dock olmadan görev çubuğu olmazdı; sonra Dock ve kabuk sayfasından kapatabilirsiniz.",
+  "tr": "Bir sonraki oturum açışında Explorer geri gelir. O zamana kadar Dock açık kalır, çünkü şu an Explorer çalışmıyor ve Dock olmadan görev çubuğu olmazdı; sonra Dock ve kabuk sayfasından kapatabilirsiniz.",
+  "en": "Explorer comes back at the next sign-in. Until then the Dock stays on: Explorer is not running now, and without the Dock there would be no taskbar. You can turn it off on the Dock and shell page afterwards."
+ },
+ {
+  "id": "4fd1a50b",
+  "key": "Özel",
+  "tr": "Özel",
+  "en": "Custom"
+ },
+ {
+  "id": "ac19d258",
+  "key": "Yılbaşı süsleri hazır: Dock'ta kar, arama kutularında buz. Açmak ister misin?",
+  "tr": "Yılbaşı süsleri hazır: Dock'ta kar, arama kutularında buz. Açmak ister misin?",
+  "en": "New Year's decorations are ready: snow on the Dock, ice on the search fields. Turn them on?"
+ },
+ {
+  "id": "19ba2161",
+  "key": "Süsleri aç",
+  "tr": "Süsleri aç",
+  "en": "Turn them on"
+ },
+ {
+  "id": "b3da94e7",
+  "key": "Yalnızca uygulama",
+  "tr": "Yalnızca uygulama",
+  "en": "Just the app"
+ },
+ {
+  "id": "31e2a9df",
+  "key": "Klasörler ve Win+E rustyfiles'ta",
+  "tr": "Klasörler ve Win+E rustyfiles'ta",
+  "en": "Folders and Win+E in rustyfiles"
+ },
+ {
+  "id": "2211df2d",
+  "key": "Ayrıca Dock, Başlat ve masaüstü",
+  "tr": "Ayrıca Dock, Başlat ve masaüstü",
+  "en": "Plus the Dock, Start and desktop"
+ },
+ {
+  "id": "e68f011d",
+  "key": "Explorer hiç başlamaz",
+  "tr": "Explorer hiç başlamaz",
+  "en": "Explorer doesn't start"
+ },
+ {
+  "id": "fc0601e9",
+  "key": "Anahtarlar bir moda uymuyor",
+  "tr": "Anahtarlar bir moda uymuyor",
+  "en": "The switches match no mode"
+ },
+ {
+  "id": "caba98b1",
+  "key": "Bu kısayol bir klasörü göstermiyor: kenar çubuğuna yalnızca klasörler sabitlenebilir.",
+  "tr": "Bu kısayol bir klasörü göstermiyor: kenar çubuğuna yalnızca klasörler sabitlenebilir.",
+  "en": "This shortcut doesn't point at a folder: only folders can be pinned to the sidebar."
+ },
+ {
+  "id": "9308e44f",
+  "key": "Başka yerden açılan klasörler",
+  "tr": "Başka yerden açılan klasörler",
+  "en": "Folders opened from elsewhere"
+ },
+ {
+  "id": "6391aa62",
+  "key": "Win+E, masaüstü, Explorer'ın yerine açılan klasörler ve diğer programlar: açık pencerede yeni bir sekmede ya da kendi penceresinde açılır.",
+  "tr": "Win+E, masaüstü, Explorer'ın yerine açılan klasörler ve diğer programlar: açık pencerede yeni bir sekmede ya da kendi penceresinde açılır.",
+  "en": "Win+E, the desktop, folders opened in place of Explorer and other programs: they open in a new tab of the open window, or in a window of their own."
+ },
+ {
+  "id": "1208ad41",
+  "key": "Büyütülmüş pencerede tek çubuk",
+  "tr": "Büyütülmüş pencerede tek çubuk",
+  "en": "One bar while a window is maximized"
+ },
+ {
+  "id": "3b7db618",
+  "key": "Her zaman tek çubuk",
+  "tr": "Her zaman tek çubuk",
+  "en": "Always one bar"
+ },
+ {
+  "id": "73e85597",
+  "key": "Tek çubukta üç ada, ekranın tüm genişliğinde tek bir çubukta birleşir: yalnızca bir pencere büyütülmüşken ya da her zaman. Çubuğun görünüşü \"Büyütülmüş pencerede dock arka planı\" seçiminden gelir. \"Pencereler dock'un altına girmesin\" açıkken çalışır; tam ekranda ve otomatik gizlenince yine gizlenir.",
+  "tr": "Tek çubukta üç ada, ekranın tüm genişliğinde tek bir çubukta birleşir: yalnızca bir pencere büyütülmüşken ya da her zaman. Çubuğun görünüşü \"Büyütülmüş pencerede dock arka planı\" seçiminden gelir. \"Pencereler dock'un altına girmesin\" açıkken çalışır; tam ekranda ve otomatik gizlenince yine gizlenir.",
+  "en": "With one bar, the three islands join into one bar across the whole screen: only while a window is maximized, or always. How the bar looks comes from \"Dock backdrop when maximized\". It works while \"Keep windows from going under the dock\" is on, and still hides in full screen and when auto-hidden."
  }
 ]

@@ -32,6 +32,7 @@ pub mod monitors;
 pub mod regnotify;
 pub mod registry;
 pub mod render;
+pub mod shared_delete;
 pub mod showdesktop;
 pub mod themewall;
 pub mod wallcache;

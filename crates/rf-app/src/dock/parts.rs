@@ -390,8 +390,9 @@ mod tests {
         // the process holds after it
         let baseline = toml::Table::try_from(Settings::parse_lenient_pub(text).unwrap()).unwrap();
         let mine = toml::Table::try_from(Settings::parse_migrated(text).unwrap()).unwrap();
-        // (`adaptive_offered` is another migration's own change, not part of this story)
-        let mut changed: Vec<&str> = mine.iter().filter(|(k, v)| baseline.get(k.as_str()) != Some(*v) && k.as_str() != "adaptive_offered").map(|(k, _)| k.as_str()).collect();
+        // (`adaptive_offered` and `background_offered` are other migrations' own changes, not part of this story)
+        let mut changed: Vec<&str> =
+            mine.iter().filter(|(k, v)| baseline.get(k.as_str()) != Some(*v) && !["adaptive_offered", "background_offered"].contains(&k.as_str())).map(|(k, _)| k.as_str()).collect();
         changed.sort_unstable();
         let mut expect: Vec<&str> = Part::ALL.iter().map(|p| p.field()).chain(["dock_one_switch"]).collect();
         expect.sort_unstable();

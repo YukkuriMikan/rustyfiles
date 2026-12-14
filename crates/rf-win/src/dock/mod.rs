@@ -88,6 +88,7 @@ pub mod empty_spot;
 pub mod fullscreen;
 pub mod gaps;
 pub mod grow;
+pub mod hyperisland;
 pub mod grow_panels;
 pub mod hit;
 pub mod hover;

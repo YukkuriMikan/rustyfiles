@@ -528,6 +528,16 @@ pub(crate) fn clear_affinity(hwnd: isize) {
     }
 }
 
+/// Lifts a leftover capture exclusion from a window that has no glass now: a popup opened without glass (the Dock's solid look) kept the
+/// flag its earlier glass gave it when the engine no longer held it, and was missing from screen sharing (issue 2125, measured by
+/// svqeh: 0x11 on Start with no glass attached). A window still registered with [`exclude_from_capture`] gets it again with the next
+/// glass, as before.
+pub fn lift_leftover_exclusion(hwnd: isize) {
+    if hwnd != 0 && !matches!(state(hwnd), GlassState::Starting | GlassState::Running) {
+        clear_affinity(hwnd);
+    }
+}
+
 /// Lifts the registered windows' exclusion once no window has glass any more.
 fn lift_extras_if_idle() {
     if !any_active() {
@@ -676,6 +686,8 @@ pub fn attach_with(hwnd: isize, opts: GlassOptions) -> bool {
         }
     }
     let affinity = capture_mode() == CaptureMode::Affinity && !is_revealing();
+    // (issue 2125: which window takes glass, and so leaves screen capture, could only be guessed from the outside)
+    log::debug!("glass: window {hwnd:#x} attached (hidden from capture: {affinity})");
     if affinity && let Err(e) = set_affinity(hwnd, true) {
         return fail_now(format!("the window cannot be excluded from screen capture: {e}"));
     }
@@ -862,6 +874,7 @@ pub fn exclude_from_capture(hwnd: isize, on: bool) {
         return;
     }
     if on {
+        log::debug!("glass: window {hwnd:#x} kept out of capture while glass runs (a popup of ours)");
         {
             // menus come and go all day without glass ever being on: do not let their handles pile up
             let mut e = extras();

@@ -187,10 +187,22 @@ fn svg(bytes: &[u8], max_side: u32) -> anyhow::Result<Decoded> {
     svg_sized(bytes, max_side, false)
 }
 
+/// usvg's options for an SVG file that comes from anywhere: an `<image href>` may only carry its picture inside the file
+/// (`data:`). usvg's default opens whatever path the href names, so showing a folder with an SVG in it made rustyfiles read
+/// any local file, or connect to another computer's share and offer the user's sign-in there (reported privately). Icon packs
+/// were already drawn this way (`icon_theme.rs`).
+pub(crate) fn svg_options<'a>() -> resvg::usvg::Options<'a> {
+    use resvg::usvg;
+    usvg::Options {
+        image_href_resolver: usvg::ImageHrefResolver { resolve_data: usvg::ImageHrefResolver::default_data_resolver(), resolve_string: Box::new(|_, _| None) },
+        ..usvg::Options::default()
+    }
+}
+
 /// `exact`: the converter asked for this longest side, so a small drawing is drawn that big too (the viewer stops at 1024).
 fn svg_sized(bytes: &[u8], max_side: u32, exact: bool) -> anyhow::Result<Decoded> {
     use resvg::{tiny_skia, usvg};
-    let mut opt = usvg::Options::default();
+    let mut opt = svg_options();
     // sistem yazı tipleri yalnız metin içeren SVG'de gerekir; yüklemesi pahalı, bir kez yapılır
     if bytes.windows(5).any(|w| w == b"<text") {
         static FONTS: std::sync::OnceLock<std::sync::Arc<usvg::fontdb::Database>> = std::sync::OnceLock::new();
@@ -207,9 +219,12 @@ fn svg_sized(bytes: &[u8], max_side: u32, exact: bool) -> anyhow::Result<Decoded
     let (w, h) = (size.width().max(1.0), size.height().max(1.0));
     // küçük SVG'ler net görünsün diye en az 1024 piksele büyütülür
     let target = max_side.min(4096).max(1) as f32;
-    let s = (if exact && max_side < u32::MAX { target } else { target.min(w.max(h).max(1024.0)) } / w.max(h)).max(0.01);
-    let (pw, ph) = ((w * s).ceil() as u32, (h * s).ceil() as u32);
-    let mut pix = tiny_skia::Pixmap::new(pw.max(1), ph.max(1)).ok_or_else(|| anyhow!("svg size"))?;
+    let s = if exact && max_side < u32::MAX { target } else { target.min(w.max(h).max(1024.0)) } / w.max(h);
+    // (no floor on the scale: one of 0.01 drew a drawing that declares 2,000,000 px as 20,000 × 20,000, 1.6 GB for a
+    // thumbnail; the longest side is never more than the 4096 asked for at most)
+    let side = |v: f32| ((v * s).ceil() as u32).clamp(1, 4096);
+    let (pw, ph) = (side(w), side(h));
+    let mut pix = tiny_skia::Pixmap::new(pw, ph).ok_or_else(|| anyhow!("svg size"))?;
     resvg::render(&tree, tiny_skia::Transform::from_scale(s, s), &mut pix.as_mut());
     // tiny-skia önceden çarpılmış RGBA verir: düz alfaya çevir
     let mut data = pix.take();
@@ -451,7 +466,7 @@ pub fn dimensions(path: &Path) -> Option<(u32, u32)> {
     }
     if ext == "svg" || ext == "svgz" {
         let bytes = std::fs::read(path).ok()?;
-        let tree = resvg::usvg::Tree::from_data(&bytes, &resvg::usvg::Options::default()).ok()?;
+        let tree = resvg::usvg::Tree::from_data(&bytes, &svg_options()).ok()?;
         return Some((tree.size().width().round() as u32, tree.size().height().round() as u32));
     }
     // (issue 1318: read from the file's own header; without Windows' JPEG XL codec the WIC reading below fails and DirectLook's
@@ -700,6 +715,42 @@ fn decode_full_with_orientation(
 
 #[cfg(test)]
 mod tests {
+    /// An SVG's `<image href>` naming a file on the disk draws nothing: only pictures inside the file are drawn.
+    #[test]
+    fn an_svg_does_not_draw_a_file_its_image_names() {
+        let dir = std::env::temp_dir().join(format!("rf-svg-href-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("red.png");
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 0, 0, 255])).save(&png).unwrap();
+        let href = png.display().to_string().replace('&', "&amp;");
+        let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><image width="8" height="8" href="{href}"/></svg>"#);
+        let d = super::svg_sized(svg.as_bytes(), 16, true).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(d.frames[0].0.data.chunks_exact(4).all(|p| p[3] == 0), "the file's pixels were drawn");
+        // (a picture inside the file still is)
+        let mut data = Vec::new();
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 0, 0, 255])).write_to(&mut std::io::Cursor::new(&mut data), image::ImageFormat::Png).unwrap();
+        let b64: String = data
+            .chunks(3)
+            .flat_map(|c| {
+                const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+                let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+                (0..4).map(move |i| if i <= c.len() { A[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' })
+            })
+            .collect();
+        let inline = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><image width="8" height="8" href="data:image/png;base64,{b64}"/></svg>"#);
+        let d = super::svg_sized(inline.as_bytes(), 16, true).unwrap();
+        assert!(d.frames[0].0.data.chunks_exact(4).any(|p| p[3] == 255));
+    }
+
+    /// A drawing that declares a huge size is drawn no bigger than asked.
+    #[test]
+    fn a_huge_svg_is_drawn_at_the_size_asked() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="2000000" height="2000000"><rect width="100%" height="100%" fill="red"/></svg>"#;
+        let d = super::svg_sized(svg.as_bytes(), 256, false).unwrap();
+        assert!(d.frames[0].0.width <= 256 && d.frames[0].0.height <= 256, "{}x{}", d.frames[0].0.width, d.frames[0].0.height);
+    }
+
     /// Issue 1318: a JPEG XL file's size comes from its own header, so DirectLook fits the window to it even where Windows has no
     /// JPEG XL codec (the picture then came from a thumbnail handler and the window stayed at 800 × 600).
     #[test]

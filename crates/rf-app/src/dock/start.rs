@@ -122,6 +122,23 @@ enum AppMenuItem {
     Location,
     /// Out of the folder it is in (issue 88).
     OutOfFolder,
+    /// A shortcut on the user's desktop, for a packaged app too (it has no file of its own to drag: Claude, reported on Discord on
+    /// 2026-12-13).
+    DesktopShortcut,
+}
+
+/// Where the shortcuts made for packaged apps are kept (`startdrag::link_for`): made once, read after that, made again if gone.
+pub(super) fn app_link_cache() -> PathBuf {
+    std::env::temp_dir().join("rustyfiles-app-links")
+}
+
+/// `<dir>\<name>.lnk`, or `<name> (2).lnk` and so on when that is taken: a new shortcut never replaces a file. Reads the disk.
+fn free_link_path(dir: &std::path::Path, name: &str) -> PathBuf {
+    let first = dir.join(format!("{name}.lnk"));
+    if !first.exists() {
+        return first;
+    }
+    (2..1000).map(|n| dir.join(format!("{name} ({n}).lnk"))).find(|p| !p.exists()).unwrap_or(first)
 }
 
 impl AppMenu {
@@ -134,6 +151,7 @@ impl AppMenu {
         if self.location.is_some() {
             v.push(AppMenuItem::Location);
         }
+        v.push(AppMenuItem::DesktopShortcut);
         v
     }
 }
@@ -962,6 +980,22 @@ impl StartView {
         self.run_then_close(crate::shellless::start_failure_text, move || startapps::launch_as_admin(&app), cx);
     }
 
+    /// Puts a shortcut of `app` on the user's desktop, under a free name: a copy of the Start menu's shortcut for a classic app, one made
+    /// from its AppsFolder item for a packaged app (`startdrag::link_for`). The panel stays open; the desktop shows the new icon.
+    fn desktop_shortcut(app: AppEntry) {
+        std::thread::spawn(move || {
+            let made = rf_win::sta::call(Duration::from_secs(15), move || {
+                let link = rf_win::dock::startdrag::link_for(&app, &app_link_cache())?;
+                let desktop = rf_win::desktop::items::user_desktop_dir()?;
+                let to = free_link_path(&desktop, &rf_win::dock::startdrag::link_file_name(&app.name, &app.id));
+                std::fs::copy(&link, &to).ok().map(|_| to)
+            });
+            if made.flatten().is_none() {
+                log::warn!("start: no desktop shortcut could be made for an app");
+            }
+        });
+    }
+
     fn show_app_location(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         if !self.live() {
             return;
@@ -1103,6 +1137,7 @@ impl StartView {
                     self.show_app_location(p, cx);
                 }
             }
+            AppMenuItem::DesktopShortcut => Self::desktop_shortcut(m.app),
         }
         self.quiet();
         cx.notify();
@@ -1989,6 +2024,7 @@ impl StartView {
                 AppMenuItem::Admin => (L::ShieldCheck, t!("Yönetici olarak çalıştır")),
                 AppMenuItem::Location => (L::FolderOpen, t!("Dosya konumunu aç")),
                 AppMenuItem::OutOfFolder => (L::LogOut, t!("Klasörden çıkar")),
+                AppMenuItem::DesktopShortcut => (L::Link, t!("Masaüstünde kısayol oluştur")),
             };
             let menu_w = fit_w(&items.iter().map(|&it| label_of(it).1).collect::<Vec<_>>(), MENU_W);
             let h = items.len() as f32 * MENU_ROW + 12.0;
@@ -2210,11 +2246,11 @@ mod tests {
 
     #[test]
     fn the_app_menu_offers_the_folder_only_when_the_shell_found_a_program() {
-        assert_eq!(menu(None).items(), [AppMenuItem::Pin, AppMenuItem::Admin]);
-        assert_eq!(menu(Some(r"C:\Windows\mspaint.exe")).items(), [AppMenuItem::Pin, AppMenuItem::Admin, AppMenuItem::Location]);
+        assert_eq!(menu(None).items(), [AppMenuItem::Pin, AppMenuItem::Admin, AppMenuItem::DesktopShortcut]);
+        assert_eq!(menu(Some(r"C:\Windows\mspaint.exe")).items(), [AppMenuItem::Pin, AppMenuItem::Admin, AppMenuItem::Location, AppMenuItem::DesktopShortcut]);
         let mut m = menu(None);
         m.in_folder = true;
-        assert_eq!(m.items(), [AppMenuItem::Pin, AppMenuItem::OutOfFolder, AppMenuItem::Admin], "an app in a folder can be taken out");
+        assert_eq!(m.items(), [AppMenuItem::Pin, AppMenuItem::OutOfFolder, AppMenuItem::Admin, AppMenuItem::DesktopShortcut], "an app in a folder can be taken out");
     }
 
     #[test]

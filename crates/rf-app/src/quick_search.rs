@@ -32,6 +32,9 @@ pub const LAUNCH_ARG: &str = "--quick-search";
 
 const WIDTH: f32 = 680.;
 const ROW_H: f32 = 46.;
+/// How tall the list grows at most before it scrolls, in rows: what the default numbers of results need (4 apps, 7 files,
+/// 3 bookmarks and the web row: 15 rows, and about two more for the section titles), so only a raised number of files scrolls.
+const LIST_ROWS: f32 = 17.;
 /// What a match on an app's program file name is worth less than the same match on its display name.
 const FILE_NAME_MATCH: i32 = 60;
 /// A run command's rank: under an app whose own name is exactly the query (1000), above every other app.
@@ -1491,7 +1494,7 @@ impl QuickSearch {
                 let name = file_name(path);
                 let e = rf_core::Entry::new(&name, if *dir { rf_core::EntryKind::Dir } else { rf_core::EntryKind::File }, 0, 0, 0, 0);
                 let parent = path.parent().map(Path::to_path_buf).unwrap_or_default();
-                self.images.update(cx, |c, cx| c.icon(&parent, &e, cx))
+                self.images.update(cx, |c, cx| c.icon_sized(&parent, &e, crate::image_cache::ICON_PX, cx))
             }
             _ => None,
         };
@@ -1657,7 +1660,9 @@ impl Render for QuickSearch {
         let max_h = self.max_h;
         // what is left for the list under the search box, the notes and the key hints
         let notes = if self.index_building || self.index_off { 26. } else { 0. };
-        let list_max = (max_h - 61. - 31. - notes).max(ROW_H * 2.);
+        // (at most LIST_ROWS rows tall, then it scrolls: with the number of files raised to 60 the window grew to most of the
+        // screen's height, issue 2287)
+        let list_max = (max_h - 61. - 31. - notes).min(ROW_H * LIST_ROWS).max(ROW_H * 2.);
         if std::mem::take(&mut self.reveal) {
             self.scroll.scroll_to_item(selected_child);
         }

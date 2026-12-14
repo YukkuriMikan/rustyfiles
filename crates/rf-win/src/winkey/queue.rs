@@ -20,7 +20,7 @@ pub enum Posted {
     /// The layer lost track of the chord (it stood down or was switched off in the middle of one, the hook was installed again, or
     /// the queue overflowed): the switcher, if one is open, is to be closed.
     Lost,
-    /// A chord of ours (Win+E, Win+D, Win+R, Win+Shift+S) was pressed and its key was taken.
+    /// A chord of ours (Win+E, Win+D, Win+R, Win+I, Win+Shift+S) was pressed and its key was taken.
     WinCombo(Combo),
 }
 
@@ -35,6 +35,9 @@ const CODE_COMBO_EMOJI: u32 = 15;
 const CODE_COMBO_CLIPBOARD: u32 = 16;
 /// Win+R: Windows' Run dialog (issue 1075).
 const CODE_COMBO_RUN: u32 = 17;
+const CODE_COMBO_LAYOUT: u32 = 18;
+/// Win+I: Windows Settings (issue 2279).
+const CODE_COMBO_SETTINGS: u32 = 19;
 const CODE_CHORD: u32 = 0x20;
 
 fn effect_code(e: Effect) -> u32 {
@@ -79,6 +82,8 @@ impl Posted {
             Posted::WinCombo(Combo::InputPanel(View::Emoji)) => CODE_COMBO_EMOJI,
             Posted::WinCombo(Combo::InputPanel(View::Clipboard)) => CODE_COMBO_CLIPBOARD,
             Posted::WinCombo(Combo::App(n)) => CODE_COMBO_APP + u32::from(n.min(8)),
+            Posted::WinCombo(Combo::NextLayout) => CODE_COMBO_LAYOUT,
+            Posted::WinCombo(Combo::Settings) => CODE_COMBO_SETTINGS,
             Posted::Chord { effect, seq } => (u32::from(seq) << 16) | (CODE_CHORD + effect_code(effect)),
         }
     }
@@ -90,6 +95,8 @@ impl Posted {
             CODE_COMBO_EXPLORER => Some(Posted::WinCombo(Combo::Explorer)),
             CODE_COMBO_DESKTOP => Some(Posted::WinCombo(Combo::Desktop)),
             CODE_COMBO_RUN => Some(Posted::WinCombo(Combo::Run)),
+            CODE_COMBO_LAYOUT => Some(Posted::WinCombo(Combo::NextLayout)),
+            CODE_COMBO_SETTINGS => Some(Posted::WinCombo(Combo::Settings)),
             CODE_COMBO_SNIP => Some(Posted::WinCombo(Combo::Snip)),
             CODE_COMBO_EMOJI => Some(Posted::WinCombo(Combo::InputPanel(View::Emoji))),
             CODE_COMBO_CLIPBOARD => Some(Posted::WinCombo(Combo::InputPanel(View::Clipboard))),
@@ -190,6 +197,10 @@ mod tests {
         assert_eq!(Posted::decode(Posted::WinCombo(Combo::Run).encode()), Some(Posted::WinCombo(Combo::Run)));
         assert!(Posted::WinCombo(Combo::Run).encode() < CODE_CHORD, "Run stays below the chords' codes");
         assert_eq!(Posted::decode(Posted::WinCombo(Combo::Snip).encode()), Some(Posted::WinCombo(Combo::Snip)));
+        assert_eq!(Posted::decode(Posted::WinCombo(Combo::NextLayout).encode()), Some(Posted::WinCombo(Combo::NextLayout)));
+        assert!(Posted::WinCombo(Combo::NextLayout).encode() < CODE_CHORD, "the layout key stays below the chords' codes");
+        assert_eq!(Posted::decode(Posted::WinCombo(Combo::Settings).encode()), Some(Posted::WinCombo(Combo::Settings)));
+        assert!(Posted::WinCombo(Combo::Settings).encode() < CODE_CHORD, "Win+I stays below the chords' codes");
         for view in [View::Emoji, View::Clipboard] {
             let p = Posted::WinCombo(Combo::InputPanel(view));
             assert_eq!(Posted::decode(p.encode()), Some(p));

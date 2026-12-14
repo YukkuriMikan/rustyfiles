@@ -132,6 +132,10 @@ fn is_run_dialog_path(path: &Path) -> bool {
 /// which other programs rewrite: 360 Total Security points it at its own program and renames its `DelegateExecute`, after which the
 /// chooser never appeared from rustyfiles while it still did from Explorer (issue 1147, found by the reporter).
 pub fn open(path: &Path) -> anyhow::Result<()> {
+    // Windows Settings is kept suspended until the shell resumes it, which no Explorer does (issue 2279)
+    if let Some(family) = path.to_str().and_then(crate::plm::family_of_link) {
+        crate::plm::after_launch(family);
+    }
     // Issue 1075: `shell:::{2559a1f3-...}` (Start button menu's Run row) and `Run.lnk` both hand off to Explorer's taskbar and
     // silently do nothing when Explorer is not the shell; open RunFileDlg directly instead.
     if !crate::shell_switch::explorer_is_shell() && is_run_dialog_path(path) {

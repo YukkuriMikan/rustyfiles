@@ -948,8 +948,17 @@ impl<'a> Extractor<'a> {
     fn file(&mut self, rel: &Path, display: &str, r: &mut dyn Read, mtime: Option<SystemTime>) -> Result<()> {
         self.check_cancel()?;
         if !self.only.wants(rel) {
-            // read past it: some readers (solid 7z) expect each member to be consumed
-            io::copy(r, &mut io::sink()).with_context(|| crate::tr::tr("Arşiv girdisi okunamadı: {display}").replace("{display}", &display.to_string()))?;
+            // Read past it in chunks. Some readers expect each member to be consumed.
+            // WHY (issue 1951): one copy to the sink never asked about cancel. Copying
+            // one member out of a solid archive could decode a huge skipped member
+            // first and both cancel buttons looked dead for all of it.
+            loop {
+                self.check_cancel()?;
+                let k = r.read(&mut self.buf).with_context(|| crate::tr::tr("Arşiv girdisi okunamadı: {display}").replace("{display}", &display.to_string()))?;
+                if k == 0 {
+                    break;
+                }
+            }
             return Ok(());
         }
         let wanted = self.dest.join(self.unlinked(rel, false)?);

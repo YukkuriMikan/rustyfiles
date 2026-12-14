@@ -82,6 +82,8 @@ pub struct DiskUsageView {
     started: std::time::Instant,
     /// The folders the mouse's Back button came up from, the last one first: its Forward button goes down them again (issue 1495).
     ahead: Vec<u32>,
+    /// The folder that was shown when F5 started a new scan: shown again when the new tree arrives (issue 2172).
+    reopen: Option<PathBuf>,
     _poll: Option<Task<()>>,
 }
 
@@ -105,10 +107,32 @@ impl DiskUsageView {
             cells: None,
             started: std::time::Instant::now(),
             ahead: Vec::new(),
+            reopen: None,
             _poll: None,
         };
         this.poll(cx);
         this
+    }
+
+    /// F5 in the analysis: the folder is measured again (issue 2172: F5 did nothing here), and the folder on screen is shown again
+    /// once the new tree is there. A scan still running is dropped, which stops it.
+    pub fn rescan(&mut self, cx: &mut Context<Self>) {
+        if self.scan.is_some() {
+            return;
+        }
+        self.reopen = self.tree.as_ref().map(|t| t.path(self.cur));
+        self.scan = Some(DiskScan::start_with(self.root.clone(), crate::admin_helper::fast_tree));
+        self.tree = None;
+        self.progress = (0, 0);
+        self.cur = 0;
+        self.kids.clear();
+        self.selected = None;
+        self.hover = None;
+        self.cells = None;
+        self.ahead.clear();
+        self.started = std::time::Instant::now();
+        self.poll(cx);
+        cx.notify();
     }
 
     pub fn root(&self) -> &std::path::Path {
@@ -125,9 +149,10 @@ impl DiskUsageView {
                     let Some(scan) = &v.scan else { return true };
                     v.progress = scan.progress();
                     if let Some(t) = scan.take() {
+                        // (after F5, the folder that was on screen, if it is still there)
+                        v.cur = v.reopen.take().and_then(|p| t.find(&p)).unwrap_or(0);
                         v.tree = Some(Arc::new(t));
                         v.scan = None;
-                        v.cur = 0;
                         v.refresh_kids();
                         cx.notify();
                         return true;

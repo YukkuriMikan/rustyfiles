@@ -236,7 +236,10 @@ pub fn islands_on_edge(work: Rect, scale: f32, widths: Widths, side_height: f32,
 /// `apps_left`: the middle island stands right beside the left one instead of in the middle of the edge (the bottom edge only; issue 2004).
 pub fn islands_sized_on_edge(work: Rect, scale: f32, side_scale: f32, widths: Widths, side_tall: bool, edge: DockEdge, apps_left: bool) -> Islands {
     let side_base = if edge == DockEdge::Right && side_tall { MIDDLE_HEIGHT } else { SIDE_HEIGHT };
-    let layout = islands_sized_cross(edge_axes(work, edge), scale, side_scale, widths, side_tall, side_base, apps_left && edge == DockEdge::Bottom);
+    // A vertical dock's side columns are as wide as their OWN size makes them, not at least the middle island: smaller side islands
+    // kept the dock's width and only their text got smaller (cheyckit on Discord, 2026-12-13).
+    let at_least_middle = side_tall && edge != DockEdge::Right;
+    let layout = islands_sized_cross(edge_axes(work, edge), scale, side_scale, widths, at_least_middle, side_base, apps_left && edge == DockEdge::Bottom);
     Islands {
         left: edge_axes(layout.left, edge),
         middle: edge_axes(layout.middle, edge),
@@ -708,9 +711,11 @@ mod tests {
         assert_eq!(right_edge.right.height(), px(120.0, 1.25));
         assert!(right_edge.left.bottom + px(MIN_GAP, 0.75) <= right_edge.middle.top);
         assert!(right_edge.middle.bottom + px(MIN_GAP, 0.75) <= right_edge.right.top);
+        // smaller side islands are narrower columns, at their own size, still against the edge
         let right_smaller_sides = islands_sized_on_edge(work, 1.25, 0.75, Widths { left: 120.0, middle: 400.0, right: 120.0 }, true, DockEdge::Right, false);
-        assert_eq!(right_smaller_sides.left.width(), px(MIDDLE_HEIGHT, 1.25));
-        assert_eq!(right_smaller_sides.right.width(), px(MIDDLE_HEIGHT, 1.25));
+        assert_eq!(right_smaller_sides.left.width(), px(MIDDLE_HEIGHT, 0.75));
+        assert_eq!(right_smaller_sides.right.width(), px(MIDDLE_HEIGHT, 0.75));
+        assert_eq!(right_smaller_sides.left.right, right_smaller_sides.middle.right);
         // secondary monitor (offset, narrower): side islands scale independently and never overlap the middle
         let secondary = Rect::new(1920, 0, 1920 + 1366, 768);
         let sec = islands_sized(secondary, 0.85, 1.25, Widths { left: 260.0, middle: 500.0, right: 120.0 }, false);

@@ -89,6 +89,7 @@ mod settings_nav;
 mod settings_related;
 mod spring_load;
 mod suggest;
+mod notices;
 mod settings_view;
 mod share;
 mod taskbar_preview;
@@ -105,6 +106,7 @@ mod properties_view;
 mod quick_commands;
 mod quick_search;
 mod quicklook;
+mod run_mode;
 mod run_names;
 mod settings_rows;
 mod search_kinds;
@@ -165,6 +167,37 @@ fn on_primary(want: Size<Pixels>, cx: &App) -> Bounds<Pixels> {
     }
 }
 
+/// Where a new main window goes while others are open: on the display of the active one (else the last one opened), maximized when
+/// it is, else at its size one step down and right, as Explorer does. Issue 2339: it opened at 1280 x 800 on the main display.
+fn like_open_window(cx: &mut App) -> Option<(WindowBounds, Option<DisplayId>)> {
+    let mains = workspace::main_windows(cx);
+    let from = cx.active_window().filter(|w| mains.iter().any(|m| m.window_id() == w.window_id())).or_else(|| mains.last().copied())?;
+    let (bounds, display) = from.update(cx, |_, window, cx| (window.window_bounds(), window.display(cx))).ok()?;
+    let area = display.as_ref().map(|d| d.visible_bounds());
+    Some((next_window_bounds(bounds, area), display.map(|d| d.id())))
+}
+
+/// The cascade step of [`like_open_window`].
+const CASCADE: f32 = 32.;
+
+fn next_window_bounds(of: WindowBounds, area: Option<Bounds<Pixels>>) -> WindowBounds {
+    let step = |b: Bounds<Pixels>| {
+        let next = Bounds::new(b.origin + point(px(CASCADE), px(CASCADE)), b.size);
+        match area {
+            // past the free area's right or bottom edge: back to its top left corner, as a cascade does
+            Some(a) if next.origin.x + next.size.width > a.origin.x + a.size.width || next.origin.y + next.size.height > a.origin.y + a.size.height => {
+                fit_window_bounds(b.size, Some(a.origin), a)
+            }
+            _ => next,
+        }
+    };
+    match of {
+        // (its restore size steps too, for when it is restored)
+        WindowBounds::Maximized(b) => WindowBounds::Maximized(step(b)),
+        WindowBounds::Windowed(b) | WindowBounds::Fullscreen(b) => WindowBounds::Windowed(step(b)),
+    }
+}
+
 fn fit_window_bounds(size: Size<Pixels>, origin: Option<Point<Pixels>>, area: Bounds<Pixels>) -> Bounds<Pixels> {
     let size = gpui_kit::size(size.width.min(area.size.width), size.height.min(area.size.height));
     let center = area.center() - point(size.width / 2., size.height / 2.);
@@ -174,8 +207,21 @@ fn fit_window_bounds(size: Size<Pixels>, origin: Option<Point<Pixels>>, area: Bo
 
 #[cfg(test)]
 mod placement_tests {
-    use super::fit_window_bounds;
-    use gpui_kit::{Bounds, point, px, size};
+    use super::{fit_window_bounds, next_window_bounds};
+    use gpui_kit::{Bounds, WindowBounds, point, px, size};
+
+    #[test]
+    fn a_new_window_takes_the_open_ones_state_one_step_down() {
+        let area = Bounds::new(point(px(1920.), px(0.)), size(px(1920.), px(1040.)));
+        let b = Bounds::new(point(px(2000.), px(100.)), size(px(1000.), px(700.)));
+        let stepped = Bounds::new(point(px(2032.), px(132.)), b.size);
+        // maximized stays maximized, on that display
+        assert_eq!(next_window_bounds(WindowBounds::Maximized(b), Some(area)), WindowBounds::Maximized(stepped));
+        assert_eq!(next_window_bounds(WindowBounds::Windowed(b), Some(area)), WindowBounds::Windowed(stepped));
+        // a step past the bottom right starts again at the top left of the free area
+        let low = Bounds::new(point(px(2800.), px(330.)), b.size);
+        assert_eq!(next_window_bounds(WindowBounds::Windowed(low), Some(area)), WindowBounds::Windowed(Bounds::new(area.origin, b.size)));
+    }
 
     #[test]
     fn restores_negative_coordinates_and_centers_on_the_fallback_screen() {
@@ -462,8 +508,8 @@ fn open_main_window_handle(
     let (bounds, display_id) = match bounds {
         Some(bounds) => (bounds, None),
         None => {
-            let restored = if workspace::any_main_window(cx) { None } else { restored_bounds(cx) };
-            restored.unwrap_or_else(|| (WindowBounds::Windowed(on_primary(size(px(1280.), px(800.)), cx)), None))
+            let placed = if workspace::any_main_window(cx) { like_open_window(cx) } else { restored_bounds(cx) };
+            placed.unwrap_or_else(|| (WindowBounds::Windowed(on_primary(size(px(1280.), px(800.)), cx)), None))
         }
     };
     let options = WindowOptions {
@@ -703,6 +749,12 @@ pub(crate) fn start_mark(step: &str) {
 }
 
 pub fn main() {
+    // `--delete-shared-desktop <path>...`: the elevated copy that deletes items of the Public Desktop after Windows' administrator
+    // prompt, and nothing else: before the wait for an older copy and every other start-up step (see rf_win::desktop::shared_delete)
+    if std::env::args().nth(1).as_deref() == Some(rf_win::desktop::shared_delete::ARG) {
+        let rest: Vec<String> = std::env::args().skip(2).collect();
+        std::process::exit(rf_win::desktop::shared_delete::helper_main(&rest));
+    }
     start_mark("main");
     shell::timing::mark("main");
     wait_for_the_old_one();
@@ -930,6 +982,15 @@ pub fn main() {
                 // Explorer opens folders through the verb we took over: what we just handed it may
                 // come straight back. Never ping-pong; a path is then shown here (with its error).
                 rf_win::handover::trace("main: not a folder for us (or a namespace we do not list): to Explorer unless it just came from there");
+                // A place of the shell (Control Panel, Fonts) goes through Explorer's own verb, which never comes back here
+                // (issue 2273: handed over as `explorer.exe ::{CLSID}`, it came back through our verb and the guard dropped it)
+                if rf_win::default_fm::is_shell_place(&arg) {
+                    rf_win::explorer_catch::quiet_for(std::time::Duration::from_secs(5));
+                    if rf_win::default_fm::open_place_in_explorer(&arg) {
+                        rf_win::handover::trace("main: a place of the shell, opened by Explorer's own verb; this process ends");
+                        return;
+                    }
+                }
                 if !rf_win::default_fm::forwarded_recently(&arg) {
                     rf_win::default_fm::note_forward(&arg);
                     rf_win::handover::trace("main: handed to Explorer, this process ends");
@@ -1183,6 +1244,10 @@ pub fn main() {
         settings::apply_component_theme(cx);
         settings::prewarm_icon_pack(cx);
         cx.set_global(tags::load());
+        // (the file manager alone tidies the tags: the dock process has its own copy of them, and one writer is enough)
+        if !background::DOCK_PROCESS.load(std::sync::atomic::Ordering::Relaxed) {
+            tags::prune_gone(cx);
+        }
         let ops = cx.new(status_center::Ops::new);
         // the Status Center flyout is its own Acrylic window, opened/closed with `open`
         cx.observe(&ops, |ops, cx| {
@@ -1336,8 +1401,8 @@ pub fn main() {
             organizer::init(cx);
             // Ferry (off until the user turns it on): only the main process listens
             ferry::init(cx);
-            // the season's decorations say once that they are on, and where they are turned off
-            seasonal::notice_once(cx);
+            // an administrator helper older than this build is updated through a notice (admin_helper::OUTDATED)
+            cx.background_spawn(async { crate::admin_helper::check_version() }).detach();
         }
         // GPUI would quit by itself when the last window closes (QuitMode::Default on Windows):
         // that cut running copies in half and makes background mode impossible. We decide.

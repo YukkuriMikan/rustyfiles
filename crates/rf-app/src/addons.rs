@@ -40,6 +40,9 @@ pub struct AddonInfo {
     /// by hand in the browser until it is in the stores; Settings puts the folder ready ([`install_extension`]).
     #[serde(default)]
     pub extension: Option<FileRef>,
+    /// New and still settling (inalterm): the Add-ons page puts the "Experimental" pill next to its name.
+    #[serde(default)]
+    pub experimental: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -80,11 +83,21 @@ pub(crate) fn dir_of(id: &str) -> Option<PathBuf> {
     (!id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')).then(|| root().map(|r| r.join(id))).flatten()
 }
 
+/// Whether a version from the list may become a folder name: dotted numbers and letters (`1.2.0`, `0.3.0-beta.1`), nothing that
+/// climbs out of the add-on's folder. The id was checked from the start (`dir_of`), the version was joined as it came, so a list
+/// with `..\..` in it could have made the installer empty or replace another folder (reported privately).
+pub(crate) fn valid_version(v: &str) -> bool {
+    !v.is_empty()
+        && v.len() <= 64
+        && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_')
+        && v.split('.').all(|part| !part.is_empty())
+}
+
 /// The version of `id` that is installed, if one is.
 pub fn installed(id: &str) -> Option<Installed> {
     let d = dir_of(id)?;
     let i: Installed = serde_json::from_slice(&std::fs::read(d.join("installed.json")).ok()?).ok()?;
-    d.join(&i.version).join(&i.exe).is_file().then_some(i)
+    (valid_version(&i.version) && !i.exe.contains(['/', '\\', ':']) && d.join(&i.version).join(&i.exe).is_file()).then_some(i)
 }
 
 /// The folder name of an add-on's browser extension, beside its version folders.
@@ -375,6 +388,9 @@ fn download_within(body_limit: std::time::Duration, url: &str, to: &Path, total:
 /// `installed.json`, remove the older versions. Blocking.
 pub fn install(info: &AddonInfo, progress: &dyn Fn(u64, u64), cancelled: &dyn Fn() -> bool) -> Result<Installed, String> {
     let file = info.file().ok_or_else(|| format!("no {} build of {}", arch(), info.name))?;
+    if !valid_version(&info.version) {
+        return Err(format!("the list names a version that is no plain version: {:?}", info.version));
+    }
     let dir = dir_of(&info.id).ok_or("no folder for add-ons")?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let zip = dir.join(".download.zip");
@@ -446,7 +462,29 @@ pub static CHANGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64:
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_plain_versions_become_folder_names() {
+        for ok in ["1.2.0", "0.3.0-beta.1", "2026_12"] {
+            assert!(super::valid_version(ok), "{ok}");
+        }
+        for bad in ["", "..", "../x", r"..\..\x", "1..2", ".hidden", "1.2.", r"C:\x", "a/b", "1.2.0 "] {
+            assert!(!super::valid_version(bad), "{bad:?}");
+        }
+        assert!(!super::valid_version(&"9".repeat(65)), "a name of any length");
+    }
+
     use super::*;
+
+    #[test]
+    fn experimental_is_read_and_off_by_default() {
+        let m: Manifest = serde_json::from_str(
+            r#"{"addons":[{"id":"a","name":"A","version":"1.0.0","license":"MIT","source":"s"},
+                          {"id":"b","name":"B","version":"0.1.0","license":"MIT","source":"s","experimental":true}]}"#,
+        )
+        .unwrap();
+        assert!(!m.addons[0].experimental, "an add-on that does not say so is not experimental");
+        assert!(m.addons[1].experimental);
+    }
 
     #[test]
     fn versions_compare_as_numbers() {
@@ -642,7 +680,7 @@ mod tests {
         let zip = tmp.join("demo.zip");
         rf_archive::compress(&[src.join("demo.exe")], &zip, rf_archive::Format::Zip, 5, &mut |_| {}, &|| false).unwrap();
         let sha: String = Sha256::digest(std::fs::read(&zip).unwrap()).iter().map(|b| format!("{b:02x}")).collect();
-        let mut info = AddonInfo { id: "demo".into(), name: "Demo".into(), version: "0.1.0".into(), license: "MIT".into(), source: String::new(), extension: None, files: Default::default() };
+        let mut info = AddonInfo { id: "demo".into(), name: "Demo".into(), version: "0.1.0".into(), license: "MIT".into(), source: String::new(), extension: None, files: Default::default(), experimental: false };
         info.files.insert(arch().into(), FileRef { url: zip.display().to_string(), sha256: "00".into(), size: 0 });
         let err = install(&info, &|_, _| {}, &|| false).unwrap_err();
         assert!(err.contains("SHA-256"), "{err}");

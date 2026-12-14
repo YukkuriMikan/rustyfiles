@@ -1348,9 +1348,20 @@ pub fn archive_progress_pub(t: &Tracker) -> impl FnMut(rf_archive::Progress) + '
     archive_progress(t)
 }
 
+/// Holds archive work while the card is paused. Cancel ends the hold at once so the
+/// archive engine sees it on its next check. WHY (issue 1951): archive work never read
+/// the paused flag. The card said paused while extraction ran on. Cancel pressed in
+/// that state had no visible effect until the work chose to stop by itself.
+fn wait_while_paused(paused: &AtomicBool, cancel: &AtomicBool) {
+    while paused.load(Ordering::Relaxed) && !cancel.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// Archive progress (bytes) → tracker units (permille, fits u32).
 fn archive_progress(t: &Tracker) -> impl FnMut(rf_archive::Progress) + '_ {
     move |p: rf_archive::Progress| {
+        wait_while_paused(&t.paused, &t.cancel);
         let total = p.total_bytes.max(1);
         let done = (p.done_bytes.min(total) * 1000 / total) as u32;
         // the bytes too, for a speed in MB/s
@@ -2492,6 +2503,21 @@ mod tests {
         assert!(o.cancelled(3).is_none());
         assert!(o.ops[2].cancel.load(Ordering::Relaxed));
         assert!(o.cancelled(99).is_none());
+    }
+
+    #[test]
+    fn cancel_breaks_the_archive_pause_hold() {
+        use super::wait_while_paused;
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicBool;
+        let paused = Arc::new(AtomicBool::new(true));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (p, c) = (paused.clone(), cancel.clone());
+        let held = std::thread::spawn(move || wait_while_paused(&p, &c));
+        std::thread::sleep(Duration::from_millis(120));
+        assert!(!held.is_finished());
+        cancel.store(true, Ordering::Relaxed);
+        held.join().unwrap();
     }
 
     #[test]

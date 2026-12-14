@@ -290,11 +290,110 @@ impl DesktopView {
 
     pub(super) fn delete_selection(&mut self, permanent: bool, window: &mut Window, cx: &mut Context<Self>) {
         let ids = self.selection_ids();
-        if ids.is_empty() || self.renaming.is_some() || !self.may_change(&ids, cx) {
+        if ids.is_empty() || self.renaming.is_some() {
             return;
         }
-        let paths = self.paths_of(&ids);
-        self.delete_paths(paths, permanent, window, cx);
+        // (an item the model no longer knows is not ours to change)
+        let origins: Vec<Origin> = ids.iter().map(|i| self.item(i).map_or(Origin::Virtual(rf_core::desktop::virtuals::VirtualKind::ThisPc), |it| it.origin)).collect();
+        match policy::delete_items(self.read_only(), self.is_scratch(), &origins) {
+            Err(why) => self.refuse(why, cx),
+            Ok(false) => {
+                let paths = self.paths_of(&ids);
+                self.delete_paths(paths, permanent, window, cx);
+            }
+            Ok(true) => {
+                let (shared, own): (Vec<PathBuf>, Vec<PathBuf>) = self.paths_of(&ids).into_iter().partition(|p| self.under_public(std::slice::from_ref(p)));
+                self.delete_shared(shared, own, permanent, window, cx);
+            }
+        }
+    }
+
+    /// Items of the Public Desktop (with the user's own `own` selected beside them): every account on the PC has them and only an
+    /// administrator may delete them. With the administrator switch on, the helper deletes them after its own question and Windows asks
+    /// nothing (`admin_helper::delete_shared`); without it (or with an older helper), [`Self::ask_shared`].
+    fn delete_shared(&mut self, shared: Vec<PathBuf>, own: Vec<PathBuf>, permanent: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !crate::admin_helper::ON.load(std::sync::atomic::Ordering::Relaxed) {
+            return self.ask_shared(shared, own, permanent, window, cx);
+        }
+        // (the user's own items go the usual way, with their own question)
+        self.delete_paths(own, permanent, window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let paths = shared.clone();
+            let out = cx.background_spawn(async move { crate::admin_helper::delete_shared(&paths) }).await;
+            log::info!("shared desktop: helper delete {out:?}");
+            use crate::admin_helper::SharedDelete;
+            match out {
+                SharedDelete::Done | SharedDelete::Declined => {}
+                SharedDelete::Failed => {
+                    let _ = this.update(cx, |v, cx| v.say(t!("Ortak masaüstündeki bazı öğeler silinemedi"), cx));
+                }
+                SharedDelete::Unavailable => {
+                    let _ = this.update_in(cx, |v, window, cx| v.ask_shared(shared, Vec::new(), permanent, window, cx));
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// The way without the helper: the user is always asked, whatever "Confirm before deleting" says, and Windows asks for an
+    /// administrator next. With Explorer running, Windows' own copy engine moves them to the Recycle Bin (and asks for the rights
+    /// itself); without it (rustyfiles as the shell, where that engine never finishes) an elevated copy of rustyfiles deletes them for
+    /// good (`rf_win::desktop::shared_delete`), and the question says so. The user's own items go the usual way after the same answer.
+    fn ask_shared(&mut self, shared: Vec<PathBuf>, own: Vec<PathBuf>, permanent: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let to_bin = rf_win::engine_guard::shell_present();
+        let what = if shared.len() == 1 { format!("\"{}\"", rf_core::history::display_name(&shared[0])) } else { crate::i18n::items(shared.len()) };
+        let how = if to_bin {
+            t!("Bu bilgisayardaki bütün hesapların masaüstünde. Herkes için Geri Dönüşüm Kutusu'na taşınacak; Windows yönetici izni isteyecek.")
+        } else {
+            t!("Bu bilgisayardaki bütün hesapların masaüstünde. Herkes için kalıcı olarak silinecek; Windows yönetici izni isteyecek.")
+        };
+        let msg = format!("{what}: {how}");
+        let this = cx.entity().downgrade();
+        crate::prompt::show(
+            t!("Herkes için silinsin mi?"),
+            Some(msg),
+            None,
+            vec![
+                crate::prompt::Button::new(t!("Herkes için sil"), crate::prompt::Kind::Danger, move |_, _, cx| {
+                    if !own.is_empty() {
+                        let permanent = permanent || !cx.global::<crate::settings::Settings>().delete_to_bin;
+                        crate::status_center::delete(cx, own.clone(), permanent);
+                    }
+                    let (shared, this) = (shared.clone(), this.clone());
+                    cx.spawn(async move |cx| {
+                        use rf_win::desktop::shared_delete::Outcome;
+                        let out = cx
+                            .background_spawn(async move {
+                                if !to_bin {
+                                    return rf_win::desktop::shared_delete::delete_elevated(&shared);
+                                }
+                                match rf_win::fileops::delete(&shared, false) {
+                                    Ok(true) => Outcome::Done,
+                                    // (Windows' administrator question was answered no, or the engine's own window cancelled)
+                                    Ok(false) => Outcome::Declined,
+                                    Err(e) => {
+                                        log::warn!("shared desktop: the move to the Recycle Bin failed: {e:#}");
+                                        Outcome::Failed
+                                    }
+                                }
+                            })
+                            .await;
+                        log::info!("shared desktop: delete {out:?} (to the bin: {to_bin})");
+                        let text = match out {
+                            Outcome::Done => return,
+                            Outcome::Declined => t!("Silinmedi: Windows'un yönetici izni verilmedi"),
+                            Outcome::Failed => t!("Ortak masaüstündeki bazı öğeler silinemedi"),
+                        };
+                        let _ = this.update(cx, |v, cx| v.say(text, cx));
+                    })
+                    .detach();
+                    Ok(())
+                }),
+                crate::prompt::Button::cancel(),
+            ],
+            window,
+            cx,
+        );
     }
 
     /// Asks first, per Settings -> "Confirm before deleting", then hands the paths to the Status Center's delete (which records the

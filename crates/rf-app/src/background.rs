@@ -192,3 +192,4 @@ pub fn op_finished(ops: &Entity<Ops>, id: u64, cx: &mut App) {
     };
     rf_win::tray::notify(head, &body);
 }
+

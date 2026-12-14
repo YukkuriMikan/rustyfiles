@@ -228,7 +228,9 @@ impl SwitcherView {
         if self.closing {
             return;
         }
-        self.popup = Some(PopupGlass::start_panel(self.hwnd, self.dark));
+        // (the Dock panels' way: with the Dock's "Solid background" there is no glass, so no capture exclusion either; with glass on
+        // Windows 10 every capture leaves the switcher out, and NVIDIA's desktop recording stopped at each Alt+Tab, issue 2249)
+        self.popup = Some(PopupGlass::start_dock_panel(self.hwnd, self.dark));
         self._watch = Some(glass_watch::watch(cx, |this: &mut Self| this.popup.as_mut()));
         self.show_pictures();
         window.focus(&self.focus, cx);

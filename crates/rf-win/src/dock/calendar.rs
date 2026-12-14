@@ -20,12 +20,69 @@
 pub const MIN_YEAR: i32 = 1900;
 pub const MAX_YEAR: i32 = 2100;
 
-/// The language of the names. Anything but Turkish and Spanish is English.
+/// The language of the names: this module's own tables for Turkish, English and Spanish, and for any other language of the app the
+/// names Windows has for it (`Locale`, a locale name such as "ru" or "pt-BR"), read once and kept. Issue 2350: with a Russian
+/// interface the months and weekdays stayed in English.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lang {
     Tr,
     En,
     Es,
+    Locale(&'static str),
+}
+
+/// The names Windows has for a locale: months (nominative), weekdays and their shortest forms, Monday first.
+struct LocaleNames {
+    months: [&'static str; 12],
+    days: [&'static str; 7],
+    short: [&'static str; 7],
+}
+
+/// The names of `locale`, read from Windows once per locale (they are leaked: one small set per language the app is shown in).
+/// `None` when Windows does not know the locale; the English table is used then.
+fn locale_names(locale: &'static str) -> Option<&'static LocaleNames> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static KEPT: OnceLock<Mutex<HashMap<&'static str, Option<&'static LocaleNames>>>> = OnceLock::new();
+    let mut kept = KEPT.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    *kept.entry(locale).or_insert_with(|| read_locale_names(locale).map(|n| &*Box::leak(Box::new(n))))
+}
+
+fn read_locale_names(locale: &str) -> Option<LocaleNames> {
+    use windows::Win32::Globalization::{GetLocaleInfoEx, LOCALE_SABBREVDAYNAME1, LOCALE_SDAYNAME1, LOCALE_SMONTHNAME1, LOCALE_SSHORTESTDAYNAME1};
+    let name: Vec<u16> = locale.encode_utf16().chain(std::iter::once(0)).collect();
+    let read = |what: u32| -> Option<&'static str> {
+        let mut buf = [0u16; 80];
+        let n = unsafe { GetLocaleInfoEx(windows::core::PCWSTR(name.as_ptr()), what, Some(&mut buf)) };
+        let text = String::from_utf16_lossy(&buf[..(n.max(1) as usize - 1).min(buf.len())]);
+        (n > 1).then(|| &*Box::leak(capital(&text).into_boxed_str()))
+    };
+    // (LOCALE_SMONTHNAME1..12 and LOCALE_SDAYNAME1..7 follow each other; day 1 is Monday)
+    let months: Vec<&'static str> = (0..12).map(|i| read(LOCALE_SMONTHNAME1 + i)).collect::<Option<_>>()?;
+    let days: Vec<&'static str> = (0..7).map(|i| read(LOCALE_SDAYNAME1 + i)).collect::<Option<_>>()?;
+    let short: Vec<&'static str> = (0..7).map(|i| read(LOCALE_SSHORTESTDAYNAME1 + i).or_else(|| read(LOCALE_SABBREVDAYNAME1 + i))).collect::<Option<_>>()?;
+    Some(LocaleNames { months: months.try_into().ok()?, days: days.try_into().ok()?, short: short.try_into().ok()? })
+}
+
+/// The word with its first letter in capitals (Windows gives Russian months and days in lower case; the panel shows them alone).
+fn capital(word: &str) -> String {
+    let mut c = word.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
+/// Today's long date in a locale's own words and order, as Windows writes it with the weekday in front ("воскресенье, 13 декабря
+/// 2026"): the month takes the form the language uses inside a date (Russian's genitive), which a name from a table would not.
+fn locale_long_date(d: Date, locale: &str) -> Option<String> {
+    use windows::Win32::Foundation::SYSTEMTIME;
+    use windows::Win32::Globalization::{ENUM_DATE_FORMATS_FLAGS, GetDateFormatEx};
+    let name: Vec<u16> = locale.encode_utf16().chain(std::iter::once(0)).collect();
+    let format: Vec<u16> = "dddd, d MMMM yyyy".encode_utf16().chain(std::iter::once(0)).collect();
+    let st = SYSTEMTIME { wYear: u16::try_from(d.year).ok()?, wMonth: u16::from(d.month), wDay: u16::from(d.day), ..Default::default() };
+    let mut buf = [0u16; 128];
+    let n = unsafe {
+        GetDateFormatEx(windows::core::PCWSTR(name.as_ptr()), ENUM_DATE_FORMATS_FLAGS(0), Some(&st), windows::core::PCWSTR(format.as_ptr()), Some(&mut buf), windows::core::PCWSTR::null())
+    };
+    (n > 1).then(|| capital(&String::from_utf16_lossy(&buf[..n as usize - 1])))
 }
 
 /// A day of the calendar.
@@ -184,6 +241,7 @@ pub fn month_name(month: u8, lang: Lang) -> &'static str {
         Lang::Tr => &MONTHS_TR,
         Lang::Es => &MONTHS_ES,
         Lang::En => &MONTHS_EN,
+        Lang::Locale(l) => locale_names(l).map_or(&MONTHS_EN, |n| &n.months),
     };
     table.get(usize::from(month).wrapping_sub(1)).copied().unwrap_or("")
 }
@@ -194,6 +252,7 @@ pub fn day_name(weekday: u8, lang: Lang) -> &'static str {
         Lang::Tr => &DAYS_TR,
         Lang::Es => &DAYS_ES,
         Lang::En => &DAYS_EN,
+        Lang::Locale(l) => locale_names(l).map_or(&DAYS_EN, |n| &n.days),
     };
     table.get(usize::from(weekday)).copied().unwrap_or("")
 }
@@ -204,6 +263,7 @@ pub fn day_short(weekday: u8, lang: Lang) -> &'static str {
         Lang::Tr => &DAYS_SHORT_TR,
         Lang::Es => &DAYS_SHORT_ES,
         Lang::En => &DAYS_SHORT_EN,
+        Lang::Locale(l) => locale_names(l).map_or(&DAYS_SHORT_EN, |n| &n.short),
     };
     table.get(usize::from(weekday)).copied().unwrap_or("")
 }
@@ -220,6 +280,7 @@ pub fn long_date(d: Date, lang: Lang) -> String {
         Lang::En => format!("{}, {} {}, {}", day_name(d.weekday(), lang), month_name(d.month, lang), d.day, d.year),
         // (Spanish writes a month in lower case inside a date; it starts with a capital only where it stands first)
         Lang::Es => format!("{}, {} de {} de {}", day_name(d.weekday(), lang), d.day, month_name(d.month, lang).to_lowercase(), d.year),
+        Lang::Locale(l) => locale_long_date(d, l).unwrap_or_else(|| long_date(d, Lang::En)),
     }
 }
 
@@ -507,6 +568,15 @@ mod tests {
         assert_eq!(month_title(2026, 11, Lang::En), "November 2026");
         assert_eq!(long_date(d(2026, 11, 12), Lang::Tr), "12 Kasım 2026 Perşembe");
         assert_eq!(long_date(d(2026, 11, 12), Lang::En), "Thursday, November 12, 2026");
+        // any other language: Windows' own names for it, with the month as the language writes it inside a date (issue 2350)
+        let ru = Lang::Locale("ru");
+        assert_eq!(month_name(12, ru), "Декабрь");
+        assert_eq!(day_name(0, ru), "Понедельник");
+        assert_eq!(day_short(6, ru), "Вс");
+        assert_eq!(month_title(2026, 12, ru), "Декабрь 2026");
+        assert_eq!(long_date(d(2026, 12, 13), ru), "Воскресенье, 13 декабря 2026");
+        // a locale Windows does not know: the English names
+        assert_eq!(month_name(12, Lang::Locale("zz-nowhere")), "December");
         assert_eq!(long_date(d(2024, 2, 29), Lang::En), "Thursday, February 29, 2024");
         assert_eq!(long_date(d(2026, 12, 6), Lang::Es), "Domingo, 6 de diciembre de 2026");
         assert_eq!(month_title(2026, 12, Lang::Es), "Diciembre 2026");

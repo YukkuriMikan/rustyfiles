@@ -33,7 +33,12 @@ pub struct Foreground {
 pub const UWP_FRAME_CLASS: &str = "ApplicationFrameWindow";
 
 /// Window classes of the shell: they may cover the whole screen without being a full-screen application.
-pub const SHELL_CLASSES: [&str; 8] = [
+///
+/// `Shell_LightDismissOverlay` is the invisible, click-catching sheet Windows lays over every monitor behind the clipboard (Win+V)
+/// and emoji (Win+.) panels so a click outside closes them: it covers the screen without a title bar, so it looked like a full-screen
+/// program and the dock hid on the monitors where the panel was not (issues 1538, 1695).
+pub const SHELL_CLASSES: [&str; 9] = [
+    "Shell_LightDismissOverlay",
     "Progman",
     "WorkerW",
     "Shell_TrayWnd",
@@ -408,6 +413,13 @@ fn topmost_on_monitor(monitor: Rect) -> bool {
     false
 }
 
+/// Whether a program holds the screen in exclusive Direct3D full screen (`QUNS_RUNNING_D3D_FULL_SCREEN`): nothing may be drawn over it
+/// without breaking it (HyperIsland stays away then; over a borderless full-screen window it may show).
+pub fn exclusive_d3d() -> bool {
+    use windows::Win32::UI::Shell::{QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
+    unsafe { SHQueryUserNotificationState() }.is_ok_and(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN)
+}
+
 /// Whether a full-screen application is in front on the primary monitor right now. Cheap (a few window calls): fine to call every
 /// half second or on every foreground change.
 pub fn on_primary() -> bool {
@@ -431,6 +443,16 @@ mod tests {
             borderless_popup: false,
             uwp_frame: false,
         }
+    }
+
+    #[test]
+    fn the_clipboard_panels_click_catcher_is_not_a_full_screen_program() {
+        assert!(is_shell_class("Shell_LightDismissOverlay"));
+        // (what was measured: a 4000 px popup without a caption from ShellAppRuntime, over the whole primary monitor)
+        let mut f = fg(Rect::new(-618, -618, 3382, 3382));
+        f.caption = false;
+        f.shell = is_shell_class("Shell_LightDismissOverlay");
+        assert!(!is_fullscreen(Some(&f), Rect::new(0, 0, 2560, 1440)));
     }
 
     #[test]

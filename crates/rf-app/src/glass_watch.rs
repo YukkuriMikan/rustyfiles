@@ -195,6 +195,8 @@ impl PopupGlass {
 
     /// A popup that never gets glass: it keeps its plain fill and the engine is not asked.
     fn without_glass(hwnd: isize) -> PopupGlass {
+        // (a window kept from an earlier glass may still carry its capture exclusion: issue 2125)
+        rf_win::glass::lift_leftover_exclusion(hwnd);
         let mut g = PopupGlass { hwnd, machine: Machine::default(), started: Instant::now(), attached: false, gave_up: true };
         g.machine.attach_failed(0);
         g

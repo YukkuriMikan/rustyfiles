@@ -1,12 +1,11 @@
-//! The New Year's decorations (the owner, 2026-12-12: "snow on the Dock, frost on the search bars, not in the way, and a switch to turn
-//! them off"): a cap of snow resting on the top edge of each Dock island's glass, and frost in the corners of the search fields.
+//! The New Year's decorations: a cap of snow resting on the top edge of each Dock island's glass, and frost in the corners of the search fields.
 //!
 //! WHAT IT COSTS. Nothing moves: both are drawn in the frames the views draw anyway, from numbers that depend only on the shape they
 //! sit on, so no frame is asked for and no timer runs. A view that grows (the middle island under the pointer) redraws its snow with
 //! the same pattern, anchored at the island's centre, so the snow does not crawl while the island widens.
 //!
-//! WHEN. Settings > General > Seasonal > "New Year's decorations" (`seasonal_decor`, on), and only while [`SEASON`] holds today. The season
-//! is a flag in the code (the owner: "a flag, so that we can turn it on with an update"): an update sets it for the next season, and its
+//! WHEN. Settings > General > Seasonal > "New Year's decorations" (`seasonal_decor`, off by default and offered by a notice strip), and only while [`SEASON`] holds today. The season
+//! is a flag in the code: an update sets it for the next season, and its
 //! last day ends it by itself in a copy that is never updated.
 
 use gpui_kit::*;
@@ -34,53 +33,6 @@ pub const SEASON: Option<Season> = Some(Season { first: (2026, 12, 10), last: (2
 /// The season that holds today, if any.
 pub fn season_now() -> Option<Season> {
     SEASON.filter(|s| s.holds(chrono::Local::now().date_naive()))
-}
-
-/// Once a season, in the main process: a notification that the decorations are on, where they are turned off, and a button that turns
-/// them off at once (the owner: "on by default, with a notification that says where to turn it off, and a button to turn it off").
-/// Nothing when no season holds, the switch is off, this season's notice was shown, or Windows cannot show our notifications (a build
-/// without the Start menu shortcut, or notifications turned off): it is tried again at the next start then.
-pub fn notice_once(cx: &mut App) {
-    use futures::StreamExt;
-    let Some(season) = season_now() else { return };
-    let stamp = format!("{}-{:02}-{:02}", season.first.0, season.first.1, season.first.2);
-    let Some(s) = cx.try_global::<Settings>() else { return };
-    if !s.seasonal_decor || s.seasonal_notice == stamp {
-        return;
-    }
-    if !dirs::data_dir().is_some_and(|d| d.join(r"Microsoft\Windows\Start Menu\Programs\rustyfiles.lnk").exists()) {
-        return;
-    }
-    let (tx, mut rx) = futures::channel::mpsc::unbounded::<String>();
-    let lines = [crate::t!("Dock'un adalarında kar, arama kutularında buz var. İstersen Ayarlar › Genel › Sezonsal'dan kapatabilirsin.")];
-    let buttons = [
-        rf_win::toast_post::Button { label: crate::t!("Süsleri kapat").to_string(), argument: "seasonal:off".into() },
-        rf_win::toast_post::Button { label: crate::t!("Ayarlar").to_string(), argument: "seasonal:settings".into() },
-    ];
-    let toast = rf_win::toast_post::Toast { tag: "seasonal", title: crate::t!("Yılbaşı süsleri açık"), lines: &lines, launch: "seasonal:settings", buttons: &buttons, stays: false };
-    match rf_win::toast_post::show(crate::installer::APP_ID, &toast, move |arg| {
-        let _ = tx.unbounded_send(arg);
-    }) {
-        Ok(()) => {
-            crate::settings::update(cx, |s| s.seasonal_notice = stamp);
-            cx.spawn(async move |cx| {
-                while let Some(arg) = rx.next().await {
-                    cx.update(|cx| on_notice(&arg, cx));
-                }
-            })
-            .detach();
-        }
-        Err(e) => log::info!("seasonal: no notification ({e}); it is tried again at the next start"),
-    }
-}
-
-/// A button of the season's notification, or a click on it.
-fn on_notice(arg: &str, cx: &mut App) {
-    match arg {
-        "seasonal:off" => crate::settings::update(cx, |s| s.seasonal_decor = false),
-        "seasonal:settings" => crate::settings_view::open_place(crate::settings_nav::Place::sub(crate::settings_nav::Sub::GeneralSeasonal), cx),
-        _ => {}
-    }
 }
 
 /// Whether the decorations are drawn now: the switch is on and a season holds today.
@@ -289,7 +241,7 @@ fn stroke(points: &[Point<Pixels>], width: f32) -> Option<Path<Pixels>> {
 
 // ------------------------------------------------------------------------------------------------ ice on the search fields
 
-/// Frost on a search field, as rime sits on a cold pane (the owner liked neither the crystals nor the cracks): a pale icy sheet from each
+/// Frost on a search field, as rime sits on a cold pane (crystals and cracks were tried first and read as damage): a pale icy sheet from each
 /// end and a fine grain of frost over it, dense at the ends and thinning out towards the middle. No lines. Put it as a child of the
 /// field (which must be `relative()`); it takes no clicks. `radius`: the field's corner radius.
 pub fn frost(radius: f32, dark: bool) -> AnyElement {

@@ -52,6 +52,26 @@
           "size": 9564539
         }
       }
+    },
+    {
+      "id": "inalterm",
+      "name": "inalterm",
+      "version": "0.1.1",
+      "license": "MIT",
+      "source": "https://github.com/gelenmedya/inalterm",
+      "experimental": true,
+      "files": {
+        "x64": {
+          "url": "https://github.com/gelenmedya/inalterm/releases/download/v0.1.1/inalterm-0.1.1-x64.zip",
+          "sha256": "5509f023961b7d9e7b86419d7fcc5fd5de2b32a5f2e7de6b375bc18033555a8a",
+          "size": 14621373
+        },
+        "arm64": {
+          "url": "https://github.com/gelenmedya/inalterm/releases/download/v0.1.1/inalterm-0.1.1-arm64.zip",
+          "sha256": "21f2d2e34fe9fc8ee641fdd536e98bdb387f447a1cc0fb153757f6b9c9b3772c",
+          "size": 14175879
+        }
+      }
     }
   ]
 }

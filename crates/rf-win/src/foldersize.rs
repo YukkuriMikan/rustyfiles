@@ -31,6 +31,9 @@ use windows::core::PCWSTR;
 
 pub use crate::hash::Cancelled;
 use crate::search::for_each_raw;
+
+/// FILE_ATTRIBUTE_SPARSE_FILE
+const SPARSE_FILE: u32 = 0x200;
 use crate::wide::{from_wide, wide};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -294,7 +297,14 @@ fn process(s: &Sched, job: &Job, dir: PathBuf) {
             bytes += size;
             files += 1;
             if let Some(cl) = cluster {
-                alloc += size.div_ceil(cl) * cl;
+                // an NTFS-compressed or sparse file holds less than its size: counted by its size, a
+                // compressed folder showed more on the disk than in its files (#2409)
+                let held = if a & (attrs::COMPRESSED | SPARSE_FILE) != 0 {
+                    crate::fileinfo::held_bytes(&dir.join(from_wide(n))).unwrap_or(size)
+                } else {
+                    size
+                };
+                alloc += held.div_ceil(cl) * cl;
             }
         }
     });
@@ -751,6 +761,24 @@ mod tests {
         assert_eq!((s.bytes, s.files, s.dirs), (76_000, 3, 3));
         let alloc = s.allocated.expect("cluster size");
         assert!(alloc >= s.bytes && alloc < s.bytes + 3 * 64 * 1024);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_compressed_file_counts_what_it_holds_on_the_disk() {
+        let root = std::env::temp_dir().join(format!("rf-fsize-compressed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let f = root.join("zeros.bin");
+        std::fs::write(&f, vec![0u8; 4 << 20]).unwrap();
+        // NTFS compression through Windows' own tool; a temp folder on a volume without it is not a failure here
+        let ok = std::process::Command::new("compact").args(["/c", "/q"]).arg(&f).output().map(|o| o.status.success()).unwrap_or(false);
+        let held = crate::fileinfo::held_bytes(&f).unwrap();
+        if ok && held < 4 << 20 {
+            let s = folder_size(&root, &|| false, &mut |_| {}).unwrap();
+            assert_eq!(s.bytes, 4 << 20);
+            assert!(s.allocated.unwrap() < 1 << 20, "{:?}", s.allocated);
+        }
         std::fs::remove_dir_all(&root).unwrap();
     }
 

@@ -537,6 +537,46 @@ impl Places {
             cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
         })
         .detach();
+        // The drives' free space moves without a drive coming or going (an install, a delete, a download), and nothing else reads
+        // it again: the bars kept the numbers of the window's first reading (issue 2331). Read it when a rustyfiles window comes in
+        // front (the change was most likely made in another app) and every 10 s while one stays there, off the UI thread. Not on
+        // network drives: a share that is gone can hold the call for seconds.
+        cx.spawn(async move |this, cx| {
+            let (mut was_front, mut read_at) = (false, None::<std::time::Instant>);
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                let front = rf_win::window::app_in_front();
+                let due = space_due(front, was_front, read_at.map(|t| t.elapsed()));
+                was_front = front;
+                if !due {
+                    if this.upgrade().is_none() {
+                        break;
+                    }
+                    continue;
+                }
+                read_at = Some(std::time::Instant::now());
+                let Ok(roots) = this.update(cx, |p, _| {
+                    p.drives.iter().filter(|d| d.kind != DriveKind::Network && !d.no_media).map(|d| (d.letter, d.root.clone())).collect::<Vec<_>>()
+                }) else {
+                    break;
+                };
+                let read: Vec<(char, u64, u64)> = cx
+                    .background_spawn(async move { roots.into_iter().filter_map(|(l, root)| rf_win::drives::space_of(&root).map(|(free, total)| (l, free, total))).collect() })
+                    .await;
+                let alive = this
+                    .update(cx, |p, cx| {
+                        if put_space(&mut p.drives, &read) {
+                            p.remember_read();
+                            cx.notify();
+                        }
+                    })
+                    .is_ok();
+                if !alive {
+                    break;
+                }
+            }
+        })
+        .detach();
         this
     }
 
@@ -644,7 +684,10 @@ impl Places {
         // the registry and cost nothing. The pinned folders and the drives need none of that.
         // The lists are not complete until the second piece is in, so the jump list waits for it again after a refresh.
         self.extras_loaded = false;
+        // (issue 2027: each piece says when it is done and how long it took, so a place that never answers shows in the log)
+        log::debug!("places: reading");
         let work = cx.background_spawn(async move {
+            let t = std::time::Instant::now();
             let known = rf_win::known_folders();
             // (SHGetKnownFolderPath: a folder moved to another drive or into a sync folder is found where it is now)
             let user_folders: Vec<(KnownFolder, Pinned)> =
@@ -670,6 +713,7 @@ impl Places {
             let drives = rf_win::drives::visible_drives();
             let libraries = rf_win::libraries::list();
             let network = rf_win::network::network_shortcuts();
+            log::debug!("places: pins, drives, libraries and network read in {} ms", t.elapsed().as_millis());
             (pinned, user_folders, drives, libraries, network)
         });
         let began = std::time::Instant::now();
@@ -678,7 +722,9 @@ impl Places {
             // the localized names the jump list and the Home view show for these folders are read here, on this thread: the
             // drawing only looks in the cache (see rf_win::localized::label_if_known)
             rf_win::localized::warm(recent.iter().filter(|r| r.is_dir).flat_map(|r| crate::nav_touch::label_paths(&r.target)));
-            (recent, rf_win::dock::startrecent::recent_tracking_on(), load_cloud_and_wsl())
+            let r = (recent, rf_win::dock::startrecent::recent_tracking_on(), load_cloud_and_wsl());
+            log::debug!("places: recent, cloud and WSL read in {} ms", began.elapsed().as_millis());
+            r
         });
         self._task = Some(cx.spawn(async move |this, cx| {
             let (pinned, user_folders, drives, libraries, network) = work.await;
@@ -790,6 +836,63 @@ pub fn pins_follow(cx: &mut App, from: &std::path::Path, to: Option<&std::path::
     let Some(list) = cx.global::<crate::settings::Settings>().pinned.clone() else { return };
     if let Some(next) = pins_after(&list, from, to) {
         crate::settings::update(cx, move |s| s.pinned = Some(next));
+    }
+}
+
+/// Whether the drives' space is read now: when a rustyfiles window has just come in front, or 10 s after the last reading while
+/// one stays there (`since` is the time since that reading, None before the first). Pure.
+fn space_due(front: bool, was_front: bool, since: Option<std::time::Duration>) -> bool {
+    front && (!was_front || since.is_none_or(|d| d >= std::time::Duration::from_secs(10)))
+}
+
+/// Puts the sizes just read (letter, free, total) on their drives; true when one of them changed. Pure.
+fn put_space(drives: &mut [Drive], read: &[(char, u64, u64)]) -> bool {
+    let mut changed = false;
+    for &(letter, free, total) in read {
+        if let Some(d) = drives.iter_mut().find(|d| d.letter == letter)
+            && (d.free, d.total) != (free, total)
+        {
+            (d.free, d.total) = (free, total);
+            changed = true;
+        }
+    }
+    changed
+}
+
+#[cfg(test)]
+mod space_tests {
+    use super::put_space;
+    use rf_win::{Drive, DriveKind};
+    use std::path::PathBuf;
+
+    fn drive(letter: char, free: u64, total: u64) -> Drive {
+        Drive { root: PathBuf::from(format!("{letter}:\\")), letter, label: String::new(), kind: DriveKind::Fixed, total, free, fs: String::new(), external: false, no_media: false }
+    }
+
+    /// Issue 2331: a drive whose free space moved shows the new number; the same numbers again change nothing (no redraw).
+    #[test]
+    fn a_drive_takes_its_new_free_space() {
+        let mut drives = vec![drive('C', 100, 500), drive('D', 7, 9)];
+        assert!(put_space(&mut drives, &[('C', 80, 500), ('D', 7, 9)]));
+        assert_eq!((drives[0].free, drives[1].free), (80, 7));
+        assert!(!put_space(&mut drives, &[('C', 80, 500), ('D', 7, 9)]));
+        // (a drive that left the list meanwhile is skipped)
+        assert!(!put_space(&mut drives, &[('E', 1, 2)]));
+    }
+
+    /// Issue 2331: the space is read when a window comes in front (it was most likely changed in another app), then every 10 s;
+    /// never while no rustyfiles window is in front.
+    #[test]
+    fn the_space_is_read_on_coming_in_front_and_then_every_ten_seconds() {
+        use super::space_due;
+        use std::time::Duration;
+        let s = Duration::from_secs;
+        assert!(space_due(true, false, Some(s(2))), "just came in front");
+        assert!(!space_due(true, true, Some(s(2))), "in front, read 2 s ago");
+        assert!(space_due(true, true, Some(s(10))), "in front, read 10 s ago");
+        assert!(space_due(true, true, None), "in front, never read");
+        assert!(!space_due(false, true, Some(s(60))), "not in front");
+        assert!(!space_due(false, false, None), "not in front");
     }
 }
 

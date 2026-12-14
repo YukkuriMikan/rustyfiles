@@ -81,6 +81,12 @@ pub fn ui_px(px: u32) -> u32 {
     ((px * s + 99) / 100).max(px)
 }
 
+/// The size a list row asks its icon at: the screen's pixels of the 16 px it is drawn at. Windows has a drawing of its own for each
+/// size, and Windows 10's folder at 32 px is a narrow one seen from the side, which came out blurred when a row shrank it to 16 (issue 2317).
+pub fn row_icon_px() -> u32 {
+    ui_px(16)
+}
+
 /// Takes back what `lookup` charged for a picture that was asked for and then dropped before it was made.
 fn forget_pending(thumb_use: &mut HashMap<u64, (u64, usize)>, thumb_cost: &mut usize, key: u64) {
     if let Some((_, bytes)) = thumb_use.remove(&key) {
@@ -458,10 +464,10 @@ impl ImageCache {
         });
     }
 
-    /// Small icon for a row (`ICON_PX`). Generic types are cached per extension, plain folders once;
+    /// Small icon for a row (`row_icon_px`). Generic types are cached per extension, plain folders once;
     /// a folder that can have an icon of its own (`folder_has_own_icon`) is asked per folder.
     pub fn icon(&mut self, dir: &Path, e: &Entry, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
-        self.icon_sized(dir, e, ICON_PX, cx)
+        self.icon_sized(dir, e, row_icon_px(), cx)
     }
 
     /// Icon at an explicit pixel size (e.g. Grid/Cards/Desktop tiles when content thumbnails are off).
@@ -1042,7 +1048,7 @@ pub(crate) fn folder_path_keeps_shell_icon(path: &Path, modified_ms: i64, attrs:
 #[cfg(test)]
 mod tests {
     // (not `super::*`: the toolkit's glob import brings a `test` attribute of its own that shadows the standard one)
-    use super::{cost, file_picture_key, folder_icon_is_real, folder_keeps_shell_icon, forget_pending, refresh_folder_icons, shell_own_picture};
+    use super::{cost, file_picture_key, folder_icon_is_real, folder_keeps_shell_icon, forget_pending, refresh_folder_icons, row_icon_px, set_ui_scale, shell_own_picture};
     use crate::settings::IconThemePref;
 
     /// Native mode keeps per-folder keys for any READONLY/SYSTEM folder so `Music`, `Videos` and custom folders
@@ -1060,6 +1066,16 @@ mod tests {
     }
     use std::collections::HashMap;
     use std::path::Path;
+
+    /// A row's icon is asked at the pixels it is drawn at, so that Windows hands over the drawing made for that size.
+    #[test]
+    fn a_row_icon_is_asked_at_the_size_it_is_drawn_at() {
+        for (scale, px) in [(1.0, 16), (1.25, 20), (1.5, 24), (1.75, 28), (2.0, 32), (3.0, 48)] {
+            set_ui_scale(scale);
+            assert_eq!(row_icon_px(), px, "at {scale}");
+        }
+        set_ui_scale(1.0);
+    }
 
     /// A picture asked for and dropped leaves nothing charged behind; one that holds pixels gives back what it cost.
     #[test]

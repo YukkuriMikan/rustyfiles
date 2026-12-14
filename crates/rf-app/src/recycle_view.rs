@@ -1004,6 +1004,27 @@ impl Render for RecycleView {
                 }),
             )
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.band_moved(ev, cx)))
+            // While a selection box is drawn it follows the pointer anywhere in the window, as a folder's does: the list's own
+            // listener only heard moves over the list, so the box stopped at its edge and jumped when the pointer came back (issue 556).
+            .when(self.band.is_some(), |d| {
+                let me = cx.entity().downgrade();
+                d.child(
+                    canvas(
+                        |_, _, _| {},
+                        move |_, _, window, _| {
+                            let view = me.clone();
+                            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                                // (over the list its own listener hears the move again: the same point twice changes nothing)
+                                if phase == gpui_kit::DispatchPhase::Capture {
+                                    let _ = view.update(cx, |v, cx| v.band_moved(ev, cx));
+                                }
+                            });
+                        },
+                    )
+                    .absolute()
+                    .size_0(),
+                )
+            })
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.end_press(cx)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.end_press(cx)))
             .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<Col>, _, cx| {

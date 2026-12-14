@@ -15,6 +15,8 @@ pub fn app_name() -> String {
         _ => APP.to_string(),
     }
 }
+/// `--parent <pid>`: the rustyfiles process that started DirectLook.
+pub const PARENT_ARG: &str = "--parent";
 const PREFIX: &str = "\u{1}dl:";
 const TO_APP_PREFIX: &str = "\u{1}directlook:";
 /// Between the two paths of [`Msg::Compare`].
@@ -39,6 +41,8 @@ pub enum Msg {
     Wake,
     /// The icon in the notification area is to be looked at again (rustyfiles' own came or went; see `app::sync_tray`).
     TrayAgain,
+    /// The rustyfiles that started DirectLook has ended (see `app::watch_parent`).
+    ParentGone,
 }
 
 impl Msg {
@@ -55,6 +59,7 @@ impl Msg {
             Msg::Quit => format!("{PREFIX}quit"),
             Msg::Wake => String::new(),
             Msg::TrayAgain => format!("{PREFIX}tray"),
+            Msg::ParentGone => format!("{PREFIX}parent-gone"),
         }
     }
 
@@ -87,6 +92,7 @@ impl Msg {
             "reload" => Msg::Reload,
             "quit" => Msg::Quit,
             "tray" => Msg::TrayAgain,
+            "parent-gone" => Msg::ParentGone,
             _ => return None,
         })
     }
@@ -152,6 +158,8 @@ pub fn send(msg: Msg, start: bool) {
         } else {
             cmd.args(["--msg", &text]);
         }
+        // (DirectLook leaves with this process when nothing else needs it, a crash included: see `app::watch_parent`)
+        cmd.args([PARENT_ARG, &std::process::id().to_string()]);
         if let Err(e) = cmd.spawn() {
             log::warn!("directlook başlatılamadı: {e}");
         }
@@ -178,6 +186,7 @@ mod tests {
             Msg::Quit,
             Msg::Wake,
             Msg::TrayAgain,
+            Msg::ParentGone,
         ] {
             assert_eq!(Msg::decode(&m.encode()), Some(m.clone()), "{m:?}");
         }

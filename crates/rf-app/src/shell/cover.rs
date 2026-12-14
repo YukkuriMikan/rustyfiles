@@ -214,6 +214,8 @@ struct CoverHost {
     live_wallpaper: bool,
     /// Whether the lightweight live-wallpaper monitor watcher loop is currently running.
     live_watch_running: bool,
+    /// Whether the look for a running Wallpaper Engine or Lively (`ensure_app_watch`) is running.
+    app_watch_running: bool,
     windows: Vec<CoverWindow>,
     shared: Option<Shared>,
     wallpaper: Option<Wallpaper>,
@@ -418,6 +420,60 @@ fn ensure_live_watch(cx: &mut App) {
     .detach();
 }
 
+/// Whether the look for a live wallpaper program is still wanted: live wallpaper support is off and was never turned on by itself.
+fn app_watch_wanted(cx: &App) -> bool {
+    cx.try_global::<Settings>().is_some_and(|s| !s.desktop_live_wallpaper && !s.live_wallpaper_offered)
+}
+
+/// Turns live wallpaper support on by itself, once, when Wallpaper Engine or Lively runs beside the desktop cover.
+///
+/// WHY (Discord, 2026-12-12: "the Dock shuts Wallpaper Engine down", "Lively is closing because of the dock"; tried here with
+/// Wallpaper Engine and rustyfiles as the shell). With the switch off there is no `Progman` / `WorkerW` for the program to draw in:
+/// Wallpaper Engine went looking for one, sending messages to other programs' windows (NVIDIA's hidden OpenGL windows of Chrome,
+/// Steam and iCUE answered slowly), and hung; turned on, our host was there, it attached at once and drew behind the icons (78 MB,
+/// about 1% of one core). Beside Explorer the switch makes the cover transparent over Explorer's live wallpaper, which it hid
+/// (not tried here). The switch existed since 1.2.0, off, and nobody found it. Looked for every 5 s off the UI thread (a process
+/// snapshot, a few ms), only while the switch is off and this never happened; the user turning it off afterwards is final.
+fn ensure_app_watch(cx: &mut App) {
+    let Some((generation, running)) = cx.try_global::<CoverHost>().map(|h| (h.generation, h.app_watch_running)) else { return };
+    if running || !app_watch_wanted(cx) {
+        return;
+    }
+    cx.global_mut::<CoverHost>().app_watch_running = true;
+    cx.spawn(async move |cx| {
+        loop {
+            let go_on = cx.update(|cx| {
+                let ours = cx.try_global::<CoverHost>().is_some_and(|h| h.generation == generation);
+                let wanted = ours && app_watch_wanted(cx);
+                if ours && !wanted {
+                    cx.global_mut::<CoverHost>().app_watch_running = false;
+                }
+                wanted
+            });
+            if !go_on {
+                break;
+            }
+            let found = cx.background_executor().spawn(async { rf_win::desktop::wallhost::wallpaper_app_running() }).await;
+            if let Some(app) = found {
+                cx.update(|cx| {
+                    if app_watch_wanted(cx) {
+                        log::info!("cover: {app} runs: live wallpaper support turned on by itself");
+                        crate::settings::update(cx, |s| {
+                            s.desktop_live_wallpaper = true;
+                            s.live_wallpaper_offered = true;
+                            s.live_wallpaper_notice_due = true;
+                        });
+                        sync_live_wallpaper(cx);
+                    }
+                });
+                continue;
+            }
+            cx.background_executor().timer(Duration::from_secs(5)).await;
+        }
+    })
+    .detach();
+}
+
 /// The shell host noticed that the shell's desktop window came or went (Explorer closed, restarted, replaced). The desktop windows are
 /// placed again at once (to the bottom of the z-order without a shell desktop, directly above it with one) and the wallpaper is read
 /// again, by the route that fits (see `rf_core::desktop::cover::bare`). Nothing at all while cover mode is off.
@@ -572,6 +628,7 @@ fn start(cx: &mut App) {
         generation,
         live_wallpaper,
         live_watch_running: false,
+        app_watch_running: false,
         windows: Vec::new(),
         shared: None,
         wallpaper: None,
@@ -584,6 +641,7 @@ fn start(cx: &mut App) {
     if live_wallpaper {
         ensure_live_watch(cx);
     }
+    ensure_app_watch(cx);
     log::info!("cover: on (generation {generation})");
     drive(rx, generation, cx);
 }

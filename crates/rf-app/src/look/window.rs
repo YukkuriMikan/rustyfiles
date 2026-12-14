@@ -65,6 +65,10 @@ pub struct LookWindow {
     pub(crate) hwnd: isize,
     /// Her yüklemede artar: içerik geçiş animasyonu yeniden başlar.
     load_gen: u64,
+    /// The fade's own count: it moves only for a file shown after a pause, not while the arrows step through a folder (issue 1949:
+    /// each picture started from invisible again, and stepping fast blinked).
+    fade_gen: u64,
+    last_load: Option<std::time::Instant>,
     /// Otomatik yeniden yükleme: dosyanın klasörü izlenir.
     _watch: Option<rf_win::watch::DirWatch>,
     _watch_task: Option<Task<()>>,
@@ -72,6 +76,8 @@ pub struct LookWindow {
     _hide: Option<Task<()>>,
     /// The file being opened off the UI thread (a slow place, see `load_in_background`).
     _loading: Option<Task<()>>,
+    /// Stops the reads of the file opened off the UI thread when it goes: another file, or the window closed (issue 2301).
+    _load_abort: Option<LoadAbort>,
     _subs: Vec<Subscription>,
     viewer: Box<dyn Viewer>,
     /// Pencerenin bizim verdiğimiz son boyutu (pencerenin bildirdiği haliyle).
@@ -86,6 +92,40 @@ pub struct LookWindow {
 /// (Bilgi kartına "dosya yok" ile geçilir); içerik değişikliği yalnız otomatik yeniden yükleme açıksa.
 fn should_reload(auto_reload: bool, existed: bool, exists: bool, changed: bool) -> bool {
     existed != exists || (auto_reload && exists && changed)
+}
+
+/// The switches that stop the reads of files being opened off the UI thread, by path (a viewer's loader is only given the
+/// file, see `crate::look::viewer::Viewer::loader`).
+static LOAD_ABORTS: std::sync::Mutex<Vec<(PathBuf, std::sync::Arc<std::sync::atomic::AtomicBool>)>> = std::sync::Mutex::new(Vec::new());
+
+/// The switch that stops the reads of `path` once its window lets it go; a fresh one that nothing sets when no window opens it.
+pub(crate) fn load_abort(path: &std::path::Path) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+    let list = LOAD_ABORTS.lock().unwrap_or_else(|e| e.into_inner());
+    list.iter().find(|(p, _)| p == path).map(|(_, a)| a.clone()).unwrap_or_default()
+}
+
+/// Held by the window while the file it opened off the UI thread is its own: let go (another file, the window closed), the
+/// file's reads stop (issue 2301: a 75 GB video on a NAS was read for minutes after its preview was closed).
+pub(crate) struct LoadAbort {
+    path: PathBuf,
+    flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl LoadAbort {
+    fn new(path: PathBuf) -> LoadAbort {
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut list = LOAD_ABORTS.lock().unwrap_or_else(|e| e.into_inner());
+        list.retain(|(p, _)| *p != path);
+        list.push((path.clone(), flag.clone()));
+        LoadAbort { path, flag }
+    }
+}
+
+impl Drop for LoadAbort {
+    fn drop(&mut self) {
+        self.flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        LOAD_ABORTS.lock().unwrap_or_else(|e| e.into_inner()).retain(|(p, f)| !(*p == self.path && std::sync::Arc::ptr_eq(f, &self.flag)));
+    }
 }
 
 /// The same off the UI thread, for a file on a network drive or another slow place: the file is
@@ -241,11 +281,14 @@ impl LookWindow {
             drag_from: None,
             hwnd,
             load_gen: 0,
+            fade_gen: 0,
+            last_load: None,
             _watch: None,
             _watch_task: None,
             focus,
             _hide: None,
             _loading: None,
+            _load_abort: None,
             _subs: subs,
             viewer,
             programmatic: (0.0, 0.0),
@@ -262,6 +305,7 @@ impl LookWindow {
     fn reload_viewer(&mut self, resize: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.viewer.cleanup();
         self._loading = None;
+        self._load_abort = None;
         self.busy = false;
         // two files: the comparison reads them off the UI thread itself, wherever they are
         if let Some(other) = &self.other {
@@ -290,6 +334,8 @@ impl LookWindow {
         window.set_window_title(&self.title);
         cx.notify();
         let path = self.path.clone();
+        // (the one before, if any, is let go: its reads stop)
+        self._load_abort = Some(LoadAbort::new(path.clone()));
         self._loading = Some(cx.spawn_in(window, async move |this, cx| {
             let (mut viewer, probe) = load_viewer(path, cx).await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -347,6 +393,11 @@ impl LookWindow {
         window.set_window_title(&self.title);
         self.more_open = false;
         self.load_gen += 1;
+        let now = std::time::Instant::now();
+        if !self.last_load.is_some_and(|t| now.duration_since(t) < STEPPING) {
+            self.fade_gen += 1;
+        }
+        self.last_load = Some(now);
         self.watch(window, cx);
         cx.notify();
     }
@@ -498,15 +549,16 @@ impl LookWindow {
             .items_center()
             .justify_center()
             .rounded(theme::RADIUS_SM)
-            .when(active, |d| d.bg(p.selection))
-            .hover(|s| s.bg(p.hover))
-            .active(|s| s.bg(p.pressed))
+            // a switch that is on is filled with the accent colour and its symbol drawn in the colour made for it: the faint selection
+            // tone alone could not be told from off over a dark picture (#2382)
+            .when(active, |d| d.bg(p.accent))
+            .when(!active, |d| d.hover(|s| s.bg(p.hover)).active(|s| s.bg(p.pressed)))
             // The button lies on the bar's drag area, which is a caption to Windows. A press there that nobody stops goes to Windows'
             // own caption handling, which waits to see whether the window is being dragged and swallows the release: the click never
             // came (the always-on-top button could not be switched off). Stopped here, the press is the button's alone and the release
             // arrives; the rest of the bar still drags the window.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(Icon::new(icon).size(px(16.)))
+            .child(Icon::new(icon).size(px(16.)).when(active, |i| i.text_color(p.accent_text)))
             .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
     }
 
@@ -660,6 +712,9 @@ impl LookWindow {
     }
 }
 
+/// Files shown closer together than this are a walk through the folder: the fade is not started again for each (see `fade_gen`).
+const STEPPING: Duration = Duration::from_millis(600);
+
 fn file_title(p: &std::path::Path) -> SharedString {
     let title = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.to_string_lossy().into_owned());
     crate::rtl::display_text(&title).into()
@@ -677,7 +732,7 @@ impl Render for LookWindow {
             div()
                 .size_full()
                 .child(content)
-                .with_animation(("look-fade", self.load_gen), Animation::new(Duration::from_millis(140)), |d, t| d.opacity(t))
+                .with_animation(("look-fade", self.fade_gen), Animation::new(Duration::from_millis(140)), |d, t| d.opacity(t))
                 .into_any_element()
         } else {
             content
@@ -705,6 +760,9 @@ impl Render for LookWindow {
                 if m.control || m.alt || m.shift || m.platform {
                     if v.viewer.on_key(k, m, window, cx) {
                         cx.notify();
+                    } else if k == "w" && m.control && !m.alt && !m.shift && !m.platform {
+                        // Ctrl+W closes what is being looked at, as in a browser or an image viewer (issue 2292)
+                        window.remove_window();
                     } else if k == "c" && m.control && !m.alt && !m.shift && !m.platform {
                         // Ctrl+C copies what is selected in the text the toolkit draws (Markdown, an e-mail); the toolkit's own Ctrl+C
                         // works only while that text has the keyboard focus, which this window's own focus can take back (when it comes to the
@@ -759,6 +817,8 @@ impl Render for LookWindow {
                 }
             })
             .when_some(more, |d, m| d.child(m))
+            // (a question asked over this window, such as whether a document's link to a program should open)
+            .children(crate::prompt::current(window, cx))
     }
 }
 

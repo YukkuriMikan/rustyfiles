@@ -875,7 +875,7 @@ impl DesktopView {
         line.child(one(text.to_string()).absolute().left(px(0.)).top(px(0.)).text_color(white(label_shadow::TEXT_ALPHA)))
     }
 
-    fn icon_for(&mut self, it: &DesktopItem, frame: &Frame, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
+    fn icon_for(&mut self, it: &DesktopItem, frame: &Frame, box_px: u32, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
         let b = self.backend.clone()?;
         match it.origin {
             Origin::Virtual(k) => {
@@ -898,11 +898,16 @@ impl DesktopView {
                 // an online-only file is shown by its icon, never read for a thumbnail (that would download it)
                 self.images.update(cx, |c, cx| {
                     if thumbs && !placeholder {
-                        c.thumbnail(&dir, &e, px, cx)
+                        // The picture is drawn one to one on the screen, so it is made the icon's own pixels here, not merely asked
+                        // for at the size the shell likes: a shortcut's icon (or a program's) can come back bigger than asked
+                        // (`SIIGBF_BIGGERSIZEOK`; the cache leaves it up to three times the ask), and drawn as it came it ran under
+                        // the label and out of the tile on a scaled display (the desktop's LibreWolf icon, 2026-12-13). The grid's
+                        // tiles ask this way (see `ImageCache::thumbnail_fit`).
+                        c.thumbnail_fit(&dir, &e, px, box_px, cx)
                     } else if crate::settings::icon_theme() == crate::settings::IconThemePref::Freedesktop {
                         c.icon_sized(&dir, &e, px, cx)
                     } else {
-                        c.icon(&dir, &e, cx)
+                        c.icon_sized(&dir, &e, crate::image_cache::ICON_PX, cx)
                     }
                 })
             }
@@ -944,7 +949,7 @@ impl DesktopView {
         let (icon_x, icon_y) = tl.icon_at();
         let icon_l = self.map.len(tl.icon as f32);
 
-        let image = self.icon_for(it, frame, cx);
+        let image = self.icon_for(it, frame, (icon_l * window.scale_factor()).ceil().max(1.0) as u32, cx);
         let visual: AnyElement = match image {
             Some(im) => img(im).size(px(icon_l)).object_fit(ObjectFit::Contain).into_any_element(),
             None => {

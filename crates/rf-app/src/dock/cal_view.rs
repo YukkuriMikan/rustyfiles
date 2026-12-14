@@ -72,8 +72,11 @@ pub fn lang() -> Lang {
         Lang::Tr
     } else if crate::i18n::active().code().starts_with("es") {
         Lang::Es
-    } else {
+    } else if crate::i18n::active().code().starts_with("en") {
         Lang::En
+    } else {
+        // (any other language: the names Windows has for it, issue 2350)
+        Lang::Locale(crate::i18n::active().code())
     }
 }
 

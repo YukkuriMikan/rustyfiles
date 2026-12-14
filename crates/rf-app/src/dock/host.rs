@@ -746,6 +746,11 @@ pub fn claim_active(mon: MonId, cx: &mut App) -> bool {
     active(cx) == mon
 }
 
+/// Whether the dock on this monitor is hidden for a full-screen program.
+pub(super) fn is_fullscreen_on(mon: MonId, cx: &App) -> bool {
+    cx.try_global::<Host>().and_then(|h| h.dock(mon)).is_some_and(|d| d.fullscreen)
+}
+
 /// A panel is being opened on this monitor.
 pub(super) fn force_active(mon: MonId, cx: &mut App) {
     if let Some(h) = host_mut(cx)
@@ -884,7 +889,9 @@ pub fn side_drop_for(tall: bool, full_px: i32, unit: f32, side_unit: f32, sq: &S
 pub fn set_side_squeeze(mon: MonId, sq: &Squeeze, cx: &mut App) {
     let Some(host) = host_mut(cx) else { return };
     let edge = host.prefs.position;
-    let tall = host.prefs.side_tall || edge == DockEdge::Right;
+    // (a vertical dock's side islands are columns as wide as the middle island at rest and keep that width while the dock is thin:
+    // the date needs it, see `size_pref::band_thickness_for`)
+    let tall = host.prefs.side_tall && edge != DockEdge::Right;
     let Some(dock) = host.dock_mut(mon) else { return };
     let Some(geo) = dock.geo else { return };
     let drop = side_drop_for(tall, layout::edge_axes(geo.glass(Kind::Left), edge).height(), geo.unit, geo.side_unit, sq);
@@ -933,7 +940,8 @@ pub fn request_layout(cx: &mut App) {
     let squeezes: Vec<(MonId, Squeeze)> = cx.try_global::<Host>().map(|h| h.docks.iter().map(|d| (d.id, super::thin::squeeze(d.id, cx))).collect()).unwrap_or_default();
     let Some(host) = host_mut(cx) else { return };
     let edge = host.prefs.position;
-    let tall = host.prefs.side_tall || edge == DockEdge::Right;
+    // (a vertical dock's side columns are not lowered: see `set_side_squeeze`)
+    let tall = host.prefs.side_tall && edge != DockEdge::Right;
     let mut jobs: Vec<Job> = Vec::new();
     for (id, sq) in squeezes {
         // (what the dock holds depends on the room it has, and the layout on what it holds: the content first)
@@ -1819,9 +1827,12 @@ fn autohide_decision(tucked: bool, at_edge: bool, near: bool, kept: bool, covere
     (now.duration_since(away_since) >= after).then_some(true)
 }
 
-/// How long auto-hide's slide takes (`Settings::dock_autohide_slide`), and how often its windows move.
+/// How long auto-hide's slide takes (`Settings::dock_autohide_slide`), and how often its windows move when the display's refresh
+/// cannot be waited for (see `slide_tuck`).
 const SLIDE_FOR: Duration = Duration::from_millis(180);
 const SLIDE_FRAME: Duration = Duration::from_millis(15);
+/// A wait for the display's refresh that returns faster than this did not wait for one (as `rf_glass` counts it).
+const INSTANT_FLUSH: Duration = Duration::from_micros(500);
 
 /// Each island window of `dock` with the rectangle it stands at when it is up (device px, from the last layout).
 fn island_windows(dock: &Dock) -> Vec<(isize, Rect)> {
@@ -1901,7 +1912,18 @@ fn slide_tuck(mon: MonId, cx: &mut App) {
     super::gaps::refresh(cx);
     cx.spawn(async move |cx| {
         loop {
-            cx.background_executor().timer(SLIDE_FRAME).await;
+            // One step per refresh of the display (`DwmFlush` on a worker thread): a 15 ms timer, which Windows rounds to its own
+            // 15.6 ms tick, gave at most 64 uneven steps a second, and the slide stuttered on a 120 Hz screen while the magnification
+            // was smooth (cheyckit on Discord, 2026-12-13). The timer stays for when the wait does not wait.
+            let waited = cx.background_spawn(async {
+                let at = Instant::now();
+                rf_win::dock::band_backdrop::wait_vsync();
+                at.elapsed()
+            })
+            .await;
+            if waited < INSTANT_FLUSH {
+                cx.background_executor().timer(SLIDE_FRAME).await;
+            }
             let t = began.elapsed().as_secs_f32() / SLIDE_FOR.as_secs_f32();
             let going = cx.update(|cx| {
                 let Some(dock) = host_mut(cx).and_then(|h| h.dock_mut(mon)) else { return false };
@@ -2333,6 +2355,7 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
     super::gaps::on_settings(cx);
     super::bin_feed::on_settings(cx);
     super::band_backdrop::on_settings(cx);
+    super::hyperisland::on_settings(cx);
 }
 
 /// Does the pieces of work a [`Redo`] lists, in the order `Redo::steps` gives them (so what the dock does while a slider is dragged,
@@ -2478,6 +2501,10 @@ fn open_island<V: Render + 'static>(
         is_resizable: false,
         is_minimizable: false,
         window_background: WindowBackgroundAppearance::Transparent,
+        // An island is never the active window, and GPUI draws such a window at 30 frames a second unless the pointer moves over
+        // it: the island shrinking back from a panel closed by a click elsewhere ("Panels grow out of the islands") ran in steps
+        // (issue 2119). The islands draw only when something on them changes, so this costs nothing while they rest.
+        inactive_frame_interval: None,
         ..Default::default()
     };
     // the view the caller asked for; for a framed island it is the frame's child, not the window's root
@@ -2635,6 +2662,8 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
     super::corners::start(cx);
     // the room between the islands as a right-click target (nothing runs while the setting is off)
     super::gaps::on_settings(cx);
+    // HyperIsland (nothing runs while the setting is off)
+    super::hyperisland::on_settings(cx);
     // the Recycle Bin's icon follows the bin (nothing runs while the bin is hidden)
     super::bin_feed::on_settings(cx);
     // the thin dock first so `ThinHost` is ready before `band_backdrop::start` reads its state (issue 1065)
@@ -3034,9 +3063,10 @@ mod tests {
         // smaller middle (75%: 60 px band) with larger side islands on bottom (150%: 72 px glass + 6 px margins = 78 px)
         assert_eq!(super::band_thickness_for(0.75, 1.5, false, false), 78);
         assert_eq!(super::band_thickness_for(0.75, 1.5, false, true), 78);
-        // vertical right-edge dock at 75% middle with 125% side islands (90 px column + 6 px margins = 96 px; 66 px when thin)
+        // vertical right-edge dock at 75% middle with 125% side islands (90 px column + 6 px margins = 96 px), thin or not: the side
+        // columns keep their width so that the date fits
         assert_eq!(super::band_thickness_for(0.75, 1.25, true, false), 96);
-        assert_eq!(super::band_thickness_for(0.75, 1.25, true, true), 66);
+        assert_eq!(super::band_thickness_for(0.75, 1.25, true, true), 96);
         // tall side islands at 125% (60 px own height) inside a 100% middle dock (72 px full, 48 px thin):
         // going thin stops at 60 px so the enlarged side contents are never clipped
         let drop = super::side_drop_for(true, 72, 1.0, 1.25, &Squeeze::at(0.0));

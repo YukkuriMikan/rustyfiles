@@ -1031,7 +1031,7 @@ fn shellhook_may_toggle_fullscreen(code: usize) -> bool {
 
 unsafe extern "system" fn on_fullscreen_event(
     _hook: windows::Win32::UI::Accessibility::HWINEVENTHOOK,
-    _event: u32,
+    event: u32,
     hwnd: windows::Win32::Foundation::HWND,
     id_object: i32,
     id_child: i32,
@@ -1040,6 +1040,10 @@ unsafe extern "system" fn on_fullscreen_event(
 ) {
     if id_object != 0 || id_child != 0 || hwnd.is_invalid() {
         return;
+    }
+    // (the switcher lists windows by last use: issue 2152)
+    if event == windows::Win32::UI::WindowsAndMessaging::EVENT_SYSTEM_FOREGROUND {
+        crate::switcher::mru::used(hwnd.0 as isize);
     }
     request_fullscreen_check();
 }
