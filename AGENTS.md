@@ -1,89 +1,45 @@
-# 公式版の取り込み
+# RustyFiles の作業方針
 
-公式リリースを取り込む際は、独自変更と同じ操作に公式版が対応しているか確認する。対応済みの部分は公式実装を使い、まだ対応していない操作だけを独自変更で補う。切り替えた操作はポータブル版で検証する。
+依頼ごとに、利用者にとってのゴール、変えてはいけない挙動、成否を判定できる操作やテストを明確にする。完了前に差分と検証結果を依頼に照らして見直す。
 
-このフォークのポータブル版を更新するときは、検証とバックアップの後、必要に応じて導入先の RustyFiles と DirectLook を通常終了してよい。処理中の操作があれば完了を待ち、強制終了はしない。更新後は元の常駐状態に戻し、動作を確認する。
+- 指摘を受けたらコードや実測値で確かめる。判断を維持するなら根拠を示し、誤りがあれば具体的に認めて直す。
+- 行き詰まったら依頼と権限の範囲内で別の方法を試す。進められる部分を終え、未完了の部分と理由を伝える。成果そのものを変える場合は先に相談する。
+- 長い作業では約1分を目安に、進展や方針変更を区切りのよいところで短く共有する。変化のない待機中は省く。追加指示は元の目的と完了済みの作業を保って反映する。
+
+## このフォークの更新
 
 このフォークで作成するコミットのメッセージは日本語にする。
 
-以下は公式リポジトリへのコントリビューション手順です。このフォークの公式リリース取り込みとコミットには上記の方針を適用します。
+- 公式リリースのタグ、作業中のソース、導入版を照合し、未コミットの作業を保護する。取り込む差分がなければ再ビルド・再配置は不要。
+- 独自機能は操作ごとに公式版の対応を確認する。対応済みの部分は公式実装を使い、未対応の操作だけを独自実装で補う。切り替えた操作は隔離したポータブル版で検証する。
 
-# For AI coding agents working on rustyfiles
+このフォークのポータブル版を更新するときは、検証とバックアップの後、必要に応じて導入先の RustyFiles と DirectLook を通常終了してよい。処理中の操作があれば完了を待ち、強制終了はしない。更新後は元の常駐状態に戻し、動作を確認する。
 
-Short rules for a tool that writes code here (and for the person driving it). The human version is
-[CONTRIBUTING.md](CONTRIBUTING.md); where the two differ, this file is the stricter one.
+導入先のファイルと検証済みの成果物の一致、ポータブル設定の維持を確認し、コミット、導入版、配置先、検証結果を報告する。
 
-## Before you write anything
+## 実装上の制約
 
-1. **Work from today's `main` of `gelenmedya/rustyfiles`.** Fixes land every day. In a fork, `origin`
-   is the fork, and its `main` is usually behind, so name the real repository:
-   `git fetch https://github.com/gelenmedya/rustyfiles main && git rebase FETCH_HEAD`.
-   Read the code as it is there, not the released version the issue was written against.
-2. **Check that the work is still open.** Read the whole issue, its last comments included, and search
-   the open and recently merged pull requests for the same fix (`gh pr list --state all --search "<issue number or words>"`).
-   Several pull requests have repeated a fix that was already on `main`.
-3. **Find the cause before the fix.** Reproduce the problem, or measure it, and say in the pull request
-   what the cause was. A change that makes the symptom go away without a named cause is not taken.
+- 画面は `crates/rf-app`（GPUI）、Windows 連携は `rf-win`。ディスク、シェル、ネットワーク処理は UI スレッドから切り離す。
+- `rf-dialog` は他アプリ内で動くファイル選択 DLL、`rf-shellguard` は Explorer 置換の監視、`rf-convert` は変換処理を担当する。
+- `rf-core`、`rf-archive`、`rf-nearby` の公開型を変える際は、Windows のビルドに含まれない macOS 版（`crates/rf-mac`）の使用箇所も確認する。
+- UI 文言は `t!("…")` にトルコ語、`crates/rf-app/src/i18n_en.rs` に英語を書く。トルコ語が不明なら両方に英語を書き、PR で申告する。`crates/rf-app/locales/*.json` は直接編集しない。
+- 新設定は個別のスイッチを設け、不具合修正を除き既定でオフにする。コメントは英語で理由と関連する Issue 番号を記す。
+- `cargo fmt` は実行しない。変更対象外の行は整形せず、無関係な変更をコミットに含めない。
 
-## What goes into a pull request
+## 検証と安全
 
-- **One change.** No refactoring, renaming or tidying beside it.
-- **Never run `cargo fmt`** and do not reformat lines you did not change: the tree is not formatted
-  with rustfmt, and a reformatted file cannot be reviewed.
-- **Only the files of the change.** Keep your own files out: screenshot folders
-  (`.agent-screenshots/`), plans, notes, tool settings. No version bumps, no edits to
-  `.github/workflows/`, `vendor/` or `Cargo.lock` unless the change is about exactly that.
-- **No new dependency** without asking in the issue first.
-- **A new setting is off by default** (unless it fixes something) and has its own switch in Settings.
+- 不具合は再現または計測で原因を特定し、修正後に同じ条件で確認する。壊れやすいロジックに回帰テストを加え、変更に関係するテストを実行する。主要なテストは `cargo test -p rf-app -p rf-win -p rf-core`。
+- 実機検証には専用のコピーとテストデータを使い、利用者の実設定には触れない。`RUSTYFILES_CONFIG_DIR` に空の専用フォルダーを指定し、`RUSTYFILES_MULTI_INSTANCE=1` を設定する。[起動例](CONTRIBUTING.md#building)を参照。
+- テストのために `explorer.exe` を終了したり、レジストリのシェル設定を変更したり、管理者権限を要求したりしない。
+- UI は実際のウィンドウで操作し、ファイル操作は一覧とディスク上の結果を照合する。実施した検証と未確認の範囲を区別して伝える。
+- 失敗したテストはクリーンな `main` でも確認する。依頼と無関係な既存の失敗は報告し、修正・除外・削除しない。性能テストの失敗は単独で再確認し、基準を緩めない。
 
-## The code
+## 公式リポジトリへ PR を出す場合のみ
 
-- **Layout.** `crates/rf-app` is the interface (GPUI), `rf-win` everything that talks to Windows,
-  `rf-core`, `rf-archive` and `rf-nearby` are shared with the macOS app, `rf-dialog` is the DLL that
-  runs inside other programs for Open/Save, `rf-shellguard` watches the Explorer replacement,
-  `rf-convert` is the converter's core (pure Rust: what turns into what, and the writing). The
-  macOS app (`macos/`, `crates/rf-mac`) is outside the Windows workspace and builds on a Mac only:
-  if you change a public type in a shared crate, search `crates/rf-mac` for its uses.
-- **Nothing waits on the interface thread.** Disk, shell and network calls run on a background
-  executor; a slow or failing part must not freeze or take down another one.
-- **Comments say why**, in plain English, with the issue number, the way the code around them does.
-- **Interface texts** are written in Turkish inside `t!("...")`, with the English in
-  `crates/rf-app/src/i18n_en.rs`. If you do not know Turkish, put the English in both places and say
-  so in the pull request. Do not edit `crates/rf-app/locales/*.json`: the maintainer runs the
-  translations.
+[CONTRIBUTING.md](CONTRIBUTING.md) と異なる点は本ファイルを優先する。
 
-## Building and trying
-
-```
-cargo test -p rf-app -p rf-win -p rf-core
-cargo run -p rf-app --bin rustyfiles -- C:\some\folder
-```
-
-- **Try it in a copy with its own settings**, never on the user's real ones:
-  `RUSTYFILES_CONFIG_DIR=<empty folder>` and `RUSTYFILES_MULTI_INSTANCE=1`.
-- Do not end `explorer.exe`, change the shell in the registry, or do anything that asks for
-  administrator rights as part of a test.
-- Add a test for logic that can break (parsing, sorting, file operations). Tests that measure speed
-  depend on the machine: if one fails, run it alone before believing it, and never loosen its limit.
-- **A test fails?** Run it on a clean `main` first. If it fails there too it is not yours: say so in
-  the pull request, and do not "fix", skip or delete it on the way.
-- **What CI runs on a pull request:** `cargo test --workspace`, a release build
-  (`cargo build --release -p rf-app -p rf-dialog`), and a release build for Windows on ARM with
-  `--locked` (`--target aarch64-pc-windows-msvc`). So the code has to compile for ARM64 too (no
-  x86-only code without a `cfg`), and `Cargo.lock` has to be committed whenever a dependency changed.
-
-## Commits and the pull request's text
-
-- **Every commit of the branch lands in the history as it is** (branches are merged, not squashed).
-  So each commit title is short, plain English, under 72 characters, and says what changed for the
-  person using the program: "The tab menu has Open in terminal", not "feat: add menu item" or "fix
-  review comments". Squash work-in-progress commits before asking for review.
-- **Title of the pull request:** the same style.
-- **Body:** what was wrong and why, what you changed, and how you tried it (Windows version, the
-  steps, a picture for anything visible). Link the issue.
-- **Try it, and show it.** As far as you can, run the change on a real window and do what the issue
-  describes; put a screenshot (a short GIF for anything that moves) in the pull request. A change we
-  have seen working is reviewed much sooner than one that only compiles.
-- **Say what you did not try.** "Compiles and the tests pass" is not "works": if the change was never
-  run on a real window, write that. An honest "untested on Windows 10" is worth more than a
-  confident summary.
+- 公式 PR 用ブランチは `gelenmedya/rustyfiles` の最新 `main` を基準にする。対象 Issue の最新コメントまで読み、進行中・最近マージされた PR との重複を確認する。
+- 1 件の変更につき 1 PR とし、無関係なリファクタリング、作業メモ、`.agent-screenshots/`、ツール設定は含めない。新しい依存関係は事前に Issue で相談する。
+- バージョン、`.github/workflows/`、`vendor/`、`Cargo.lock` の変更は直接関係する場合に限る。依存関係を変えたら `Cargo.lock` もコミットする。
+- [CI](.github/workflows/ci.yml) の `cargo test --workspace`、リリースビルド、Windows ARM64 の `--locked` ビルドに対応する。x86 固有のコードは `cfg` で分ける。
+- レビュー前に作業途中のコミットをまとめる。公式向けのコミットと PR のタイトルは、利用者にとっての変更を72文字未満の英語で表す。本文には Issue、原因、修正内容、Windows の版、検証手順と結果を記し、画面変更にはスクリーンショットか短い GIF を添える。
