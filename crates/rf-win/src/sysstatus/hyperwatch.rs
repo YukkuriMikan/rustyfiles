@@ -4,7 +4,10 @@
 //!   in HyperIsland only when the user caused it: such a key a moment before, or the Dock's own slider. A program that sets the volume
 //!   itself (a game, a call ducking the music) shows nothing. Read through raw input on a message-only window (`RIDEV_INPUTSINK`: the
 //!   keys reach it whichever program is in front, as Windows' own volume box sees them); only the key's code is looked at, never what
-//!   is typed.
+//!   is typed. NOT WHILE THE KEYBOARD LAYER'S HOOK IS UP: Windows does not call a low-level keyboard hook of a program that has raw
+//!   keyboard input registered while that program's own window is in front (unless another program's hook was installed after it). With
+//!   our Start in front the layer never saw the Windows key, sent no mask key, and Windows' own Start opened (issue 2918). So while the
+//!   hook is up it tells the watch about these keys itself ([`key_from_hook`]), and raw input is registered only while it is not.
 //! * A LAPTOP PANEL'S BRIGHTNESS, which Windows announces when it changes (`GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS`, a power setting
 //!   notification with the new percentage). An external monitor sends nothing (its brightness is changed over DDC/CI); that one shows
 //!   only when it is changed from the Dock's own slider.
@@ -12,7 +15,7 @@
 //! One thread with one window, made when HyperIsland starts and closed when its subscription is dropped. Nothing is polled.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
 
 use super::Subscription;
 
@@ -30,6 +33,82 @@ pub fn is_user_key(vk: u16) -> bool {
     // VK_VOLUME_MUTE 0xAD, VK_VOLUME_DOWN 0xAE, VK_VOLUME_UP 0xAF, VK_MEDIA_NEXT_TRACK 0xB0, VK_MEDIA_PREV_TRACK 0xB1,
     // VK_MEDIA_STOP 0xB2, VK_MEDIA_PLAY_PAUSE 0xB3
     (0xAD..=0xB3).contains(&vk)
+}
+
+/// How many of our low-level keyboard hooks are up ([`HookUp`]).
+static HOOKS: AtomicUsize = AtomicUsize::new(0);
+/// The running watch's window (0: none).
+static WINDOW: AtomicIsize = AtomicIsize::new(0);
+
+/// Whether the watch reads the keys through raw input, with this many of our keyboard hooks up. Pure.
+pub fn wants_raw_input(hooks: usize) -> bool {
+    hooks == 0
+}
+
+/// To the watch's window: a hook came up or went, look again at whether raw input is wanted.
+#[cfg(windows)]
+const WM_HOOKS_CHANGED: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 1;
+/// To the watch's window: the hook saw a volume or media key go down.
+#[cfg(windows)]
+const WM_HOOK_KEY: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 2;
+
+/// Posts to the watch's window, if a watch runs. Does not wait.
+#[cfg(windows)]
+fn post(msg: u32) {
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    let w = WINDOW.load(Ordering::SeqCst);
+    if w != 0 {
+        let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(HWND(w as *mut _)), msg, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+/// Held by a hook's thread for as long as its hook is installed: the watch keeps off raw keyboard input meanwhile.
+#[cfg(windows)]
+pub struct HookUp(());
+
+#[cfg(windows)]
+impl HookUp {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> HookUp {
+        HOOKS.fetch_add(1, Ordering::SeqCst);
+        post(WM_HOOKS_CHANGED);
+        HookUp(())
+    }
+}
+
+#[cfg(windows)]
+impl Drop for HookUp {
+    fn drop(&mut self) {
+        HOOKS.fetch_sub(1, Ordering::SeqCst);
+        post(WM_HOOKS_CHANGED);
+    }
+}
+
+/// A key event the hook was called for. Called from the hook's callback: one comparison, and a post for the few keys that count.
+#[cfg(windows)]
+pub fn key_from_hook(vk: u32, down: bool) {
+    if down && u16::try_from(vk).is_ok_and(is_user_key) {
+        post(WM_HOOK_KEY);
+    }
+}
+
+/// Registers raw keyboard input for the watch's window, or takes it back, as [`wants_raw_input`] says.
+#[cfg(windows)]
+fn follow_hooks(hwnd: windows::Win32::Foundation::HWND) {
+    use windows::Win32::UI::Input::{RAWINPUTDEVICE, RIDEV_INPUTSINK, RIDEV_REMOVE, RegisterRawInputDevices};
+    // (raw input needs a window that is not message-only for INPUTSINK on some systems; a message-only one works on Windows 10 and 11)
+    let on = wants_raw_input(HOOKS.load(Ordering::SeqCst));
+    // (taking it back names no window: Windows refuses the call otherwise)
+    let keyboard = RAWINPUTDEVICE {
+        usUsagePage: 0x01,
+        usUsage: 0x06,
+        dwFlags: if on { RIDEV_INPUTSINK } else { RIDEV_REMOVE },
+        hwndTarget: if on { hwnd } else { Default::default() },
+    };
+    // (taking back what was never registered may fail: nothing to say then)
+    if unsafe { RegisterRawInputDevices(&[keyboard], size_of::<RAWINPUTDEVICE>() as u32) }.is_err() && on {
+        log::warn!("hyperwatch: the keys cannot be watched");
+    }
 }
 
 /// The percentage in a `GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS` notification's data (a little-endian DWORD, 0 to 100). Pure.
@@ -70,7 +149,6 @@ fn run(out: Arc<AtomicIsize>, callback: Box<dyn Fn(Signal) + Send>) {
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::System::Power::{RegisterPowerSettingNotification, UnregisterPowerSettingNotification};
     use windows::Win32::System::SystemServices::GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS;
-    use windows::Win32::UI::Input::{RAWINPUTDEVICE, RIDEV_INPUTSINK, RegisterRawInputDevices};
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DEVICE_NOTIFY_WINDOW_HANDLE, DispatchMessageW, GetMessageW, HWND_MESSAGE, MSG, RegisterClassW, WINDOW_EX_STYLE,
         WINDOW_STYLE, WNDCLASSW,
@@ -91,16 +169,16 @@ fn run(out: Arc<AtomicIsize>, callback: Box<dyn Fn(Signal) + Send>) {
             let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd);
             return;
         }
-        // (raw input needs a window that is not message-only for INPUTSINK on some systems; a message-only one works on Windows 10 and 11)
-        let keyboard = RAWINPUTDEVICE { usUsagePage: 0x01, usUsage: 0x06, dwFlags: RIDEV_INPUTSINK, hwndTarget: hwnd };
-        if RegisterRawInputDevices(&[keyboard], size_of::<RAWINPUTDEVICE>() as u32).is_err() {
-            log::warn!("hyperwatch: the keys cannot be watched");
-        }
+        // (the window is known to the hook before the hooks are counted: one that comes up in between posts, and is followed below)
+        WINDOW.store(hwnd.0 as isize, Ordering::SeqCst);
+        follow_hooks(hwnd);
         let power = RegisterPowerSettingNotification(HANDLE(hwnd.0), &GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS, DEVICE_NOTIFY_WINDOW_HANDLE);
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             DispatchMessageW(&msg);
         }
+        // (a watch started meanwhile has put its own window there)
+        let _ = WINDOW.compare_exchange(hwnd.0 as isize, 0, Ordering::SeqCst, Ordering::SeqCst);
         if let Ok(p) = power {
             let _ = UnregisterPowerSettingNotification(p);
         }
@@ -127,6 +205,14 @@ unsafe extern "system" fn proc(hwnd: windows::Win32::Foundation::HWND, msg: u32,
                 }
             }
             unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+        }
+        WM_HOOKS_CHANGED => {
+            follow_hooks(hwnd);
+            windows::Win32::Foundation::LRESULT(0)
+        }
+        WM_HOOK_KEY => {
+            tell(Signal::UserKey);
+            windows::Win32::Foundation::LRESULT(0)
         }
         WM_POWERBROADCAST if wp.0 as u32 == PBT_POWERSETTINGCHANGE => {
             let s = unsafe { &*(lp.0 as *const POWERBROADCAST_SETTING) };

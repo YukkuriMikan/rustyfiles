@@ -200,6 +200,7 @@ pub fn main() {
     // (not in the installation folder: see `rf_win::ownfolder`)
     rf_win::ownfolder::leave();
     crate::install_panic_log();
+    rf_win::fp_guard::install();
     rf_win::shell::suppress_critical_error_dialogs();
     rf_win::thumbs::keep_gdiplus_alive();
     // Into rustyfiles.log too, as the app's own lines (the file takes lines from several processes). WHY (issue 660): DirectLook has no
@@ -234,6 +235,7 @@ pub fn main() {
 
     // (DirectLook opens on the card: the fast start is for the file manager's own window only, see `fast_start::before_app`)
     crate::fast_start::before_app(false);
+    gpui_platform_windows::hybrid::set_mode(crate::settings::start_renderer_mode(false));
     gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| {
         rf_win::shell::mark_ui_thread();
         gpui_kit::init(cx);

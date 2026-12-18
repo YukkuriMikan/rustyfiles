@@ -245,6 +245,17 @@ impl HideWorld for RealWorld {
         })
     }
 
+    fn fullscreen_rects(&mut self) -> Vec<[i32; 4]> {
+        self.monitors()
+            .into_iter()
+            .filter(|m| {
+                let [l, t, r, b] = m.rect;
+                crate::dock::fullscreen::on_monitor(Rect::new(l, t, r, b))
+            })
+            .map(|m| m.rect)
+            .collect()
+    }
+
     fn monitors(&mut self) -> Vec<MonitorGeom> {
         let mut v: Vec<MonitorGeom> = Vec::new();
         // SAFETY: `v` outlives the call. The thread is per-monitor DPI aware (see `run_thread`), so rectangles are physical pixels.

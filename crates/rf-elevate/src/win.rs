@@ -6,6 +6,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use windows::Win32::Devices::DeviceAndDriverInstallation::{
+    CM_Disable_DevNode, CM_Enable_DevNode, CM_Get_Device_IDW, CM_Get_Parent, CM_Locate_DevNodeW, CM_DISABLE_UI_NOT_OK, CM_LOCATE_DEVNODE_NORMAL, CR_ACCESS_DENIED,
+    CR_NO_SUCH_DEVNODE, CR_SUCCESS, DIGCF_DEVICEINTERFACE, DIGCF_PRESENT, SP_DEVICE_INTERFACE_DATA, SP_DEVICE_INTERFACE_DETAIL_DATA_W, SP_DEVINFO_DATA,
+    SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInterfaces, SetupDiGetClassDevsW, SetupDiGetDeviceInterfaceDetailW,
+};
 use windows::Win32::Foundation::{CloseHandle, ERROR_BROKEN_PIPE, ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, HANDLE, HLOCAL, LocalFree};
 use windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -14,7 +19,7 @@ use windows::Win32::Security::{
     GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenUser,
 };
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAGS_AND_ATTRIBUTES, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_NONE,
+    CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAGS_AND_ATTRIBUTES, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_NONE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     GetDriveTypeW, GetVolumeInformationW, MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
     WriteFile,
 };
@@ -23,7 +28,8 @@ use windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeServerProcessId, ImpersonateNamedPipeClient, PIPE_READMODE_BYTE, PeekNamedPipe,
     PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT, WaitNamedPipeW,
 };
-use windows::Win32::System::IO::CancelIoEx;
+use windows::Win32::System::IO::{CancelIoEx, DeviceIoControl};
+use windows::Win32::System::Ioctl::{GUID_DEVINTERFACE_DISK, IOCTL_STORAGE_GET_DEVICE_NUMBER};
 use windows::Win32::System::TaskScheduler::{ITaskFolder, ITaskService, TASK_CREATE_OR_UPDATE, TASK_LOGON_INTERACTIVE_TOKEN, TaskScheduler};
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetExitCodeProcess, INFINITE, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -32,7 +38,7 @@ use windows::Win32::System::Threading::{
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
 use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
-use windows::core::{BSTR, HSTRING, PWSTR, w};
+use windows::core::{BSTR, HSTRING, PCWSTR, PWSTR, w};
 
 use crate::{EXE_NAME, INSTALL_DIR_NAME, Request, exit, wire};
 
@@ -717,6 +723,126 @@ fn serve_shortcut(pipe: HANDLE, req: &crate::ShortcutSave) {
     }
 }
 
+// ---------------------------------------------------------------- USB force stop / resume (#3065)
+
+/// The number Windows gives the disk behind `device` (a volume as `\\.\D:` or a disk interface path). Opened without access
+/// rights; nothing is read from the disk. Copied from rf-win's `device_eject` to keep the elevated helper tiny.
+fn disk_number(device: PCWSTR) -> Option<u32> {
+    // STORAGE_DEVICE_NUMBER: device type, device number, partition number
+    let mut out = [0u32; 3];
+    // SAFETY: the handle is opened and closed here; the output buffer is 12 bytes and the call is told so
+    unsafe {
+        let h = CreateFileW(device, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None).ok()?;
+        let mut got = 0u32;
+        let ok = DeviceIoControl(h, IOCTL_STORAGE_GET_DEVICE_NUMBER, None, 0, Some(out.as_mut_ptr() as *mut _), 12, Some(&mut got), None);
+        let _ = CloseHandle(h);
+        ok.ok()?;
+    }
+    // (7: a disk; a disc drive or virtual device has another type and its own numbering)
+    (out[0] == 7).then_some(out[1])
+}
+
+/// The device node of the disk drive `letter` is on, when it is one disk that is present.
+fn disk_node(letter: char) -> Option<u32> {
+    let volume = wide_str(&format!(r"\\.\{}:", letter.to_ascii_uppercase()));
+    let wanted = disk_number(PCWSTR(volume.as_ptr()))?;
+    let mut found = None;
+    // SAFETY: the device list is made and destroyed here; each structure has its size field set as the API asks, the detail
+    // buffer is as long as the API said it needs, and the path read from it is NUL-ended by the API.
+    unsafe {
+        let set = SetupDiGetClassDevsW(Some(&GUID_DEVINTERFACE_DISK), PCWSTR::null(), None, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE).ok()?;
+        for index in 0..256u32 {
+            let mut iface = SP_DEVICE_INTERFACE_DATA { cbSize: size_of::<SP_DEVICE_INTERFACE_DATA>() as u32, ..Default::default() };
+            if SetupDiEnumDeviceInterfaces(set, None, &GUID_DEVINTERFACE_DISK, index, &mut iface).is_err() {
+                break;
+            }
+            let mut need = 0u32;
+            let _ = SetupDiGetDeviceInterfaceDetailW(set, &iface, None, 0, Some(&mut need), None);
+            if need == 0 {
+                continue;
+            }
+            let mut buf = vec![0u64; need as usize / 8 + 2];
+            let detail = buf.as_mut_ptr() as *mut SP_DEVICE_INTERFACE_DETAIL_DATA_W;
+            (*detail).cbSize = size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as u32;
+            let mut info = SP_DEVINFO_DATA { cbSize: size_of::<SP_DEVINFO_DATA>() as u32, ..Default::default() };
+            if SetupDiGetDeviceInterfaceDetailW(set, &iface, Some(detail), need, None, Some(&mut info)).is_err() {
+                continue;
+            }
+            let path = PCWSTR(std::ptr::addr_of!((*detail).DevicePath) as *const u16);
+            if disk_number(path) == Some(wanted) {
+                found = Some(info.DevInst);
+                break;
+            }
+        }
+        let _ = SetupDiDestroyDeviceInfoList(set);
+    }
+    found
+}
+
+/// The device above `node` (a USB disk's parent is the USB device itself).
+fn parent_of(node: u32) -> Option<u32> {
+    let mut parent = 0u32;
+    // SAFETY: writes one number
+    (unsafe { CM_Get_Parent(&mut parent, node, 0) } == CR_SUCCESS).then_some(parent)
+}
+
+/// A device node's instance id (`USB\VID_...\serial`).
+fn id_of(node: u32) -> String {
+    let mut buf = [0u16; 512];
+    // SAFETY: the buffer's length is its own
+    if unsafe { CM_Get_Device_IDW(node, &mut buf, 0) } == CR_SUCCESS { from_wide(&buf) } else { String::new() }
+}
+
+/// `usbstop <letter>`: force-stop the USB device behind the drive. Only the disk's parent node whose own id starts with `USB\`
+/// is disabled, so an internal, NVMe or SCSI disk is refused before Windows is asked anything. Answers `ok <device id>` or
+/// `err <code>`.
+fn serve_usb_stop(pipe: HANDLE, letter: char) {
+    let Some(disk) = disk_node(letter) else {
+        write_line(pipe, &format!("err {}", CR_NO_SUCH_DEVNODE.0));
+        return;
+    };
+    let Some(parent) = parent_of(disk) else {
+        write_line(pipe, &format!("err {}", CR_NO_SUCH_DEVNODE.0));
+        return;
+    };
+    let id = id_of(parent);
+    if !id.to_ascii_uppercase().starts_with("USB\\") {
+        write_line(pipe, &format!("err {}", CR_ACCESS_DENIED.0));
+        return;
+    }
+    // SAFETY: `parent` is a device node found by Windows' device manager; the flag keeps Windows from showing its own UI
+    let r = unsafe { CM_Disable_DevNode(parent, CM_DISABLE_UI_NOT_OK) };
+    if r == CR_SUCCESS {
+        write_line(pipe, &format!("ok {id}"));
+    } else {
+        write_line(pipe, &format!("err {}", r.0));
+    }
+}
+
+/// `usbresume <device id>`: enable again the USB device node with that exact instance id. The node's own id is checked once
+/// more before Windows is asked, so nothing that is not a USB device is ever enabled. Answers `ok` or `err <code>`.
+fn serve_usb_resume(pipe: HANDLE, id: &str) {
+    let wide_id = wide_str(id);
+    let mut node = 0u32;
+    // SAFETY: writes one node number; the id buffer is NUL-terminated by `wide_str`
+    let r = unsafe { CM_Locate_DevNodeW(&mut node, PCWSTR(wide_id.as_ptr()), CM_LOCATE_DEVNODE_NORMAL) };
+    if r != CR_SUCCESS {
+        write_line(pipe, &format!("err {}", r.0));
+        return;
+    }
+    if !id_of(node).to_ascii_uppercase().starts_with("USB\\") {
+        write_line(pipe, &format!("err {}", CR_ACCESS_DENIED.0));
+        return;
+    }
+    // SAFETY: `node` is a located device node and was checked to be a USB device
+    let r = unsafe { CM_Enable_DevNode(node, 0) };
+    if r == CR_SUCCESS {
+        write_line(pipe, "ok");
+    } else {
+        write_line(pipe, &format!("err {}", r.0));
+    }
+}
+
 /// `serve`: what the task runs. Listens on the user's pipe, answers one request per connection, exits after a minute without one.
 /// The pipe is made as the first and only instance of its name: if another program holds the name already, the helper does not
 /// serve (and the app, which checks the other end, does not believe that program either).
@@ -772,6 +898,16 @@ pub fn serve() -> u32 {
             Some(Request::Mft(letter)) => {
                 busy.store(true, Ordering::Relaxed);
                 serve_mft(pipe, letter);
+                busy.store(false, Ordering::Relaxed);
+            }
+            Some(Request::UsbStop(letter)) => {
+                busy.store(true, Ordering::Relaxed);
+                serve_usb_stop(pipe, letter);
+                busy.store(false, Ordering::Relaxed);
+            }
+            Some(Request::UsbResume(ref id)) => {
+                busy.store(true, Ordering::Relaxed);
+                serve_usb_resume(pipe, id);
                 busy.store(false, Ordering::Relaxed);
             }
             Some(Request::Shortcut(ref req)) => {

@@ -50,6 +50,10 @@ Working with an AI coding tool? Point it at [AGENTS.md](AGENTS.md) first: the sa
 - **Tests:** add one for logic that can break (parsing, sorting, file operations). The suites must
   pass.
 
+Once a pull request of yours is merged, you can take the Contributor role on our
+[Discord](https://discord.gg/rustyfiles): connect GitHub to your Discord account, then server name ›
+Linked Roles › Contributor.
+
 ## Texts in the interface
 
 The interface is written in Turkish and shown in 49 languages. A new text goes through

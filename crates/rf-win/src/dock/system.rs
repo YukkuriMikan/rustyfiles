@@ -1006,6 +1006,9 @@ fn watch_shell(ctx: &mut Ctx, cause: Cause) {
         log::info!("shell host: the shell window changed, mode {}{}", mode.name(), if mode_changed { " (the mode changed)" } else { "" });
         ctx.emit(SystemEvent::ShellChanged(mode));
     }
+    if ctx.shell.mode() == crate::shellhost::ShellMode::Shell {
+        crate::shellhost::shellhook::ensure_taskman_if_missing();
+    }
 }
 
 const HSHELL_WINDOWDESTROYED: usize = 2;

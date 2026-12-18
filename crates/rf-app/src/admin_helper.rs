@@ -256,6 +256,63 @@ pub fn delete_shared(paths: &[std::path::PathBuf]) -> SharedDelete {
     }
 }
 
+/// Whether the demo hook is on (`RUSTYFILES_EJECT_FAKE=1`): a made-up removable `Z:` drive stands in for a USB drive, so the
+/// force-stop and reconnect paths can be tried without real hardware. One place for the switch, so every caller agrees.
+pub(crate) fn eject_fake() -> bool {
+    std::env::var_os("RUSTYFILES_EJECT_FAKE").is_some()
+}
+
+/// Force-stops the USB device behind drive `letter` through the administrator helper (#3065): the helper disables the disk's
+/// USB parent node, only after checking that its id starts with `USB\`. Returns that parent's device id, which
+/// [`usb_resume`] later enables again. Blocking: not on the interface's thread.
+pub fn usb_stop(letter: char) -> Result<String, String> {
+    if eject_fake() {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        return Ok("USB\\VID_FAKE\\RF3020".to_string());
+    }
+    if !ON.load(Ordering::Relaxed) {
+        return Err(t!("Zorla durdurmak için yönetici yardımcısı gerekli: Ayarlar → Gelişmiş").to_string());
+    }
+    let req = rf_elevate::Request::UsbStop(letter.to_ascii_uppercase());
+    match rf_elevate::win::call(&req) {
+        Ok(ans) => match ans.strip_prefix("ok ") {
+            Some(id) if !id.is_empty() => Ok(id.to_string()),
+            _ => {
+                log::warn!("admin helper: usb stop failed: {ans}");
+                Err(t!("Aygıt zorla durdurulamadı").to_string())
+            }
+        },
+        Err(e) => {
+            log::warn!("admin helper: usb stop call failed: {e:?}");
+            Err(t!("Aygıt zorla durdurulamadı").to_string())
+        }
+    }
+}
+
+/// Enables again the USB device node with `device_id` (as returned by [`usb_stop`]) through the administrator helper. Blocking:
+/// not on the interface's thread.
+pub fn usb_resume(device_id: &str) -> Result<(), String> {
+    if eject_fake() {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        return Ok(());
+    }
+    if !ON.load(Ordering::Relaxed) {
+        return Err(t!("Zorla durdurmak için yönetici yardımcısı gerekli: Ayarlar → Gelişmiş").to_string());
+    }
+    let req = rf_elevate::Request::UsbResume(device_id.to_string());
+    match rf_elevate::win::call(&req) {
+        Ok(ans) if ans == "ok" => Ok(()),
+        Ok(ans) => {
+            log::warn!("admin helper: usb resume failed: {ans}");
+            Err(t!("Aygıt yeniden bağlanamadı").to_string())
+        }
+        Err(e) => {
+            log::warn!("admin helper: usb resume call failed: {e:?}");
+            Err(t!("Aygıt yeniden bağlanamadı").to_string())
+        }
+    }
+}
+
 /// Turns the switch: `on` is what the user asked for.
 pub fn toggle(on: bool, cx: &mut App) {
     if BUSY.swap(true, Ordering::Relaxed) {

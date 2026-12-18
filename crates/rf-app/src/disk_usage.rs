@@ -40,6 +40,8 @@ pub enum DiskEvent {
     /// Open this folder in a new tab, and leave this tab on the analysis (issue 35: "investigating a large subfolder ruins your
     /// current analysis progress because you lose the broader disk usage view and have to trigger a rescan all over again").
     OpenInNewTab(PathBuf),
+    /// Delete this item, asked about as in a folder (issue 2985).
+    Delete(PathBuf),
 }
 
 impl EventEmitter<DiskEvent> for DiskUsageView {}
@@ -182,6 +184,7 @@ impl DiskUsageView {
             self._dupes_sub = Some(cx.subscribe(&view, |_, _, ev: &DiskEvent, cx| match ev {
                 DiskEvent::ShowInFolder(p) => cx.emit(DiskEvent::ShowInFolder(p.clone())),
                 DiskEvent::OpenInNewTab(p) => cx.emit(DiskEvent::OpenInNewTab(p.clone())),
+                DiskEvent::Delete(p) => cx.emit(DiskEvent::Delete(p.clone())),
             }));
             self.dupes = Some(view);
         }
@@ -273,6 +276,33 @@ impl DiskUsageView {
         }
     }
 
+    /// What Del deletes here: the selected item, while the tab that shows it is in front.
+    pub(crate) fn selected_path(&self) -> Option<PathBuf> {
+        let t = self.tree.as_ref().filter(|_| self.tab == Tab::Usage)?;
+        self.selected.map(|id| t.path(id))
+    }
+
+    /// These are gone from the disk: they leave the analysis, and their sizes the folders above them, without a new scan.
+    fn drop_gone(&mut self, gone: &[PathBuf], cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.as_mut() else { return };
+        let ids: Vec<u32> = gone.iter().filter_map(|p| tree.find(p)).filter(|&id| id != 0).collect();
+        if ids.is_empty() {
+            return;
+        }
+        let t = Arc::make_mut(tree);
+        for id in ids {
+            if t.lies_in(self.cur, id) {
+                self.cur = t.parent(id).unwrap_or(0);
+            }
+            t.remove(id);
+        }
+        self.ahead.clear();
+        self.selected = None;
+        self.hover = None;
+        self.refresh_kids();
+        cx.notify();
+    }
+
     fn context_menu(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) {
         let Some(t) = &self.tree else { return };
         let is_dir = t.is_dir(id);
@@ -293,9 +323,18 @@ impl DiskUsageView {
                 let _ = me.update(cx, |v, cx| v.open_in_new_tab(id, cx));
             }));
         }
-        items.push(Item::action(t!("Klasörde göster"), MenuIcon::Lucide(L::FolderSearch), move |_, cx| {
-            let _ = me.update(cx, |v, cx| v.show_in_folder(id, cx));
+        let path = t.path(id);
+        items.push(Item::action(t!("Klasörde göster"), MenuIcon::Lucide(L::FolderSearch), {
+            let me = me.clone();
+            move |_, cx| {
+                let _ = me.update(cx, |v, cx| v.show_in_folder(id, cx));
+            }
         }));
+        items.push(Item::Separator);
+        let delete = Item::action(t!("Sil"), MenuIcon::Lucide(L::Trash), move |_, cx| {
+            let _ = me.update(cx, |_, cx| cx.emit(DiskEvent::Delete(path.clone())));
+        });
+        items.push(delete.hint("Del"));
         fluent_menu::show(Menu { quick: Vec::new(), items }, window.mouse_position(), window, cx);
     }
 
@@ -310,6 +349,23 @@ impl DiskUsageView {
         }
         self.cells.as_ref().map(|(_, c)| c.as_slice()).unwrap_or(&[])
     }
+}
+
+/// After a deletion of ours: what is really gone (looked at off this thread) leaves the analyses that are open, which would count
+/// it until F5 (issue 2985).
+pub(crate) fn forget_deleted(cx: &mut App, paths: Vec<PathBuf>) {
+    let open = crate::workspace::open_analyses(cx);
+    if open.is_empty() {
+        return;
+    }
+    cx.spawn(async move |cx| {
+        let gone: Vec<PathBuf> =
+            cx.background_spawn(async move { paths.into_iter().filter(|p| std::fs::symlink_metadata(p).is_err()).collect() }).await;
+        for view in open {
+            let _ = view.update(cx, |v, cx| v.drop_gone(&gone, cx));
+        }
+    })
+    .detach();
 }
 
 fn build_cells(t: &DiskTree, m: Metric, kids: &[u32], w: f32, h: f32) -> Vec<Cell> {

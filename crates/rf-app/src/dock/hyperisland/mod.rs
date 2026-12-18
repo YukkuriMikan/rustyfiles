@@ -39,6 +39,8 @@ pub enum Event {
     Expand,
     /// Escape or a click elsewhere: the expanded form is put back.
     Collapse,
+    /// The playing track's cover came or changed: only drawn again.
+    Cover,
 }
 
 struct Hyper {
@@ -166,6 +168,7 @@ pub fn apply(event: Event, cx: &mut App) {
         Event::Cycle => h.model.cycle(now),
         Event::Expand => h.model.expand(),
         Event::Collapse => h.model.collapse(now),
+        Event::Cover => {}
     }
     refresh(cx);
 }

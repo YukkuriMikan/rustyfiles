@@ -25,6 +25,8 @@ pub struct HyperView {
     _activation: Option<Subscription>,
     /// The capsule's shape last sent to the glass and the region (window device px, x y w h): nothing is sent while it stands.
     sent: Option<[f32; 4]>,
+    /// The playing track's cover as a picture GPUI draws, with the number of the cover it was made from (made once per cover).
+    cover: Option<(u64, std::sync::Arc<RenderImage>)>,
 }
 
 impl HyperView {
@@ -44,6 +46,7 @@ impl HyperView {
             pending_expand: None,
             _activation: Some(activation),
             sent: None,
+            cover: None,
         }
     }
 
@@ -78,6 +81,16 @@ impl HyperView {
             rf_win::dock::hit::set_region(hwnd, &rf_win::dock::hit::parts(shape, radius, &[], rc.right - rc.left, rc.bottom - rc.top));
         })
         .detach();
+    }
+
+    /// The cover of a music activity's track, when Windows gave one: made into a picture once per cover.
+    fn cover_of(&mut self, a: &Activity) -> Option<std::sync::Arc<RenderImage>> {
+        let Activity::Music { title, .. } = a else { return None };
+        let art = super::sources::cover_for(title)?;
+        if self.cover.as_ref().map(|c| c.0) != Some(art.id) {
+            self.cover = super::super::control_centre::art_image(&art).map(|i| (art.id, i));
+        }
+        self.cover.as_ref().map(|c| c.1.clone())
     }
 
     pub fn on_hidden(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -160,7 +173,8 @@ impl Render for HyperView {
         let Some(a) = compact else {
             return div().size_full().into_any_element();
         };
-        let body = if form == Form::Expanded { expanded(&a, ink, cx) } else { capsule(&a, minimal.as_ref(), ink) };
+        let cover = self.cover_of(&a);
+        let body = if form == Form::Expanded { expanded(&a, cover, ink, cx) } else { capsule(&a, cover, minimal.as_ref(), ink) };
         div()
             .id("hyperisland")
             .relative()
@@ -222,12 +236,18 @@ fn level_line(level: f32, width: Option<f32>, ink: Ink) -> Div {
 
 /// The compact form: the activity's symbol on a small round plate, then either its level as a line across the capsule with the
 /// number at its end (the volume, the brightness), or its words, centred; the activity before it as a small circle at the end.
-fn capsule(a: &Activity, minimal: Option<&Activity>, ink: Ink) -> AnyElement {
+fn capsule(a: &Activity, cover: Option<std::sync::Arc<RenderImage>>, minimal: Option<&Activity>, ink: Ink) -> AnyElement {
     let (main, second, level) = words_of(a);
-    let plate = div().size(px(24.)).flex_shrink_0().rounded_full().bg(ink.accent.opacity(0.20)).flex().items_center().justify_center().child(Icon::new(icon_of(a)).size(px(13.)).text_color(ink.accent));
+    let plate = match cover {
+        // (the track's cover, when it has one, in place of the symbol)
+        Some(c) => gpui_kit::img(c).size(px(24.)).flex_shrink_0().rounded(px(6.)).into_any_element(),
+        None => div().size(px(24.)).flex_shrink_0().rounded_full().bg(ink.accent.opacity(0.20)).flex().items_center().justify_center().child(Icon::new(icon_of(a)).size(px(13.)).text_color(ink.accent)).into_any_element(),
+    };
     let mut row = h_flex().size_full().pl(px(6.)).pr(px(14.)).gap(px(10.)).items_center().justify_center().child(plate);
+    // (the end box keeps 36px as a floor for a percent value and grows to a wider word such as the muted word of #3421
+    // while the level bar gives up the room: a fixed 36px box wrapped that word onto two lines)
     row = match level {
-        Some(l) => row.child(level_line(l, None, ink)).child(div().w(px(36.)).flex_shrink_0().text_right().font_weight(FontWeight::SEMIBOLD).child(main)),
+        Some(l) => row.child(level_line(l, None, ink)).child(div().min_w(px(36.)).flex_shrink_0().whitespace_nowrap().text_right().font_weight(FontWeight::SEMIBOLD).child(main)),
         None => row.child(
             h_flex()
                 .flex_1()
@@ -246,13 +266,17 @@ fn capsule(a: &Activity, minimal: Option<&Activity>, ink: Ink) -> AnyElement {
 }
 
 /// The expanded form: the activity larger and centred; the music gets its three buttons, a level its full-width line.
-fn expanded(a: &Activity, ink: Ink, cx: &mut Context<HyperView>) -> AnyElement {
+fn expanded(a: &Activity, cover: Option<std::sync::Arc<RenderImage>>, ink: Ink, cx: &mut Context<HyperView>) -> AnyElement {
     let (main, second, level) = words_of(a);
+    let symbol = match cover {
+        Some(c) => gpui_kit::img(c).size(px(44.)).flex_shrink_0().rounded(px(9.)).into_any_element(),
+        None => div().size(px(32.)).flex_shrink_0().rounded_full().bg(ink.accent.opacity(0.18)).flex().items_center().justify_center().child(Icon::new(icon_of(a)).size(px(17.)).text_color(ink.accent)).into_any_element(),
+    };
     let head = h_flex()
         .gap(px(10.))
         .items_center()
         .justify_center()
-        .child(div().size(px(32.)).flex_shrink_0().rounded_full().bg(ink.accent.opacity(0.18)).flex().items_center().justify_center().child(Icon::new(icon_of(a)).size(px(17.)).text_color(ink.accent)))
+        .child(symbol)
         .child(
             v_flex()
                 .min_w_0()
@@ -268,9 +292,11 @@ fn expanded(a: &Activity, ink: Ink, cx: &mut Context<HyperView>) -> AnyElement {
             .flex()
             .items_center()
             .justify_center()
-            .when(big, |b| b.bg(ink.accent))
-            .hover(move |s| s.bg(if big { ink.accent.opacity(0.85) } else { ink.track }))
-            .child(Icon::new(icon).size(px(if big { 17. } else { 15. })).text_color(if big { gpui_kit::white() } else { ink.text }))
+            // (play / pause: a white disc with a black symbol, as the switches' white knob, readable on any accent and any cover;
+            // the accent fill with a white symbol was faint on light accents)
+            .when(big, |b| b.bg(gpui_kit::white()))
+            .hover(move |s| s.bg(if big { gpui_kit::white().opacity(0.85) } else { ink.track }))
+            .child(Icon::new(icon).size(px(if big { 17. } else { 15. })).text_color(if big { gpui_kit::black() } else { ink.text }))
             .on_mouse_down(MouseButton::Left, cx.listener(move |_, _, _, cx| {
                 cx.stop_propagation();
                 super::transport(t, cx);

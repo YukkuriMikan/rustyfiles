@@ -1,5 +1,5 @@
 //! The shell-mode live wallpaper host (issues #1310, #961, #332): gives live wallpaper apps
-//! (Wallpaper Engine, Lively Wallpaper, Sucrose, Rainmeter) the `Progman` / `WorkerW` window
+//! (Wallpaper Engine, Lively Wallpaper, Welpeper Live, Sucrose, Rainmeter) the `Progman` / `WorkerW` window
 //! hierarchy they expect when Explorer is not running, without calling `SetShellWindow`.
 //!
 //! WHY NOT `SetShellWindow`: rustyfiles' shell mode detection (`shellhost::mode`), `rf-shellguard`,
@@ -263,11 +263,18 @@ pub fn active_wallpaper_rects() -> Vec<Rect> {
         }
         return out;
     }
-    let Some(worker) = explorer_worker_hwnd() else {
-        return Vec::new();
-    };
     let mut out = Vec::new();
-    collect_visible_child_rects(worker, &mut out);
+    if let Some(worker) = explorer_worker_hwnd() {
+        collect_visible_child_rects(worker, &mut out);
+    }
+    // Some wallpaper apps on Windows 11 24H2+ parent their window straight to Explorer's `Progman`
+    // instead of its `WorkerW`; without this the cover stays opaque and hides them.
+    if out.is_empty() {
+        let shell = unsafe { GetShellWindow() };
+        if !shell.0.is_null() && !is_shell_app_runtime(&crate::shellhost::mode::owner_of(shell.0 as isize).program) {
+            collect_visible_child_rects(shell, &mut out);
+        }
+    }
     out
 }
 
@@ -958,14 +965,16 @@ unsafe extern "system" fn worker_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
 }
 
 /// The program a running process file belongs to, when it is one of the live wallpaper programs that look for the desktop's `WorkerW`:
-/// Wallpaper Engine's player (`wallpaper32.exe`, `wallpaper64.exe`) and Lively (its main program and its players all begin with
-/// `lively`). Compared without case; anything else is `None`.
+/// Wallpaper Engine's player (`wallpaper32.exe`, `wallpaper64.exe`), Lively (its main program and its players all begin with
+/// `lively`) and Welpeper Live (its program and its variants begin with `welpeper`). Compared without case; anything else is `None`.
 pub fn wallpaper_app_of(exe_name: &str) -> Option<&'static str> {
     let e = exe_name.to_ascii_lowercase();
     if e == "wallpaper32.exe" || e == "wallpaper64.exe" {
         Some("Wallpaper Engine")
     } else if e.starts_with("lively") && e.ends_with(".exe") {
         Some("Lively")
+    } else if e.starts_with("welpeper") && e.ends_with(".exe") {
+        Some("Welpeper Live")
     } else {
         None
     }
@@ -1011,6 +1020,8 @@ mod tests {
         assert_eq!(super::wallpaper_app_of("Wallpaper32.EXE"), Some("Wallpaper Engine"));
         assert_eq!(super::wallpaper_app_of("Lively.exe"), Some("Lively"));
         assert_eq!(super::wallpaper_app_of("Lively.PlayerWebView2.exe"), Some("Lively"));
+        assert_eq!(super::wallpaper_app_of("WelpeperLive.exe"), Some("Welpeper Live"));
+        assert_eq!(super::wallpaper_app_of("welpeper-live.EXE"), Some("Welpeper Live"));
         // the Steam UI of Wallpaper Engine and unrelated names are not players
         assert_eq!(super::wallpaper_app_of("wallpaperui.exe"), None);
         assert_eq!(super::wallpaper_app_of("wallpaper64.dll"), None);

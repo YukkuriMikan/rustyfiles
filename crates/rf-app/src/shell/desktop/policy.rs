@@ -50,6 +50,12 @@ pub fn delete_items(read_only: bool, scratch: bool, origins: &[Origin]) -> Resul
     Ok(shared)
 }
 
+/// Which kind of item a path is, for a delete that starts from paths (files dropped on the Recycle Bin) and not from the desktop's own
+/// items: below the Public Desktop it is a shared one, anything else counts as the user's own.
+pub fn origin_of_path(path: &Path, public: Option<&Path>) -> Origin {
+    if public.is_some_and(|d| is_under(path, d)) { Origin::Public } else { Origin::User }
+}
+
 /// Emptying the Recycle Bin: not in the protected preview, and not from a scratch desktop either. A scratch desktop is a place to try
 /// things on files of its own, but its Recycle Bin icon is the user's real bin, and emptying it would destroy what the user has kept
 /// in it. (What the user sends to the bin from a scratch desktop is only that desktop's own files.)
@@ -120,6 +126,15 @@ mod tests {
         assert_eq!(delete_items(true, false, &[Origin::Public]), Err(Refusal::ReadOnly));
         assert_eq!(delete_items(false, true, &[Origin::Public]), Err(Refusal::NotYours), "not the real Public Desktop from a scratch one");
         assert_eq!(delete_items(false, true, &[Origin::User]), Ok(false));
+    }
+
+    #[test]
+    fn a_path_below_the_public_desktop_is_a_shared_item_and_any_other_is_the_users_own() {
+        let public = Path::new(r"C:\Users\Public\Desktop");
+        assert_eq!(origin_of_path(Path::new(r"C:\Users\Public\Desktop\Steam.lnk"), Some(public)), Origin::Public);
+        assert_eq!(origin_of_path(Path::new(r"C:\Users\Public\Desktop2\a.lnk"), Some(public)), Origin::User);
+        assert_eq!(origin_of_path(Path::new(r"C:\Users\me\Desktop\a.lnk"), Some(public)), Origin::User);
+        assert_eq!(origin_of_path(Path::new(r"C:\Users\Public\Desktop\a.lnk"), None), Origin::User);
     }
 
     #[test]

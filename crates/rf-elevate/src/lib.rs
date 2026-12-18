@@ -33,7 +33,8 @@ pub mod mft;
 /// 4: shortcut changes are confirmed, the file table holds back what the caller may not list.
 /// 5: who may list a folder is read from the folder itself (its descriptor through its file id), not from the volume's $Secure.
 /// 6: the `deleteshared` request (items of the Public Desktop, after the helper's own question).
-pub const HELPER_VERSION: u32 = 6;
+/// 7: the `usbstop` and `usbresume` requests (force-stopping an in-use USB drive and bringing it back, #3065).
+pub const HELPER_VERSION: u32 = 7;
 
 /// The helper's file name, beside `rustyfiles.exe` in the app's folder and in Program Files.
 pub const EXE_NAME: &str = "rustyfiles-elevated.exe";
@@ -180,10 +181,25 @@ pub enum Request {
     /// after the helper's own question: any program of the user can reach the helper, so the user's yes is asked for by the helper
     /// itself, never taken from the caller. At most [`DELETE_SHARED_MAX`] paths.
     DeleteShared(Vec<String>),
+    /// Force-stop the USB device behind drive `letter` (its disk's parent device node, disabled through the device manager).
+    UsbStop(char),
+    /// Enable again the USB device node with this device instance id (`USB\...`), as returned by [`Request::UsbStop`].
+    UsbResume(String),
 }
 
 /// The most items one `deleteshared` request may name.
 pub const DELETE_SHARED_MAX: usize = 256;
+
+/// The longest USB device instance id a `usbresume` request may carry.
+pub const USB_ID_MAX: usize = 512;
+
+/// Whether `s` is a USB device instance id the helper may enable: printable ASCII without spaces or control characters, at most
+/// [`USB_ID_MAX`] bytes, and starting with `USB\` (compared without case, as Windows' ids are upper case in practice).
+pub fn valid_usb_id(s: &str) -> bool {
+    (4..=USB_ID_MAX).contains(&s.len())
+        && s.bytes().all(|b| b.is_ascii_graphic())
+        && s[..4].eq_ignore_ascii_case("usb\\")
+}
 
 /// Whether `path` is an item directly inside `dir`: one name below it, not `dir` itself, no `..` or `.` anywhere. Pure (the helper
 /// passes the canonical Public Desktop and checks the item's folder on the disk too).
@@ -252,6 +268,16 @@ impl Request {
         if line == "version" {
             return Some(Request::Version);
         }
+        if let Some(rest) = line.strip_prefix("usbstop ") {
+            let mut c = rest.chars();
+            return match (c.next(), c.next()) {
+                (Some(l), None) if l.is_ascii_uppercase() => Some(Request::UsbStop(l)),
+                _ => None,
+            };
+        }
+        if let Some(rest) = line.strip_prefix("usbresume ") {
+            return valid_usb_id(rest).then(|| Request::UsbResume(rest.to_string()));
+        }
         if let Some(rest) = line.strip_prefix("deleteshared\t") {
             let paths: Option<Vec<String>> = rest.split('\t').map(hex_decode).collect();
             let paths = paths?;
@@ -299,6 +325,8 @@ impl Request {
         match self {
             Request::Version => "version".to_string(),
             Request::Mft(l) => format!("mft {l}"),
+            Request::UsbStop(l) => format!("usbstop {l}"),
+            Request::UsbResume(id) => format!("usbresume {id}"),
             Request::DeleteShared(paths) => format!("deleteshared\t{}", paths.iter().map(|p| hex_encode(p)).collect::<Vec<_>>().join("\t")),
             Request::Shortcut(s) => format!(
                 "shortcut\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
@@ -447,6 +475,52 @@ mod tests {
     use super::*;
 
     const SID: &str = "S-1-5-21-3623811015-3361044348-30300820-1013";
+
+    #[test]
+    fn usb_stop_and_resume_requests_roundtrip_and_reject_bad_inputs() {
+        assert_eq!(Request::parse("usbstop E"), Some(Request::UsbStop('E')));
+        assert_eq!(Request::parse("usbstop Z\r\n"), Some(Request::UsbStop('Z')));
+        for l in 'A'..='Z' {
+            let r = Request::UsbStop(l);
+            assert_eq!(Request::parse(&r.line()), Some(r));
+        }
+        for bad in [
+            "usbstop", "usbstop ", "usbstop e", "usbstop 1", "usbstop E:", "usbstop EE", "usbstop  E", "usbstop E ",
+            "usbstop\tE", "USBSTOP E", "usbstop E\0", "usbstop E\nusbstop D", " usbstop E", "usbstop Ç",
+        ] {
+            assert_eq!(Request::parse(bad), None, "{bad:?}");
+        }
+        let id = r"USB\VID_1234&PID_5678\SERIAL123";
+        let r = Request::UsbResume(id.to_string());
+        assert_eq!(r.line(), format!("usbresume {id}"));
+        assert_eq!(Request::parse(&r.line()), Some(r.clone()));
+        // the USB prefix is compared without case and the id is kept as sent
+        let lower = r"usb\vid_1234\1";
+        assert_eq!(Request::parse(&format!("usbresume {lower}")), Some(Request::UsbResume(lower.to_string())));
+        let long = format!(r"USB\{}\", "A".repeat(USB_ID_MAX));
+        assert_eq!(Request::parse(&format!("usbresume {long}")), None, "too long");
+        for bad in [
+            "usbresume",
+            "usbresume ",
+            r"usbresume PCI\VEN_1234\1",
+            r"usbresume USBX\VID_1",
+            r"usbresume USB",
+            r"usbresume USB\VID 1",
+            "usbresume USB\\VID\t1",
+            r"usbresume USB\VID\1 ",
+            "usbresume USB\\VID\\1\nversion",
+            "usbresume USB\\VID\\Ç",
+            "USBRESUME USB\\VID\\1",
+            " usbresume USB\\VID\\1",
+        ] {
+            assert_eq!(Request::parse(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_helper_version_was_raised_for_the_usb_requests() {
+        assert_eq!(HELPER_VERSION, 7);
+    }
 
     #[test]
     fn only_a_real_sid_goes_into_the_task_and_the_pipe() {

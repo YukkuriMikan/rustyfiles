@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use windows::Win32::NetworkManagement::NetManagement::NetApiBufferFree;
-use windows::Win32::Storage::FileSystem::{NetShareEnum, SHARE_INFO_1, STYPE_DISKTREE, STYPE_SPECIAL};
+use windows::Win32::Storage::FileSystem::{NetShareEnum, SHARE_INFO_1, STYPE_DISKTREE, STYPE_PRINTQ, STYPE_SPECIAL};
 use windows::core::PCWSTR;
 
 use crate::wide::wide;
@@ -44,9 +44,11 @@ pub fn server_root(path: &Path) -> Option<String> {
 pub struct Share {
     pub name: String,
     pub remark: String,
+    /// A shared printer (issue 2488), not a folder: it is connected, not entered.
+    pub printer: bool,
 }
 
-/// Disk shares of `server` (hidden `$` and admin shares excluded). A server that refuses the list to a stranger (a Synology NAS
+/// Disk and printer shares of `server` (hidden `$` and admin shares excluded). A server that refuses the list to a stranger (a Synology NAS
 /// without a session yet) gets one: a connection to its `IPC$` with the credentials Windows keeps for it, or Windows' own sign-in
 /// window when it has none, and the list is asked for again. Discussion 737: `\\synology` failed until a share of it had been
 /// opened, which made the session; File Explorer connects first the same way.
@@ -69,6 +71,18 @@ fn connect_ipc(server: &str) -> bool {
     rc.0 == 0
 }
 
+/// `Some(is_printer)` for a share type worth listing (a disk or a print queue, not a special or IPC/device share), else `None`.
+fn share_kind(ty: u32) -> Option<bool> {
+    if ty & STYPE_SPECIAL.0 != 0 {
+        return None;
+    }
+    match ty & !STYPE_SPECIAL.0 {
+        t if t == STYPE_DISKTREE.0 => Some(false),
+        t if t == STYPE_PRINTQ.0 => Some(true),
+        _ => None,
+    }
+}
+
 fn list_shares(server: &str) -> std::io::Result<Vec<Share>> {
     let w = wide(format!(r"\\{server}"));
     let mut out = Vec::new();
@@ -88,15 +102,14 @@ fn list_shares(server: &str) -> std::io::Result<Vec<Share>> {
         if !buf.is_null() {
             let items = unsafe { std::slice::from_raw_parts(buf as *const SHARE_INFO_1, read as usize) };
             for it in items {
-                if it.shi1_type.0 & !STYPE_SPECIAL.0 != STYPE_DISKTREE.0 || it.shi1_type.0 & STYPE_SPECIAL.0 != 0 {
-                    continue;
-                }
+                // (printer shares too: File Explorer lists them next to the folders, issue 2488)
+                let Some(printer) = share_kind(it.shi1_type.0) else { continue };
                 let name = unsafe { it.shi1_netname.to_string() }.unwrap_or_default();
                 if name.is_empty() || name.ends_with('$') {
                     continue;
                 }
                 let remark = if it.shi1_remark.is_null() { String::new() } else { unsafe { it.shi1_remark.to_string() }.unwrap_or_default() };
-                out.push(Share { name, remark });
+                out.push(Share { name, remark, printer });
             }
             unsafe { NetApiBufferFree(Some(buf as *const _)) };
         }
@@ -201,6 +214,24 @@ pub fn sign_in_error(text: &str) -> bool {
     [1326u32, 86, 1244].iter().any(|c| text == crate::listing::ListError::Os(*c).to_string())
 }
 
+/// Whether the folder at `path` should ask for a sign in after the listing error `text`.
+/// The refusals above count. Access denied inside a hidden share such as `\\remotePC\c$` counts too.
+/// An admin share belongs to the administrators of that PC. The current sign in is often refused there
+/// while another name would be let in.
+/// Explorer asks for that name (issue 2587). Access denied in an ordinary share stays a plain refusal.
+pub fn sign_in_wanted(path: &Path, text: &str) -> bool {
+    if sign_in_error(text) {
+        return true;
+    }
+    if text != crate::listing::ListError::AccessDenied.to_string() {
+        return false;
+    }
+    match sign_in_place(path) {
+        Some(SignInPlace::Share(share)) => share.rsplit('\\').next().is_some_and(|name| name.ends_with('$')),
+        _ => false,
+    }
+}
+
 /// Windows' own sign-in window for the place a refused network folder is in, and the connection made with what is typed there. True
 /// when it is connected now. Blocks until the window is answered: call it off the UI thread.
 ///
@@ -257,6 +288,17 @@ mod tests {
         assert!(!sign_in_error(&ListError::Os(87).to_string()));
         assert!(!sign_in_error(&ListError::AccessDenied.to_string()));
         assert!(!sign_in_error(&ListError::NetworkPath.to_string()));
+    }
+
+    #[test]
+    fn access_denied_in_an_admin_share_asks_for_a_sign_in() {
+        use crate::listing::ListError;
+        let denied = ListError::AccessDenied.to_string();
+        assert!(sign_in_wanted(Path::new(r"\\remotePC\c$"), &denied));
+        assert!(sign_in_wanted(Path::new(r"\\remotePC\c$\Users"), &denied));
+        assert!(!sign_in_wanted(Path::new(r"\\nas\media"), &denied));
+        assert!(!sign_in_wanted(Path::new(r"C:\Users"), &denied));
+        assert!(sign_in_wanted(Path::new(r"\\nas\media"), &ListError::Os(1326).to_string()));
     }
 
     #[test]
@@ -356,5 +398,20 @@ mod remembered_tests {
         for (l, _) in super::restore_remembered_drives() {
             assert_eq!(present & (1 << (l as u32 - 'A' as u32)), 0, "{l}: was there already and was asked again");
         }
+    }
+}
+
+#[cfg(test)]
+mod share_tests {
+    use super::*;
+
+    #[test]
+    fn disk_and_printer_shares_are_listed_others_not() {
+        assert_eq!(share_kind(0), Some(false));
+        assert_eq!(share_kind(1), Some(true));
+        assert_eq!(share_kind(0x8000_0000), None); // special (admin) share
+        assert_eq!(share_kind(0x8000_0001), None);
+        assert_eq!(share_kind(2), None); // device
+        assert_eq!(share_kind(3), None); // IPC
     }
 }

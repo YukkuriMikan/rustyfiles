@@ -116,16 +116,18 @@ fn open_with_shell(file: &std::ffi::OsStr, args: &str, dir: Option<&std::path::P
     let file = crate::wide::wide(file);
     let args = (!args.is_empty()).then(|| crate::wide::wide(args));
     let dir = dir.filter(|d| !d.as_os_str().is_empty()).map(crate::wide::wide);
+    let (mon_mask, monitor) = crate::shell::launch_monitor();
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         // NOASYNC: the call returns when the shell is done. It runs on a thread that ends right after, and a verb the shell hands to
         // another thread (DDE, some extensions) would otherwise be lost with it.
-        fMask: SEE_MASK_NOASYNC,
+        fMask: mon_mask | SEE_MASK_NOASYNC,
         lpVerb: w!("open"),
         lpFile: PCWSTR(file.as_ptr()),
         lpParameters: args.as_ref().map_or(PCWSTR::null(), |a| PCWSTR(a.as_ptr())),
         lpDirectory: dir.as_ref().map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr())),
         nShow: SW_SHOWNORMAL.0,
+        Anonymous: monitor,
         ..Default::default()
     };
     unsafe { ShellExecuteExW(&mut info)? };

@@ -142,10 +142,19 @@ fn own_window_icon(srcs: &[IconSource]) -> Option<usize> {
 /// Whether the icon a window sets for itself is a different picture from its program's. A window with no icon of its own, or a
 /// program whose icon cannot be read, answers no (the program's frames are used as before).
 fn window_icon_differs(program: &Path, window: isize) -> bool {
-    let (Some(own), Some(app)) = (super::icons::window_icon(window, COMPARE_PX), program_frame(program, 0, COMPARE_PX)) else {
+    let Some(own) = super::icons::window_icon(window, COMPARE_PX) else { return false };
+    differs_from_program(&own, |px| program_frame(program, 0, px))
+}
+
+// At 125 % a window can have a 40 px icon drawn like the program's 48 px frame, while its 32 px
+// frame is a different drawing (#2245). Only ask again when the first comparison would put the window first.
+fn differs_from_program(own: &Bgra, frame: impl Fn(u32) -> Option<Bgra>) -> bool {
+    let Some(app) = frame(COMPARE_PX) else { return false };
+    if !replaced_logo(own, &app) {
         return false;
-    };
-    replaced_logo(&own, &app)
+    }
+    let need = own.width.max(own.height);
+    need <= app.width.max(app.height) || frame(need).is_none_or(|larger| replaced_logo(own, &larger))
 }
 
 /// Whether a window's icon is ANOTHER app's logo, not a variant of its program's: most of its pixels differ at [`COMPARE_PX`]. A
@@ -651,6 +660,23 @@ mod tests {
         let mut other = a.clone();
         other.data.chunks_exact_mut(4).take(400).for_each(|p| p[1] = 0);
         assert!(!same_picture(&a, &other), "more than 10 % is a different picture");
+    }
+
+    #[test]
+    fn a_window_can_match_the_larger_drawing_of_the_program_icon() {
+        let solid = |side: u32, value: u8| Bgra { width: side, height: side, data: [value, 0, 0, 255].repeat((side * side) as usize) };
+        let window = solid(40, 200);
+        let program = |need| match need {
+            32 => Some(solid(32, 10)),
+            40 => Some(solid(48, 200)),
+            _ => panic!("unexpected frame request: {need}"),
+        };
+        assert!(!differs_from_program(&window, program));
+        assert!(differs_from_program(&solid(40, 100), program), "a different logo still leads");
+        assert!(!differs_from_program(&window, |need| {
+            assert_eq!(need, 32, "a match needs only one read");
+            Some(solid(32, 200))
+        }));
     }
 
     #[test]

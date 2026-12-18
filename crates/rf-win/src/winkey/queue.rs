@@ -38,7 +38,18 @@ const CODE_COMBO_RUN: u32 = 17;
 const CODE_COMBO_LAYOUT: u32 = 18;
 /// Win+I: Windows Settings (issue 2279).
 const CODE_COMBO_SETTINGS: u32 = 19;
+/// Win+X: the system tools menu.
+const CODE_COMBO_SYSTEM_MENU: u32 = 20;
 const CODE_CHORD: u32 = 0x20;
+/// Win+S or Win+Q: the dock's search.
+const CODE_COMBO_SEARCH: u32 = 21;
+// (Win+0, the tenth app: the digits' own codes 6..=14 are full; issue 2701)
+const CODE_COMBO_APP_TEN: u32 = 22;
+// (Win+Tab with no Explorer, issue 2731)
+const CODE_COMBO_TASK_VIEW: u32 = 23;
+/// Win+A and Win+N: the dock's control centre and notification panel.
+const CODE_COMBO_CONTROL_CENTRE: u32 = 24;
+const CODE_COMBO_NOTIFICATIONS: u32 = 25;
 
 fn effect_code(e: Effect) -> u32 {
     match e {
@@ -81,9 +92,15 @@ impl Posted {
             Posted::WinCombo(Combo::Snip) => CODE_COMBO_SNIP,
             Posted::WinCombo(Combo::InputPanel(View::Emoji)) => CODE_COMBO_EMOJI,
             Posted::WinCombo(Combo::InputPanel(View::Clipboard)) => CODE_COMBO_CLIPBOARD,
-            Posted::WinCombo(Combo::App(n)) => CODE_COMBO_APP + u32::from(n.min(8)),
+            Posted::WinCombo(Combo::App(n)) if n >= 9 => CODE_COMBO_APP_TEN,
+            Posted::WinCombo(Combo::App(n)) => CODE_COMBO_APP + u32::from(n),
             Posted::WinCombo(Combo::NextLayout) => CODE_COMBO_LAYOUT,
             Posted::WinCombo(Combo::Settings) => CODE_COMBO_SETTINGS,
+            Posted::WinCombo(Combo::SystemMenu) => CODE_COMBO_SYSTEM_MENU,
+            Posted::WinCombo(Combo::Search) => CODE_COMBO_SEARCH,
+            Posted::WinCombo(Combo::TaskView) => CODE_COMBO_TASK_VIEW,
+            Posted::WinCombo(Combo::ControlCentre) => CODE_COMBO_CONTROL_CENTRE,
+            Posted::WinCombo(Combo::Notifications) => CODE_COMBO_NOTIFICATIONS,
             Posted::Chord { effect, seq } => (u32::from(seq) << 16) | (CODE_CHORD + effect_code(effect)),
         }
     }
@@ -97,9 +114,15 @@ impl Posted {
             CODE_COMBO_RUN => Some(Posted::WinCombo(Combo::Run)),
             CODE_COMBO_LAYOUT => Some(Posted::WinCombo(Combo::NextLayout)),
             CODE_COMBO_SETTINGS => Some(Posted::WinCombo(Combo::Settings)),
+            CODE_COMBO_SYSTEM_MENU => Some(Posted::WinCombo(Combo::SystemMenu)),
             CODE_COMBO_SNIP => Some(Posted::WinCombo(Combo::Snip)),
             CODE_COMBO_EMOJI => Some(Posted::WinCombo(Combo::InputPanel(View::Emoji))),
             CODE_COMBO_CLIPBOARD => Some(Posted::WinCombo(Combo::InputPanel(View::Clipboard))),
+            CODE_COMBO_SEARCH => Some(Posted::WinCombo(Combo::Search)),
+            CODE_COMBO_APP_TEN => Some(Posted::WinCombo(Combo::App(9))),
+            CODE_COMBO_TASK_VIEW => Some(Posted::WinCombo(Combo::TaskView)),
+            CODE_COMBO_CONTROL_CENTRE => Some(Posted::WinCombo(Combo::ControlCentre)),
+            CODE_COMBO_NOTIFICATIONS => Some(Posted::WinCombo(Combo::Notifications)),
             c @ CODE_COMBO_APP..=14 => Some(Posted::WinCombo(Combo::App((c - CODE_COMBO_APP) as u8))),
             c if c >= CODE_CHORD => effect_of(c - CODE_CHORD).map(|effect| Posted::Chord { effect, seq: (v >> 16) as u16 }),
             _ => None,
@@ -165,7 +188,7 @@ mod tests {
 
     #[test]
     fn win_and_a_digit_goes_through_the_queue_as_that_digit() {
-        for n in 0..9u8 {
+        for n in 0..10u8 {
             let p = Posted::WinCombo(Combo::App(n));
             assert_eq!(Posted::decode(p.encode()), Some(p));
         }

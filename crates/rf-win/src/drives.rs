@@ -260,6 +260,15 @@ pub fn space_of(root: &std::path::Path) -> Option<(u64, u64)> {
     Some((free, total))
 }
 
+/// The label and the file system of the volume at `root`. None while the volume cannot be read.
+pub fn label_and_fs_of(root: &std::path::Path) -> Option<(String, String)> {
+    let w = wide(root);
+    let mut label = [0u16; 261];
+    let mut fs = [0u16; 261];
+    unsafe { GetVolumeInformationW(PCWSTR(w.as_ptr()), Some(&mut label), None, None, None, Some(&mut fs)) }.ok()?;
+    Some((from_wide(&label), from_wide(&fs)))
+}
+
 /// A drive with its name, file system and sizes (none for an empty DVD tray or a volume that cannot be read).
 fn volume_of(letter: char, kind: DriveKind) -> Drive {
     let root = format!("{letter}:\\");

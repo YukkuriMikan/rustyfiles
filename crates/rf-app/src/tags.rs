@@ -17,9 +17,14 @@ pub fn load() -> Tags {
 }
 
 pub fn update(cx: &mut App, f: impl FnOnce(&mut TagStore)) {
+    static GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     cx.update_global::<Tags, _>(|t, _| f(&mut t.0));
     let snapshot = cx.global::<Tags>().0.clone();
+    let seq = GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
     std::thread::spawn(move || {
+        if GEN.load(std::sync::atomic::Ordering::SeqCst) != seq {
+            return;
+        }
         if let Some(p) = path() {
             if let Err(e) = snapshot.save(&p) {
                 log::warn!("tags save: {e}");

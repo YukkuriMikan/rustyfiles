@@ -32,6 +32,10 @@ pub enum Notice {
     HelperUpdate,
 }
 
+/// Whether the strip offers the season's decorations. Off since 2026-12-14: the decorations are off for everyone and only whoever
+/// looks for them in Settings turns them on.
+const OFFER_SEASONAL: bool = false;
+
 /// The stamp of the season whose notice was answered (`Settings::seasonal_strip_seen`).
 fn season_stamp() -> Option<String> {
     crate::seasonal::season_now().map(|s| format!("{}-{:02}-{:02}", s.first.0, s.first.1, s.first.2))
@@ -49,7 +53,7 @@ pub fn due(s: &Settings, helper_outdated: bool) -> Option<Notice> {
         return Some(Notice::Background);
     }
     // (the decorations are off by default: the strip offers them once a season)
-    if !s.seasonal_decor && season_stamp().is_some_and(|stamp| s.seasonal_strip_seen != stamp) {
+    if OFFER_SEASONAL && !s.seasonal_decor && season_stamp().is_some_and(|stamp| s.seasonal_strip_seen != stamp) {
         return Some(Notice::Seasonal);
     }
     None
@@ -226,13 +230,13 @@ mod tests {
         assert!(s.tips_done.iter().any(|t| t == "background"));
     }
 
-    /// The decorations are off by default; in a season the strip offers them once, and its own button turns them on.
+    /// The decorations are off by default; while the strip offers them, it does so once a season, and its own button turns them on.
     #[test]
     fn the_seasonal_strip_offers_the_decorations_once() {
         let mut s = Settings::default();
         assert!(!s.seasonal_decor);
-        if super::season_stamp().is_none() {
-            assert_eq!(due(&s, false), None, "no offer outside a season");
+        if !super::OFFER_SEASONAL || super::season_stamp().is_none() {
+            assert_eq!(due(&s, false), None, "no offer");
             return;
         }
         assert_eq!(due(&s, false), Some(Notice::Seasonal));

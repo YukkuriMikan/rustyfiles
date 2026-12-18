@@ -6,8 +6,8 @@
 //! off the UI thread) and kept in [`Removables`]; this view draws them and ejects one the way the file manager does
 //! (`rf_win::volume::eject`: the shell's own verb, on the shell thread).
 //!
-//! NOT COVERED YET: a USB hard disk reports itself as a fixed drive and the other hot-plug devices Windows' own list has are not
-//! drives at all; only what `rf_win::volume::removable_drives` gives is here.
+//! NOT COVERED YET: the other hot-plug devices Windows' own list has (a webcam, say) are not drives at all; only what
+//! `rf_win::volume::removable_drives` gives is here (an external hard disk or SSD is, since issue 2737).
 
 use std::cell::RefCell;
 use std::rc::Rc;

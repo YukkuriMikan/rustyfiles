@@ -5,7 +5,8 @@
 //! A change of the volume shows only when the user caused it ([`user_caused`]): a volume or media key, or a turn of the wheel over the
 //! right island's volume symbol ([`note_user_change`]), at most [`USER_WINDOW_MS`] before. A program's own change (a game, a call
 //! ducking the music) shows nothing. The control centre's sliders do not count: the open panel shows the value already (as on the
-//! iPhone, where the Control Center's slider brings no volume pop-up).
+//! iPhone, where the Control Center's slider brings no volume pop-up). A volume key beside another shell shows nothing here because
+//! that shell already shows its own volume bar (issue 2698).
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,7 +18,8 @@ use gpui_kit::*;
 use rf_win::dock::hyperisland::Activity;
 use rf_win::sysstatus::bluetooth::Device;
 use rf_win::sysstatus::power::BatterySnapshot;
-use rf_win::sysstatus::media::{self, MediaSession, Transport};
+use rf_win::shellhost::appcmd::{Shell, shell_now};
+use rf_win::sysstatus::media::{self, Artwork, MediaSession, Transport};
 use rf_win::sysstatus::{Subscription, audio, bluetooth, hyperwatch, power};
 
 use super::Event;
@@ -35,18 +37,58 @@ fn clock_ms() -> u64 {
     START.get_or_init(Instant::now).elapsed().as_millis() as u64
 }
 
-/// When the user last pressed a volume or media key, or changed the volume from the right island (+1, so that 0 means never).
-static LAST_USER: AtomicU64 = AtomicU64::new(0);
-
-/// The user changed the volume from the Dock (the wheel over the right island's volume symbol): the change that follows is theirs.
-pub fn note_user_change() {
-    LAST_USER.store(clock_ms() + 1, Ordering::Relaxed);
+/// What the user last did that can change the volume.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UserChange {
+    /// A volume or media key went down.
+    Key,
+    /// The wheel turned over the right island volume symbol.
+    Dock,
 }
 
-fn last_user() -> Option<u64> {
-    match LAST_USER.load(Ordering::Relaxed) {
+/// When the user last pressed a volume or media key (+1 so that 0 means never).
+static LAST_KEY: AtomicU64 = AtomicU64::new(0);
+
+/// When the user last changed the volume from the Dock (+1 so that 0 means never).
+static LAST_DOCK: AtomicU64 = AtomicU64::new(0);
+
+/// The user changed the volume from the Dock: the change that follows is theirs.
+pub fn note_user_change() {
+    LAST_DOCK.store(clock_ms() + 1, Ordering::Relaxed);
+}
+
+fn note_key() {
+    LAST_KEY.store(clock_ms() + 1, Ordering::Relaxed);
+}
+
+fn stored_time(value: u64) -> Option<u64> {
+    match value {
         0 => None,
         t => Some(t - 1),
+    }
+}
+
+fn last_key() -> Option<u64> {
+    stored_time(LAST_KEY.load(Ordering::Relaxed))
+}
+
+fn last_change(now_ms: u64) -> Option<UserChange> {
+    let key = last_key().filter(|t| user_caused(Some(*t), now_ms));
+    let dock = stored_time(LAST_DOCK.load(Ordering::Relaxed)).filter(|t| user_caused(Some(*t), now_ms));
+    match (key, dock) {
+        (Some(k), Some(d)) if d >= k => Some(UserChange::Dock),
+        (Some(_), _) => Some(UserChange::Key),
+        (None, Some(_)) => Some(UserChange::Dock),
+        (None, None) => None,
+    }
+}
+
+/// Whether HyperIsland should show this volume change. Pure.
+pub fn volume_alert(change: Option<UserChange>, shell: Shell) -> bool {
+    match change {
+        Some(UserChange::Dock) => true,
+        Some(UserChange::Key) => shell == Shell::Nobody,
+        None => false,
     }
 }
 
@@ -93,6 +135,26 @@ pub fn power_alert(before: Option<BatterySnapshot>, now: BatterySnapshot) -> Opt
     (!now.on_ac && LOW_AT.iter().any(|&at| was > at && is <= at)).then_some(Activity::Power { plugged: false, percent: Some(is), low: true })
 }
 
+/// The cover of the track playing now, with the track's title: the island shows it in place of the music symbol when a music
+/// activity has that title (不死's request on Discord, 2026-12-14). Windows hands the cover with the song; the media thread has it
+/// decoded and cut down already.
+static COVER: std::sync::Mutex<Option<(String, std::sync::Arc<Artwork>)>> = std::sync::Mutex::new(None);
+
+/// The cover of the track titled `title`, when it is the one playing and it has one.
+pub fn cover_for(title: &str) -> Option<std::sync::Arc<Artwork>> {
+    COVER.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|(t, _)| t == title).map(|(_, a)| a.clone())
+}
+
+/// Keeps `now`'s cover; true when it is another one than before (by its number), or came or went.
+fn keep_cover(now: &MediaSession) -> bool {
+    let new = now.artwork.clone().map(|a| (now.title.clone(), a));
+    let mut c = COVER.lock().unwrap_or_else(|e| e.into_inner());
+    let key = |x: &Option<(String, std::sync::Arc<Artwork>)>| x.as_ref().map(|(t, a)| (t.clone(), a.id));
+    let changed = key(&c) != key(&new);
+    *c = new;
+    changed
+}
+
 /// The subscriptions; dropping them stops every source.
 pub struct Sources {
     _audio: Subscription,
@@ -129,7 +191,8 @@ pub fn start(cx: &mut App) -> Sources {
         let mut prev = last.lock().unwrap_or_else(|e| e.into_inner());
         let changed = prev.is_some_and(|p| p != now);
         *prev = Some(now);
-        if changed && user_caused(last_user(), clock_ms()) {
+        let change = last_change(clock_ms());
+        if changed && change.is_some_and(|c| volume_alert(Some(c), shell_now())) {
             let _ = audio_tx.unbounded_send(Event::Push(Activity::Volume { level: snap.volume, muted: snap.muted }));
         }
     });
@@ -144,7 +207,8 @@ pub fn start(cx: &mut App) -> Sources {
     });
     let bt_tx = tx.clone();
     let last_devices = std::sync::Mutex::new(None::<Vec<Device>>);
-    let bt_sub = bluetooth::subscribe(move |snap| {
+    // (issue 3184: this one runs with nothing open, so it is not read every few seconds like the panel's)
+    let bt_sub = bluetooth::subscribe_paced(bluetooth::Pace::Background, move |snap| {
         let mut prev = last_devices.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(before) = prev.as_ref() {
             for d in headset_connected(before, &snap.devices) {
@@ -157,8 +221,12 @@ pub fn start(cx: &mut App) -> Sources {
     let last_track = std::sync::Mutex::new(None::<(String, String, bool)>);
     let media_watch = media::subscribe(move |snap| {
         let Some(now) = snap.session.as_ref() else { return };
+        // (the cover first: a new track's activity finds it when it is drawn; a cover that comes later draws the island again)
+        if keep_cover(now) {
+            let _ = media_tx.unbounded_send(Event::Cover);
+        }
         let mut prev = last_track.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(a) = music_alert(prev.as_ref(), now, user_caused(last_user(), clock_ms())) {
+        if let Some(a) = music_alert(prev.as_ref(), now, user_caused(last_key(), clock_ms())) {
             let _ = media_tx.unbounded_send(Event::Push(a));
         }
         *prev = Some((now.title.clone(), now.artist.clone(), now.playing));
@@ -168,7 +236,7 @@ pub fn start(cx: &mut App) -> Sources {
     // is news)
     let last_brightness = std::sync::Mutex::new(None::<u32>);
     let watch = hyperwatch::start(move |signal| match signal {
-        hyperwatch::Signal::UserKey => note_user_change(),
+        hyperwatch::Signal::UserKey => note_key(),
         hyperwatch::Signal::PanelBrightness(v) => {
             let mut prev = last_brightness.lock().unwrap_or_else(|e| e.into_inner());
             if brightness_changed(*prev, v) {
@@ -188,7 +256,8 @@ pub fn start(cx: &mut App) -> Sources {
 
 #[cfg(test)]
 mod tests {
-    use super::{brightness_changed, headset_connected, music_alert, power_alert, user_caused};
+    use super::{UserChange, brightness_changed, headset_connected, music_alert, power_alert, user_caused, volume_alert};
+    use rf_win::shellhost::appcmd::Shell;
     use rf_win::sysstatus::media::MediaSession;
 
     fn track(title: &str, artist: &str, playing: bool) -> MediaSession {
@@ -245,6 +314,15 @@ mod tests {
     fn the_first_reading_announces_nothing() {
         assert_eq!(power_alert(None, from_status(1, 8, 50, 0, u32::MAX)), None);
         assert_eq!(power_alert(Some(from_status(0, 128, 0, 0, 0)), from_status(1, 128, 0, 0, 0)), None, "no battery");
+    }
+
+    #[test]
+    fn a_volume_key_beside_another_shell_shows_only_that_shell_bar() {
+        assert!(!volume_alert(Some(UserChange::Key), Shell::Explorer));
+        assert!(!volume_alert(Some(UserChange::Key), Shell::Foreign));
+        assert!(volume_alert(Some(UserChange::Key), Shell::Nobody));
+        assert!(volume_alert(Some(UserChange::Dock), Shell::Explorer));
+        assert!(!volume_alert(None, Shell::Nobody));
     }
 
     #[test]

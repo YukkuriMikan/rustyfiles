@@ -26,6 +26,7 @@ pub mod bare;
 pub mod binwatch;
 pub mod cornerpatch;
 pub mod cover;
+pub mod explorer_icons;
 pub mod import;
 pub mod items;
 pub mod monitors;
