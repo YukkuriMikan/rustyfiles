@@ -38,9 +38,9 @@ fn divider(p: &Palette) -> Div {
 }
 
 fn render(v: &Entity<FolderView>, owner: AnyWindowHandle, dual: Rc<Cell<bool>>, shelf: Rc<Cell<bool>>, p: &Palette, _window: &mut Window, cx: &mut App) -> AnyElement {
-    let (mode, style, size, hidden, compared) = {
+    let (mode, style, size, hidden, compared, subfolders) = {
         let r = v.read(cx);
-        (r.view_mode, r.grid_style, r.layout_size(), r.filter.show_hidden, r.is_compared())
+        (r.view_mode, r.grid_style, r.layout_size(), r.filter.show_hidden, r.is_compared(), r.compare_subfolders())
     };
     let s = cx.global::<crate::settings::Settings>().clone();
     let weak = v.downgrade();
@@ -243,6 +243,16 @@ fn render(v: &Entity<FolderView>, owner: AnyWindowHandle, dual: Rc<Cell<bool>>, 
                 t!("Panelleri karşılaştır"),
                 crate::settings_view::switch("lt-compare", p, compared, move |window, cx| {
                     let _ = owner.update(cx, |_, w, cx| w.dispatch_action(Box::new(crate::actions::ComparePanes), cx));
+                    window.refresh();
+                }),
+            ))
+        })
+        // (off unless asked for: walking two whole trees reads every folder in them)
+        .when(d && compared, |el| {
+            el.child(row(
+                t!("Alt klasörleri de karşılaştır"),
+                crate::settings_view::switch("lt-compare-sub", p, subfolders, move |window, cx| {
+                    let _ = owner.update(cx, |_, w, cx| w.dispatch_action(Box::new(crate::actions::CompareSubfolders), cx));
                     window.refresh();
                 }),
             ))

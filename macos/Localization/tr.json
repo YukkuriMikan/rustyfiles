@@ -1109,5 +1109,6 @@
 "%lld folders could not be read": "%lld klasör okunamadı",
 "Status": "Durum",
 "Online-only": "Yalnızca çevrimiçi",
-"Available on this device": "Bu cihazda kullanılabilir"
+"Available on this device": "Bu cihazda kullanılabilir",
+"Show Original": "Orijinali Göster"
 }

@@ -3,6 +3,7 @@
 //! description, and its control (a switch, a drop-down that opens our Acrylic menu, buttons) —
 //! or an expander with child settings.
 
+use crate::settings_find::{FIND_PEAK, FIND_PULSES, FIND_PULSE_MS, find_mark_for, pulse_opacity};
 use std::collections::HashSet;
 use std::path::PathBuf;
 
@@ -10,7 +11,10 @@ use gpui_kit::assets::IconName as L;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+#[cfg(windows)]
 use gpui_platform_windows::hybrid;
+#[cfg(target_os = "linux")]
+use crate::gpui_platform_windows::hybrid;
 
 use crate::fluent_menu::{self, Item, Menu, MenuIcon};
 use crate::select_box::{Choice, select_box};
@@ -148,12 +152,16 @@ thread_local! {
     /// The setting a search result was picked for (issue 126): its row is marked, and the page is scrolled to it once.
     static FIND: std::cell::RefCell<Option<FindTarget>> = const { std::cell::RefCell::new(None) };
     /// The settings page's scroll, for that one scroll (set by every [`render`]).
+    /// How many settings were picked from the search so far (names each pick's pulse).
+    static FIND_PICKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static PAGE_SCROLL: std::cell::RefCell<Option<ScrollHandle>> = const { std::cell::RefCell::new(None) };
 }
 
 struct FindTarget {
     title: String,
     scrolled: bool,
+    /// Which pick this is: a second pick while the first still pulses restarts the pulse on its row (and its timer ends only its own).
+    generation: u64,
 }
 
 thread_local! {
@@ -311,16 +319,33 @@ fn desc_toggle(title: &str) {
     });
 }
 
-/// How long the picked setting's row stays marked.
-const FIND_MARK_FOR: std::time::Duration = std::time::Duration::from_millis(1600);
-
 /// A setting's row as drawn: when a search result was picked for it, with a soft accent wash, and the page scrolled (at its first paint)
 /// so that the row stands near the top.
 pub(crate) fn found_mark<E: Styled + ParentElement>(title: &str, p: &Palette, row: E) -> E {
-    if collecting() || !FIND.with(|f| f.borrow().as_ref().is_some_and(|t| t.title == title)) {
+    if collecting() {
         return row;
     }
-    row.relative().rounded(theme::RADIUS).bg(p.accent.opacity(0.18)).child(
+    let Some(generation) = FIND.with(|f| f.borrow().as_ref().filter(|t| t.title == title).map(|t| t.generation)) else {
+        return row;
+    };
+    // the wash over the row (not its own background: the rows under it keep theirs): steady with animations off, else pulsing; one
+    // animation per pick, so a pick made while another runs starts the pulse over
+    let wash = div().absolute().inset_0().rounded(theme::RADIUS);
+    let wash = if crate::settings::animations() {
+        let accent = p.accent;
+        wash.with_animation(
+            ElementId::Name(format!("find-pulse-{generation}").into()),
+            Animation::new(std::time::Duration::from_millis(FIND_PULSE_MS * FIND_PULSES as u64)),
+            move |el, t| {
+                let o = pulse_opacity(t);
+                el.bg(accent.opacity(o)).border_1().border_color(accent.opacity((o * 2.5).min(1.0)))
+            },
+        )
+        .into_any_element()
+    } else {
+        wash.bg(p.accent.opacity(FIND_PEAK)).into_any_element()
+    };
+    row.relative().rounded(theme::RADIUS).child(wash).child(
         canvas(
             |_, _, _| (),
             |bounds, _, window, _| {
@@ -366,6 +391,7 @@ const SEARCH_WORDS: &[(&str, &str)] = &[
     ("Dock boyutu", "size bigger smaller icons tray scale boyut büyük küçük simge tepsi"),
     ("Sıkışık tepsi", "tray icons spacing system tray notification area tepsi simge aralık bildirim alanı"),
     ("Windows Görev Yöneticisi yerine HyperTask'ı aç", "task manager taskmgr ctrl shift esc görev yöneticisi"),
+    ("Ctrl+Shift+Esc HyperTask'i açsın", "task manager taskmgr ctrl shift esc shortcut keyboard görev yöneticisi kısayol tuş"),
     ("Klasör boyutlarını hesapla", "folder size sizes size column klasör boyutu boyut sütunu"),
     ("Küçük resimleri göster", "thumbnails previews pictures images önizleme resim görsel"),
     ("Boşluk QuickLook'u açsın", "space spacebar preview quick look boşluk tuşu önizleme"),
@@ -378,6 +404,7 @@ const SEARCH_WORDS: &[(&str, &str)] = &[
     ("Windows kabuğu olarak rustyfiles (deneysel)", "shell explorer.exe replace explorer desktop taskbar start menu kabuk masaüstü görev çubuğu başlat"),
     ("Pencere kapatılınca arka planda çalışmaya devam et", "background tray fast start win+e speed arka plan tepsi hızlı açılış"),
     ("Windows başladığında rustyfiles'ı aç", "startup autostart boot sign in başlangıç otomatik başlat açılış"),
+    ("Ses simgesine sağ tık menüyü açsın", "sound volume right click menu output devices speakers mixer ses sağ tık menü çıkış aygıtı hoparlör karıştırıcı"),
     ("Yeniden başlat ve kapat sormadan çalışsın", "shutdown power confirm confirmation restart yeniden başlat kapat onay"),
 ];
 
@@ -915,7 +942,9 @@ pub(crate) fn card_body_marked(p: &Palette, icon: L, title: SharedString, experi
                             h_flex()
                                 .gap_2()
                                 .items_center()
-                                .child(div().text_sm().child(title.clone()))
+                                // (the title wraps inside the words' room: a long one, as the dock's ignored-apps row has, otherwise
+                                // stands on one line under the control and off the card, issue 3554)
+                                .child(div().flex_1().min_w_0().whitespace_normal().text_sm().child(title.clone()))
                                 .when(experimental, |r| r.child(experimental_pill(p))),
                         )
                         .children(desc.map(|d| desc_view(p, &title, d))),
@@ -1101,7 +1130,7 @@ pub(crate) fn sub(p: &Palette, title: &str, desc: Option<&str>, control: AnyElem
             v_flex()
                 .flex_1()
                 .min_w(px(WORDS_MIN))
-                .child(div().text_sm().child(title.to_string()))
+                .child(div().min_w_0().whitespace_normal().text_sm().child(title.to_string()))
                 .children(desc.map(|d| desc_view(p, title, d.to_string().into()))),
         )
         .child(beside(control));
@@ -1126,7 +1155,7 @@ fn sub_icon(p: &Palette, icon: L, title: &str, desc: Option<&str>, control: AnyE
             v_flex()
                 .flex_1()
                 .min_w(px(WORDS_MIN))
-                .child(div().text_sm().child(title.to_string()))
+                .child(div().min_w_0().whitespace_normal().text_sm().child(title.to_string()))
                 .children(desc.map(|d| desc_view(p, title, d.to_string().into()))),
         )
         .child(beside(control));
@@ -1321,6 +1350,7 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
                 if at.cat == nav::Cat::General {
                     cards.insert(0, run_mode_card(p, &s));
                     cards.insert(1, launch_window_card(p, &s));
+                    cards.insert(2, reuse_window_card(p, &s));
                 }
                 (cat_name.to_string(), cards)
             }
@@ -1376,8 +1406,8 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
                                     .flex_1()
                                     .min_w_0()
                                     .gap_0p5()
-                                    .child(div().text_sm().child(f.title))
-                                    .children(f.desc.map(|d| div().text_xs().text_color(p.text_secondary).child(d))),
+                                    .child(div().min_w_0().whitespace_normal().text_sm().child(f.title))
+                                    .children(f.desc.map(|d| div().min_w_0().whitespace_normal().text_xs().text_color(p.text_secondary).child(d))),
                             )
                             .child(div().flex_shrink_0().text_xs().text_color(p.text_secondary).child(page_label))
                             .child(Icon::new(L::ChevronRight).size(px(14.)).flex_shrink_0().text_color(p.text_secondary)),
@@ -1449,12 +1479,23 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
 /// Marks a setting's row for a moment and scrolls the page to it at its first paint (a search result or a related setting was
 /// picked: issue 126).
 pub(crate) fn mark_found(title: String, window: &mut Window, cx: &mut App) {
-    FIND.with(|f| *f.borrow_mut() = Some(FindTarget { title, scrolled: false }));
+    // (counted for good, not from the last pick: the animation of a finished pick must not be taken for the next one's)
+    let generation = FIND_PICKS.with(|c| {
+        c.set(c.get() + 1);
+        c.get()
+    });
+    FIND.with(|f| *f.borrow_mut() = Some(FindTarget { title, scrolled: false, generation }));
     window
         .spawn(cx, async move |cx| {
-            cx.background_executor().timer(FIND_MARK_FOR).await;
+            cx.background_executor().timer(find_mark_for(crate::settings::animations())).await;
             let _ = cx.update(|window, _| {
-                FIND.with(|f| *f.borrow_mut() = None);
+                // (only this pick's own end: a later pick has its timer)
+                FIND.with(|f| {
+                    let mut f = f.borrow_mut();
+                    if f.as_ref().is_some_and(|t| t.generation == generation) {
+                        *f = None;
+                    }
+                });
                 window.refresh();
             });
         })
@@ -1733,7 +1774,8 @@ fn quick_search_cards(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement
             }),
             sw("quick-search", p, s.quick_search, |s, v| s.quick_search = v),
         ),
-        card(p, L::Keyboard, t!("Kısayol"), Some(keys_desc), pill),
+        // (named: the page has two shortcut rows, and both read "Shortcut"; a reader took the second for a duplicate of the first)
+        card(p, L::Keyboard, t!("HyperSearch kısayolu"), Some(keys_desc), pill),
         card(
             p,
             L::FolderSearch,
@@ -1787,7 +1829,7 @@ fn quick_search_cards(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement
             Some(t!("Kısayol ilk çıkarılabilir USB sürücüsünü zorla durdurur; durdurulmuş bir sürücü varsa onu yeniden bağlar. Zorla durdurma yönetici yardımcısını ister")),
             sw("usb-stop-hotkey", p, s.usb_stop_hotkey, |s, v| s.usb_stop_hotkey = v),
         ),
-        card(p, L::Keyboard, t!("Kısayol"), Some(usb_keys_desc), usb_pill),
+        card(p, L::Keyboard, t!("USB sürücüsünü durdurma kısayolu"), Some(usb_keys_desc), usb_pill),
     ]
 }
 
@@ -1853,6 +1895,17 @@ fn launch_window_card(p: &Palette, s: &Settings) -> AnyElement {
             vec![(false, t!("Yeni sekmede").to_string()), (true, t!("Yeni pencerede").to_string())],
             |s, v| s.launch_in_new_window = v,
         ),
+    )
+}
+
+/// Starting rustyfiles again with no folder (`reuse_window_on_launch`): the open window comes to the front instead of getting a Home tab.
+fn reuse_window_card(p: &Palette, s: &Settings) -> AnyElement {
+    card(
+        p,
+        L::AppWindow,
+        t!("rustyfiles'ı yeniden başlatmak açık pencereyi öne getirsin"),
+        Some(t!("Başlat menüsünden, bir kısayoldan ya da rustyfiles.exe ile klasör vermeden yeniden açınca, açık pencere (küçültülmüşse geri yüklenerek) öne gelir ve yeni sekme eklenmez. Yeni pencere Ctrl+N ile ya da menüden açılır.")),
+        sw("reuse-window", p, s.reuse_window_on_launch, |s, v| s.reuse_window_on_launch = v),
     )
 }
 
@@ -2228,6 +2281,13 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some(t!("Sekme menüsünden açılan oturum, yeni pencere yerine bu penceredeki sekmelerin yerini alır (kapanan sekmeler Ctrl+Shift+T ile geri gelir).")),
         sw("session-here", p, s.sessions_in_this_window, |s, v| s.sessions_in_this_window = v),
     ));
+    v.push(card(
+        p,
+        L::ArrowRight,
+        t!("Klasör zaten bir sekmede açıksa yenisini açmak yerine o sekmeye geç"),
+        None,
+        sw("reuse-tab", p, s.reuse_existing_tab, |s, v| s.reuse_existing_tab = v),
+    ));
 
     part_at(v.len(), Sub::TwinPane);
     v.push(section(p, t!("Çift bölme")));
@@ -2266,10 +2326,24 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     ));
     v.push(card(
         p,
+        L::ArrowLeft,
+        t!("Çift bölmede her bölmenin Geri ve Yukarı düğmeleri"),
+        Some(t!("Her bölmenin üstündeki şeritte yalnızca o bölmeyi yöneten küçük Geri ve Yukarı düğmeleri durur; bölme yolları kapalı olsa da şerit görünür.")),
+        sw("pane-nav-buttons", p, s.pane_nav_buttons, |s, v| s.pane_nav_buttons = v),
+    ));
+    v.push(card(
+        p,
         L::Columns2,
         t!("Çift bölmede sekmede iki bölmenin klasörü"),
         Some(t!("Çift bölmeli sekme başlığında her iki bölmenin klasörünü gösterir (sol bölme önce); etkin bölmenin kısmı vurgulanır")),
         sw("dual-tab-titles", p, s.dual_pane_tab_titles, |s, v| s.dual_pane_tab_titles = v),
+    ));
+    v.push(card(
+        p,
+        L::Columns2,
+        t!("Çift bölmeli sekmenin üzerine gelince öbür bölmenin klasörü"),
+        Some(t!("İşaretçi çift bölmeli bir sekmenin üzerindeyken, başlıkta görünmeyen bölmenin klasörü sekmenin altında açılan bir kartta yazar")),
+        sw("dual-tab-card", p, s.dual_pane_tab_card, |s, v| s.dual_pane_tab_card = v),
     ));
     v.push(card(
         p,
@@ -2433,6 +2507,13 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         sw("cursor-shake", p, s.cursor_shake, |s, v| s.cursor_shake = v),
     ));
     part_at(v.len(), Sub::Shortcuts);
+    v.push(card(
+        p,
+        L::Keyboard,
+        t!("Tab ile sekmeler, kenar çubuğu ve paneller arasında dolaş"),
+        Some(t!("Tab ve Shift+Tab sırayla sekme çubuğuna (Sol/Sağ sekme seçer, Enter getirir), kenar çubuğuna (klasör ağacı ya da yerler; oklar gezinir, Enter açar), sol ve sağ panele geçer. Odaklanan yer bir çerçeveyle gösterilir.")),
+        sw("tab-focus-cycle", p, s.tab_focus_cycle, |s, v| s.tab_focus_cycle = v),
+    ));
     v.extend(crate::snip::settings_cards(p, s));
     // the season's decorations (seasonal.rs): the switch is always here; what it says follows the season an update turned on
     part_at(v.len(), Sub::GeneralSeasonal);
@@ -3390,7 +3471,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             p,
             L::FolderOpen,
             t!("Sekmede klasörün yolu"),
-            Some(t!("Sekme, klasörün adı yerine tam yolunu küçük yazıyla gösterir; sığmayan kısım sondan kesilir.")),
+            Some(t!("Sekme, klasörün adı yerine tam yolunu küçük yazıyla gösterir; sığmayan yolun başı kesilir, sonu görünür.")),
             sw("tab-path", p, s.tab_shows_path, |s, v| s.tab_shows_path = v),
         )),
         (ag(AppearanceGroup::Toolbar), card(
@@ -3806,10 +3887,12 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 .map(|f| {
                     let label = if f.is_empty() { t!("Varsayılan").to_string() } else { f.clone() };
                     let sel = f == current_font;
-                    Choice::new(label, sel, move |_, cx| {
+                    let built_in = f == crate::ui_font::INAL_SANS;
+                    let choice = Choice::new(label, sel, move |_, cx| {
                         let name = if f.is_empty() { None } else { Some(f.clone()) };
                         settings::update(cx, |s| s.font = name)
-                    })
+                    });
+                    if built_in { choice.featured(crate::ui_font::INAL_SANS) } else { choice }
                 })
                 .collect()
         }),
@@ -4422,7 +4505,18 @@ fn hsla_alpha(c: u32, a: f32) -> Hsla {
 
 /// Every font installed on the PC (alphabetical, without internal `.` or vertical `@` faces).
 fn font_choices(cx: &App) -> Vec<String> {
-    sort_font_names(cx.text_system().all_font_names())
+    // the built-in Inal Sans is in the list too, beside the installed fonts
+    crate::ui_font::register(cx);
+    built_in_first(sort_font_names(cx.text_system().all_font_names()))
+}
+
+/// The built-in Inal Sans at the head of the list (the user, 2026-12-18), the installed fonts after it as they were.
+fn built_in_first(mut names: Vec<String>) -> Vec<String> {
+    if let Some(i) = names.iter().position(|n| n == crate::ui_font::INAL_SANS) {
+        let own = names.remove(i);
+        names.insert(0, own);
+    }
+    names
 }
 
 /// Filters out blank, internal (`.…`), and vertical (`@…`) font faces, then sorts alphabetically without duplicates.
@@ -4631,6 +4725,13 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             sw("hide-shortcut-ext", p, s.hide_shortcut_extensions, |s, v| s.hide_shortcut_extensions = v),
         ));
     }
+    v.push(card(
+        p,
+        L::Link,
+        t!("Kısayol oklarını gizle"),
+        Some(t!("Kısayolların simgesinin köşesindeki küçük ok, klasörlerde ve masaüstünde çizilmez")),
+        sw("hide-shortcut-arrows", p, s.hide_shortcut_arrows, |s, v| s.hide_shortcut_arrows = v),
+    ));
     v.push(card(p, L::Image, t!("Küçük resimleri göster"), None, sw("thumbs", p, s.show_thumbnails, |s, v| s.show_thumbnails = v)));
     if s.show_thumbnails {
         v.push(card(p, L::List, t!("Liste düzeninde de küçük resim göster"), None, sw("thumbs-list", p, s.list_thumbnails, |s, v| s.list_thumbnails = v)));
@@ -4681,6 +4782,14 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         sw("overlays", p, s.show_overlays, |s, v| s.show_overlays = v),
     ));
     v.push(card(p, L::SquareCheck, t!("Seçerken onay kutularını göster"), None, sw("checkboxes", p, s.show_checkboxes, |s, v| s.show_checkboxes = v)));
+    // (Total Commander's ".." row, off by default)
+    v.push(card(
+        p,
+        L::FolderUp,
+        t!("Listenin başında üst klasör (..) satırı"),
+        Some(t!("Ayrıntılar ve Izgara görünümünde. Çift tıklamak ya da üzerindeyken Enter üst klasöre çıkar; seçilmez, sayılmaz, sürüklenmez.")),
+        sw("parent-row", p, s.parent_row, |s, v| s.parent_row = v),
+    ));
 
     part_at(v.len(), Sub::FilesBehaviour);
     v.push(section(p, t!("Davranışlar")));
@@ -4693,7 +4802,7 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             "single-click",
             p,
             s.single_click,
-            vec![(ClickPref::Never, t!("Asla").into()), (ClickPref::Folders, t!("Yalnızca klasörler").into()), (ClickPref::Always, t!("Her zaman").into())],
+            vec![(ClickPref::Never, t!("Asla").into()), (ClickPref::Home, t!("Yalnızca ana sayfa").into()), (ClickPref::Folders, t!("Yalnızca klasörler").into()), (ClickPref::Always, t!("Her zaman").into())],
             |s, v| s.single_click = v,
         ),
     ));
@@ -4806,6 +4915,30 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         t!("Backspace ile üst klasöre git"),
         Some(t!("Kapalıyken Backspace dosya listesinde geçmişte geri gider. Açıkken filtre boşsa üst klasöre gider.")),
         sw("backspace-to-parent", p, s.backspace_to_parent, |s, v| s.backspace_to_parent = v),
+    ));
+    // (This PC opens Home, which lists the drives too; on by default since 1.3.1, the switch brings This PC back)
+    v.push(card(
+        p,
+        L::House,
+        t!("Bu bilgisayar yerine Ana Sayfayı aç"),
+        Some(t!("Kenar çubuğundan, adres çubuğundan ya da bir sürücünün kökünden üst klasöre çıkınca Bu bilgisayar yerine sürücüleri de gösteren Ana Sayfa açılır. Geri düğmesi Bu bilgisayara dönmez.")),
+        sw("this-pc-home", p, s.this_pc_opens_home, |s, v| s.this_pc_opens_home = v),
+    ));
+    // (Total Commander's function keys in the file list, off by default)
+    v.push(card(
+        p,
+        L::Keyboard,
+        t!("Total Commander tuşları (F5 kopyala, F6 taşı, F7 yeni klasör, Insert işaretle)"),
+        Some(t!("Dosya listesinde F5 ve F6 seçimi diğer panele kopyalar ve taşır (tek panelde bir klasör sorarlar), F7 yeni klasör açar, Insert imleçteki öğeyi işaretleyip bir alta geçer. Yenileme Ctrl+R ile yapılır; paneller arasında Tab ya da komut paletiyle geçilir.")),
+        sw("tc-keys", p, s.tc_keys, |s, v| s.tc_keys = v),
+    ));
+    // (F5, F6 and F8 ask first, as Total Commander does; off by default)
+    v.push(card(
+        p,
+        L::ListChecks,
+        t!("Total Commander tuşları önce sorsun (F5, F6, F8)"),
+        Some(t!("F5 kopyalamadan, F6 taşımadan ve F8 silmeden önce öğelerin listesini gösteren bir soru açılır; kopyalama ve taşımada hedef klasör düzenlenebilir. Tamam (Enter) yapar, İptal (Esc) yapmaz. Total Commander tuşları açıkken çalışır.")),
+        sw("tc-confirm-ops", p, s.tc_confirm_ops, |s, v| s.tc_confirm_ops = v),
     ));
     v.push(card(p, L::ArrowUp, t!("Boş alana çift tıklayınca üst klasöre çık"), None, sw("dbl-up", p, s.double_click_up, |s, v| s.double_click_up = v)));
     v.push(card(
@@ -6150,6 +6283,7 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         // (also at the top of General's own page, above its sub-pages; here the search finds it)
         run_mode_card(p, s),
         launch_window_card(p, s),
+        reuse_window_card(p, s),
         card(
             p,
             L::Power,
@@ -6679,6 +6813,7 @@ pub(crate) fn check_updates_now(cx: &mut App) {
 const REPO_URL: &str = "https://github.com/gelenmedya/rustyfiles";
 const SITE_URL: &str = "https://rustyfiles.com";
 const DISCORD_URL: &str = "https://discord.gg/rustyfiles";
+const REDDIT_URL: &str = "https://www.reddit.com/r/rustyfilesapp/";
 const ISSUES_URL: &str = "https://github.com/gelenmedya/rustyfiles/issues/new";
 
 /// The About page's top: the logo beside the name (the brand wordmark, as on rustyfiles.com and the speed test card), drawn once per
@@ -6749,6 +6884,7 @@ fn about(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
         section(p, t!("Topluluk")),
         link_row(p, "site", L::Globe, t!("Web sitesi"), Some("rustyfiles.com"), |_, _| open_url(SITE_URL)),
         link_row(p, "discord", L::Users, t!("Discord sunucusu"), Some(t!("Soru sor, fikir paylaş, yeni sürümlerden haberdar ol.")), |_, _| open_url(DISCORD_URL)),
+        link_row(p, "reddit", L::MessageCircle, "Reddit", Some("r/rustyfilesapp"), |_, _| open_url(REDDIT_URL)),
         div()
             .px_1()
             .text_xs()
@@ -7671,6 +7807,13 @@ mod hyperglass_tests {
 #[cfg(test)]
 mod font_tests {
     use super::sort_font_names;
+
+    #[test]
+    fn the_built_in_font_heads_the_font_list() {
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(super::built_in_first(names(&["Arial", "Inal Sans", "Segoe UI"])), names(&["Inal Sans", "Arial", "Segoe UI"]));
+        assert_eq!(super::built_in_first(names(&["Arial", "Segoe UI"])), names(&["Arial", "Segoe UI"]), "a list without it is left alone");
+    }
 
     #[test]
     fn font_names_are_filtered_deduped_and_alphabetical() {

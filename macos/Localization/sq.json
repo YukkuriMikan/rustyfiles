@@ -1108,5 +1108,6 @@
 "%lld folders could not be read": "%lld dosje nuk mund të lexoheshin",
 "Status": "Statusi",
 "Online-only": "Vetëm në internet",
-"Available on this device": "E disponueshme në këtë pajisje"
+"Available on this device": "E disponueshme në këtë pajisje",
+"Show Original": "Shfaq origjinalin"
 }

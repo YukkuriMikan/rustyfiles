@@ -62,7 +62,7 @@ use crate::theme::{self, Palette as ThemePalette};
 const PAD: f32 = page::SIDE_PAD;
 const BOTTOM_H: f32 = page::FOOTER_H;
 /// A pinned tile's width: the grid's six tiles share the width inside the side padding.
-const CELL_W: f32 = (page::PANEL_W - 2.0 * page::SIDE_PAD) / page::COLS as f32;
+const CELL_W: f32 = page::CELL_W;
 /// Where the list of results begins, from the panel's top.
 const RESULTS_TOP: f32 = page::TOP_PAD + page::SEARCH_H + page::SECTION_GAP;
 /// A start, a sign-out or a lock is waited for this long before the panel closes without knowing how it went; an answer that comes
@@ -159,6 +159,11 @@ impl AppMenu {
     }
 }
 
+/// The Start panel's measures at the size chosen in Settings (100 % where there are no settings: a test).
+pub(super) fn dims(cx: &App) -> page::Dims {
+    cx.try_global::<Settings>().map_or(page::DIMS, |s| page::dims(s.dock_start_size))
+}
+
 pub struct StartView {
     island: Rc<RefCell<IslandGlass>>,
     hwnd: isize,
@@ -223,6 +228,8 @@ pub struct StartView {
     /// The pinned grid's page, how the home page was last fitted to the window's height, and the wheel's page turning.
     grid_page: usize,
     layout: page::HomeLayout,
+    /// The panel's measures at the size chosen in Settings (`dock_start_size`): read when the panel opens.
+    pub(super) dims: page::Dims,
     wheel: page::WheelPager,
     /// Whether the last frame drew the "Tümü" / "Geri" button (Tab only stops on what is drawn).
     page_button_drawn: bool,
@@ -466,7 +473,8 @@ impl StartView {
             spot: None,
             cursor: None,
             grid_page: 0,
-            layout: page::home_layout(page::PANEL_MAX_H, 0, page::REC_MAX),
+            layout: page::home_layout_in(dims(cx), dims(cx).max_h, 0, page::REC_MAX),
+            dims: dims(cx),
             wheel: page::WheelPager::default(),
             page_button_drawn: false,
             overview: false,
@@ -547,6 +555,7 @@ impl StartView {
         // (the panel always opens on its home page, at the first page of the pins, with the keyboard nowhere in particular)
         self.page = Page::Home;
         self.overview = cx.global::<Settings>().dock_start_app_overview;
+        self.dims = dims(cx);
         self.alphabet = None;
         self.spot = None;
         self.cursor = None;
@@ -1138,7 +1147,7 @@ impl StartView {
                     return None;
                 }
                 let app = self.pin_cells.get(i).and_then(|&a| self.apps.get(a)).cloned()?;
-                let (col, row) = (i % page::COLS, (i % self.layout.per_page.max(1)) / page::COLS);
+                let (col, row) = (i % self.dims.cols, (i % self.layout.per_page.max(1)) / self.dims.cols);
                 let top = RESULTS_TOP + page::HEAD_H;
                 Some((app, point(px(PAD + col as f32 * CELL_W + CELL_W / 2.0), px(top + row as f32 * page::TILE_H + page::TILE_H / 2.0))))
             }
@@ -1555,12 +1564,12 @@ impl StartView {
         if self.overview && self.page == Page::Home {
             if self.cursor == Some(Cursor::App(0)) && mv == Move::Up && !self.pin_cells.is_empty() {
                 let end = page::page_range(self.grid_page, self.layout.per_page, self.pin_cells.len()).end;
-                self.spot = end.checked_sub(1).map(|j| Spot::Pin(j / page::COLS * page::COLS));
+                self.spot = end.checked_sub(1).map(|j| Spot::Pin(j / self.dims.cols * self.dims.cols));
                 self.cursor = None;
                 return;
             }
             let last_pin_row = match self.spot {
-                Some(Spot::Pin(i)) => i / page::COLS + 1 >= page::page_range(self.grid_page, self.layout.per_page, self.pin_cells.len()).end.div_ceil(page::COLS),
+                Some(Spot::Pin(i)) => i / self.dims.cols + 1 >= page::page_range(self.grid_page, self.layout.per_page, self.pin_cells.len()).end.div_ceil(self.dims.cols),
                 _ => false,
             };
             let from_lower_field = field == FieldAt::Bottom && self.spot.is_none() && matches!(mv, Move::Up | Move::PageUp);
@@ -1573,7 +1582,7 @@ impl StartView {
         match self.page {
             Page::Home => {
                 let (per, shown) = (self.layout.per_page, self.rec_shown());
-                self.spot = startkeys::home_step(field, self.spot, mv, self.grid_page, per, self.pin_cells.len(), shown);
+                self.spot = startkeys::home_step_in(self.dims.cols, field, self.spot, mv, self.grid_page, per, self.pin_cells.len(), shown);
                 if let Some(Spot::Pin(i)) = self.spot {
                     self.grid_page = page::page_of(i, per);
                 }

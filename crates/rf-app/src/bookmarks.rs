@@ -50,10 +50,50 @@ fn file() -> Option<PathBuf> {
 /// The bar's bookmarks (read from the file the first time).
 pub fn items(cx: &mut App) -> Vec<Bookmark> {
     if !cx.has_global::<Bookmarks>() {
-        let read = file().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| serde_json::from_str::<Vec<Bookmark>>(&t).ok());
-        cx.set_global(Bookmarks(read.unwrap_or_default()));
+        cx.set_global(Bookmarks(file().map(|f| load(&f)).unwrap_or_default()));
     }
     cx.global::<Bookmarks>().0.clone()
+}
+
+/// Reads the bookmarks file. A file that cannot be read or understood is moved aside, the
+/// way the settings file is, so the next save cannot silently overwrite what the user may
+/// still repair: the bar starts empty, the old bookmarks stay in the `.bozuk-` copy.
+fn load(path: &Path) -> Vec<Bookmark> {
+    let text = match rf_core::read_config(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(e) => {
+            log::warn!("bookmarks: {e}");
+            rf_core::backup_corrupt(path);
+            return Vec::new();
+        }
+    };
+    match serde_json::from_str::<Vec<Bookmark>>(text.trim_start_matches('\u{feff}')) {
+        Ok(list) => list,
+        Err(e) => {
+            log::warn!("bookmarks: {e}");
+            rf_core::backup_corrupt(path);
+            Vec::new()
+        }
+    }
+}
+
+/// Writes the bookmarks file whole or not at all: write-then-rename, as the settings save
+/// does, so a crash never leaves a half-written file for the next start to move aside.
+fn save(path: &Path, list: &[Bookmark]) -> std::io::Result<()> {
+    let text = serde_json::to_string_pretty(list).map_err(|e| std::io::Error::other(e))?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    // a name of its own per write, so two processes never share the temporary file
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("json.{}.{}.tmp", std::process::id(), n));
+    let written = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
 }
 
 /// Changes the bar's bookmarks, writes them to the file (off this thread) and draws the windows again.
@@ -62,9 +102,18 @@ pub fn update(cx: &mut App, f: impl FnOnce(&mut Vec<Bookmark>)) {
     f(&mut list);
     cx.set_global(Bookmarks(list.clone()));
     if let Some(path) = file() {
+        // writes take turns, and a write that a newer change has already passed is skipped:
+        // two quick changes must not land in the wrong order and bring the older list back
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        static LATEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let mine = LATEST.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         std::thread::spawn(move || {
-            if let Ok(text) = serde_json::to_string_pretty(&list) {
-                let _ = std::fs::write(path, text);
+            let _turn = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            if mine < LATEST.load(std::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
+            if let Err(e) = save(&path, &list) {
+                log::warn!("bookmarks save: {e}");
             }
         });
     }
@@ -248,7 +297,7 @@ pub fn to_html(items: &[Bookmark]) -> String {
 #[cfg(test)]
 mod tests {
     // (not `super::*`: GPUI's own `test` attribute would come with it and stand for the standard one)
-    use super::{Bookmark, parse_html, to_html};
+    use super::{Bookmark, load, parse_html, save, to_html};
 
     const SAMPLE: &str = r#"<!DOCTYPE NETSCAPE-Bookmark-file-1>
 <META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">
@@ -294,6 +343,37 @@ mod tests {
         }
         assert!(!items.is_empty());
         assert_eq!(parse_html(&to_html(&items)), items);
+    }
+
+    #[test]
+    fn a_damaged_file_is_kept_aside_not_overwritten() {
+        let dir = std::env::temp_dir().join(format!("rf-bookmarks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bookmarks.json");
+
+        // no file yet: an empty bar, and nothing set aside
+        assert!(load(&path).is_empty());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+
+        // a damaged file: an empty bar, but the file itself survives under its `.bozuk-` name
+        std::fs::write(&path, "[{\"kind\":\"link\",\"name\":\"cut off\"").unwrap();
+        assert!(load(&path).is_empty());
+        assert!(!path.exists());
+        let kept: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).collect();
+        assert_eq!(kept.len(), 1);
+        assert!(kept[0].file_name().unwrap().to_string_lossy().starts_with("bookmarks.json.bozuk-"));
+        assert!(std::fs::read_to_string(&kept[0]).unwrap().contains("cut off"));
+
+        // saving after that writes a fresh file and leaves the kept copy alone
+        let list = vec![Bookmark::Link { name: "Tools".into(), target: r"C:\Tools".into() }];
+        save(&path, &list).unwrap();
+        assert_eq!(load(&path), list);
+        assert!(kept[0].exists());
+        // and no temporary file is left behind
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -2,7 +2,8 @@
 //! `sftp://[user@]host[:port]/path` strings, and inside the app they travel as `PathBuf`s like FTP's, so the backslashes `Path::join`
 //! adds are normalized here. `/~` at the start of the path is the user's home folder on the server.
 //!
-//! Signing in, in this order: the keys of the OpenSSH agent (Windows' own `ssh-agent` service), the keys in `~/.ssh` that have no
+//! Signing in, in this order: the keys of the OpenSSH agent (Windows' own `ssh-agent` service; on Linux the one `SSH_AUTH_SOCK`
+//! names, the desktop's), the keys in `~/.ssh` that have no
 //! passphrase, then a password the user typed for this one connection ([`set_password`]). A password is never written anywhere, and
 //! one in the address is ignored. The server's key is checked against `~/.ssh/known_hosts`: an unknown key stops the connection and
 //! asks the user ([`Question::UnknownKey`], then [`trust`]); a changed one is refused.
@@ -28,6 +29,7 @@ const ASK_FOR_SECS: u64 = 20;
 /// The key files tried from `~/.ssh`, in OpenSSH's order.
 const KEY_FILES: [&str; 3] = ["id_ed25519", "id_ecdsa", "id_rsa"];
 /// Windows' OpenSSH agent.
+#[cfg(windows)]
 const AGENT_PIPE: &str = r"\\.\pipe\openssh-ssh-agent";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,9 +77,9 @@ impl SftpUrl {
         Some(SftpUrl { host: host.to_string(), port, user, path })
     }
 
-    /// The user signed in as: the address's, or the Windows user's name as OpenSSH takes it.
+    /// The user signed in as: the address's, or the login's name as OpenSSH takes it.
     pub fn user_name(&self) -> String {
-        self.user.clone().or_else(|| std::env::var("USERNAME").ok()).unwrap_or_default()
+        self.user.clone().or_else(|| std::env::var(if cfg!(windows) { "USERNAME" } else { "USER" }).ok()).unwrap_or_default()
     }
 
     /// What one connection is kept and asked about under: `user@host:port`.
@@ -329,7 +331,11 @@ async fn sign_in(handle: &mut client::Handle<Client>, user: &str) -> SignedIn {
         }
     }
     let rsa_hash = handle.best_supported_rsa_hash().await.ok().flatten().flatten();
-    if let Ok(mut agent) = russh::keys::agent::client::AgentClient::connect_named_pipe(AGENT_PIPE).await
+    #[cfg(windows)]
+    let agent = russh::keys::agent::client::AgentClient::connect_named_pipe(AGENT_PIPE).await;
+    #[cfg(not(windows))]
+    let agent = russh::keys::agent::client::AgentClient::connect_env().await;
+    if let Ok(mut agent) = agent
         && let Ok(ids) = agent.request_identities().await
     {
         for id in ids {
@@ -420,6 +426,13 @@ fn safe_name(name: &str) -> bool {
 /// An entry as the folder view shows it; names starting with a dot are hidden, as Unix keeps them.
 /// Whether a server's name can be a file's name on this PC as it is. Windows takes `CON`, `NUL`, `COM1`… (with any extension) for
 /// devices, and drops a name's trailing dots and spaces, so `a.` would be written over `a`; such items are left out of a download.
+/// Linux takes every name that stays inside the folder.
+#[cfg(not(windows))]
+pub fn local_name_ok(name: &str) -> bool {
+    safe_name(name)
+}
+
+#[cfg(windows)]
 pub fn local_name_ok(name: &str) -> bool {
     const DEVICES: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
     let stem = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
@@ -635,11 +648,13 @@ pub struct Fetched {
 pub fn download_checked(url: &str, is_dir: bool, dest_dir: &Path) -> std::io::Result<Fetched> {
     let name = SftpUrl::parse(url).and_then(|u| u.path.rsplit('/').next().map(str::to_string)).unwrap_or_default();
     if !local_name_ok(&name) {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, crate::tr::tr("{name}: this name cannot be used on Windows").replace("{name}", &name)));
+        let msg = if cfg!(windows) { "{name}: this name cannot be used on Windows" } else { "invalid name" };
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, crate::tr::tr(msg).replace("{name}", &name)));
     }
     let local = dest_dir.join(&name);
     if local.symlink_metadata().is_ok() {
-        return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, crate::tr::tr("{name}: an item of this name is already copied (Windows does not tell names apart by case)").replace("{name}", &name)));
+        let msg = if cfg!(windows) { "{name}: an item of this name is already copied (Windows does not tell names apart by case)" } else { "already exists" };
+        return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, crate::tr::tr(msg).replace("{name}", &name)));
     }
     let left_out = on_server(url, async |sftp, path| {
         let mut left_out = Vec::new();
@@ -651,7 +666,8 @@ pub fn download_checked(url: &str, is_dir: bool, dest_dir: &Path) -> std::io::Re
 /// Whether the item `name` of a server's folder is written into the local copy: a name Windows can use as it is, and not one that
 /// differs only in case from a name already written there (`taken`, which it joins).
 fn comes_down(name: &str, taken: &mut std::collections::HashSet<String>) -> bool {
-    local_name_ok(name) && taken.insert(name.to_lowercase())
+    // (Linux tells names apart by case: `File.txt` and `file.txt` are two files there)
+    local_name_ok(name) && taken.insert(if cfg!(windows) { name.to_lowercase() } else { name.to_string() })
 }
 
 async fn fetch(sftp: &SftpSession, path: String, is_dir: bool, local: &Path, depth: u32, left_out: &mut Vec<String>) -> std::io::Result<()> {
@@ -767,6 +783,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(windows)]
     fn a_name_windows_would_read_otherwise_is_not_downloaded_as_it_is() {
         for ok in ["readme.txt", ".profile", "console.log", "COM10", "nul-ish.txt", "a b"] {
             assert!(local_name_ok(ok), "{ok}");
@@ -858,6 +875,19 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(windows))]
+    fn on_linux_every_name_that_stays_in_the_folder_comes_down() {
+        let mut taken = std::collections::HashSet::new();
+        for ok in ["CON", "aux.txt", "trailing.", "what?.txt", "File.txt", "file.txt"] {
+            assert!(comes_down(ok, &mut taken), "{ok}");
+        }
+        for bad in ["", "..", "a/b", "x\0y"] {
+            assert!(!comes_down(bad, &mut taken), "{bad:?}");
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
     fn a_folder_comes_down_without_names_windows_takes_for_one() {
         let mut taken = std::collections::HashSet::new();
         assert!(comes_down("File.txt", &mut taken));
@@ -870,6 +900,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn an_item_whose_own_name_cannot_come_down_is_an_error_not_another_name() {
         // (refused before any connection: the port is never asked)
         let dest = std::env::temp_dir().join(format!("rf-sftp-names-{}", std::process::id()));

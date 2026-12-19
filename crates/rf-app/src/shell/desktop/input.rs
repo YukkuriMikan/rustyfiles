@@ -188,6 +188,17 @@ impl DesktopView {
 
     pub(super) fn on_tile_down(&mut self, id: &ItemId, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
+        // (what the slow second click needs to know, read before this press changes it)
+        let on_label = std::mem::take(&mut self.label_hit);
+        let slow = SlowClick {
+            plain: !ev.modifiers.control && !ev.modifiers.shift && !ev.modifiers.alt,
+            clicks: ev.click_count,
+            was_only: self.sel.selected.len() == 1 && self.sel.is_selected(id),
+            on_label,
+            had_focus: self.focus.is_focused(window),
+            was_renaming: self.renaming.is_some(),
+        };
+        self.slow_click = None;
         // an open menu closes on this press at once (a Discord report, 2026-12-10: it sometimes needed a second click): the desktop is
         // never activated by a click, so the menu's own close on losing activation does not run, and its watch of the buttons, a look
         // every 120 ms, misses a short click
@@ -213,11 +224,51 @@ impl DesktopView {
         }
         self.sel.press(id, mods, &self.placed);
         self.press = Some(Press { id: id.clone(), at: ev.position });
+        if slow.arms() {
+            self.arm_slow_click(id.clone(), window, cx);
+        }
         cx.notify();
+    }
+
+    /// Renames `id` once the double-click time has passed, unless a second click, a drag or another press came first (Explorer's
+    /// slow second click on a selected icon's name; the file list does the same, `FolderView::arm_slow_click`).
+    fn arm_slow_click(&mut self, id: ItemId, window: &mut Window, cx: &mut Context<Self>) {
+        self.slow_serial += 1;
+        let serial = self.slow_serial;
+        self.slow_click = Some((id.clone(), serial));
+        #[cfg(windows)]
+        let wait = std::time::Duration::from_millis(unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() } as u64);
+        #[cfg(not(windows))]
+        let wait = std::time::Duration::from_millis(500);
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update_in(cx, |v, window, cx| {
+                if v.slow_click.as_ref() != Some(&(id.clone(), serial)) {
+                    return;
+                }
+                v.slow_click = None;
+                // still just this item, the button let go, nothing dragged and no rename open
+                let still = v.sel.selected.len() == 1 && v.sel.is_selected(&id) && v.press.is_none() && v.drag.is_none() && v.renaming.is_none();
+                if !still {
+                    return;
+                }
+                // The press did not bring the desktop to the front (see `on_pointer_up`), and the rename box needs the keyboard: it
+                // does now, as a completed click on the background does.
+                if let Some(hwnd) = v.cover.filter(|h| *h != 0)
+                    && !rf_win::window::is_foreground(hwnd)
+                {
+                    rf_win::desktop::cover::activate(hwnd);
+                }
+                v.begin_rename_of(&id, window, cx);
+            });
+        })
+        .detach();
     }
 
     pub(super) fn on_tile_right(&mut self, id: &ItemId, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
+        self.slow_click = None;
+        self.label_hit = false;
         self.press = None;
         self.band = None;
         self.drag = None;
@@ -247,6 +298,7 @@ impl DesktopView {
         self.typing.reset();
         self.press = None;
         self.drag = None;
+        self.slow_click = None;
         if self.renaming.is_some() {
             self.commit_rename(window, cx);
         }
@@ -328,6 +380,7 @@ impl DesktopView {
     }
 
     fn begin_drag(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.slow_click = None;
         let Some(press) = self.press.take() else { return };
         let ids: Vec<ItemId> = if self.sel.is_selected(&press.id) { self.sel.selected.iter().cloned().collect() } else { vec![press.id.clone()] };
         if ids.is_empty() {
@@ -560,5 +613,51 @@ impl DesktopView {
             DropAction::Reject(why) => self.reject(why, cx),
         }
         cx.notify();
+    }
+}
+
+/// What a press on an icon knew when it came, for Explorer's slow second click.
+#[derive(Clone, Copy, Debug)]
+struct SlowClick {
+    /// No Ctrl, Shift or Alt.
+    plain: bool,
+    clicks: usize,
+    /// The item was the only one selected before this press.
+    was_only: bool,
+    /// The press fell on the name, not on the picture.
+    on_label: bool,
+    /// The desktop had the keyboard focus before this press (a click that only brings the focus back renames nothing).
+    had_focus: bool,
+    was_renaming: bool,
+}
+
+impl SlowClick {
+    /// Whether this press may rename once the double-click time passes. Pure.
+    fn arms(self) -> bool {
+        self.plain && self.clicks == 1 && self.was_only && self.on_label && self.had_focus && !self.was_renaming
+    }
+}
+
+#[cfg(test)]
+mod slow_click_tests {
+    use super::SlowClick;
+
+    fn press() -> SlowClick {
+        SlowClick { plain: true, clicks: 1, was_only: true, on_label: true, had_focus: true, was_renaming: false }
+    }
+
+    #[test]
+    fn a_click_on_the_name_of_the_only_selected_icon_arms_the_rename() {
+        assert!(press().arms());
+    }
+
+    #[test]
+    fn anything_else_does_not() {
+        assert!(!SlowClick { clicks: 2, ..press() }.arms(), "a double click opens");
+        assert!(!SlowClick { was_only: false, ..press() }.arms(), "the first click only selects");
+        assert!(!SlowClick { on_label: false, ..press() }.arms(), "a click on the picture does not rename, as in Explorer");
+        assert!(!SlowClick { plain: false, ..press() }.arms(), "Ctrl or Shift changes the selection");
+        assert!(!SlowClick { had_focus: false, ..press() }.arms(), "a click that brings the desktop back only does that");
+        assert!(!SlowClick { was_renaming: true, ..press() }.arms(), "a click that ends a rename does not start another");
     }
 }

@@ -181,14 +181,15 @@ impl RightIsland {
         }));
     }
 
-    /// The settings were read again: the seconds may have been switched on or off.
+    /// The settings were read again: the seconds or the date may have been switched on or off.
     pub fn clock_setting_changed(&mut self, cx: &mut Context<Self>) {
         let seconds = clock_seconds_on(cx);
         if seconds != self.seconds {
             self.seconds = seconds;
             self.start_clock(cx);
-            self.refresh_clock(cx);
         }
+        // (the lines are read again either way: the date's switch needs no new timer, and lines that did not change draw nothing)
+        self.refresh_clock(cx);
     }
 
     /// The input language was read: the button follows it. A reading without a window in front keeps the name that was shown.
@@ -453,7 +454,7 @@ impl RightIsland {
 
     /// Reads the time and the user's formats again (a minute or a second went by, or the system time or zone changed).
     pub fn refresh_clock(&mut self, cx: &mut Context<Self>) {
-        let lines = clock::system_lines(self.seconds);
+        let lines = clock_lines(self.seconds, cx);
         if lines != self.lines {
             self.lines = lines;
             let w = self.wanted_width(cx);
@@ -481,14 +482,14 @@ impl RightIsland {
 
     /// A right click at `at` (the window's logical px): the island's menu for what is there (`island_menu`): the empty glass (or
     /// anywhere on the island with Shift held, or a plain right click on the overflow chevron), one of the island's own symbols, the
-    /// clock or the bell. Without Shift, a tray icon's right click is its program's, and the volume symbol's is the list of output
-    /// devices: nothing here.
+    /// clock or the bell. Without Shift, a tray icon's right click is its program's: nothing here. The volume symbol's right click
+    /// is its menu (sound settings, volume mixer) only with its switch on; off, it is the output devices (`open_output_devices`).
     fn right_click(&mut self, at: Point<Pixels>, shift: bool, cx: &mut Context<Self>) {
         let spot = if shift {
             super::island_menu::Spot::Glass
         } else {
             let Some(spot) = self.spot_at(at, true, cx) else { return };
-            if spot == super::island_menu::Spot::Status(Status::Volume) {
+            if spot == super::island_menu::Spot::Status(Status::Volume) && !volume_right_click_opens_menu(cx) {
                 return;
             }
             spot
@@ -569,7 +570,7 @@ impl RightIsland {
         }
     }
 
-    /// What is at `at` (the window's logical px): the empty glass (the "Show desktop" strip counts as glass, and for a right click
+    /// What is at `at` (the window's logical px): the empty glass (the "Show desktop" strip counts as glass only for menus, and for a right click
     /// `for_menu = true` the tray overflow chevron counts as glass too), one of the island's own symbols, the clock or the bell.
     /// `None` off the glass and on a tray icon (and on the chevron for a left double click, so double-clicking it never minimizes windows).
     fn spot_at(&self, at: Point<Pixels>, for_menu: bool, cx: &App) -> Option<super::island_menu::Spot> {
@@ -604,7 +605,7 @@ impl RightIsland {
             if show_desktop_on(cx)
                 && let Some(bell) = c.last().copied()
             {
-                c.push([bell[0] + bell[2] + plan::RIGHT_GAP, 0.0, plan::SHOW_DESKTOP_W, super::host::side_height_on(self.mon, cx)]);
+                c.push([bell[0] + bell[2] + plan::RIGHT_GAP, 0.0, plan::SHOW_DESKTOP_W + plan::SIDE_PAD, super::host::side_height_on(self.mon, cx)]);
             }
             c
         } else {
@@ -673,7 +674,7 @@ impl RightIsland {
             // (the "Show desktop" strip is not among the controls: it stands after the bell, the island's full height)
             (OwnTip::ShowDesktop, None) => {
                 let bell = controls.last().copied()?;
-                [bell[0] + bell[2] + plan::RIGHT_GAP, 0.0, plan::SHOW_DESKTOP_W, super::host::side_height_on(self.mon, cx)]
+                [bell[0] + bell[2] + plan::RIGHT_GAP, 0.0, plan::SHOW_DESKTOP_W + plan::SIDE_PAD, super::host::side_height_on(self.mon, cx)]
             }
             _ => return None,
         };
@@ -885,6 +886,18 @@ pub fn clock_seconds_on(cx: &App) -> bool {
     cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_clock_seconds)
 }
 
+/// The clock's lines as the island shows them: the time, and the date unless the setting leaves it out (`dock_clock_hide_date`;
+/// an empty date is a clock of one line).
+pub fn clock_lines(seconds: bool, cx: &App) -> ClockLines {
+    let lines = clock::system_lines(seconds);
+    let hide_date = cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_clock_hide_date);
+    without_date(lines, hide_date)
+}
+
+fn without_date(lines: ClockLines, hide_date: bool) -> ClockLines {
+    if hide_date { ClockLines { date: String::new(), ..lines } } else { lines }
+}
+
 /// The setting "Masaüstünü göster şeridi" (issue 127).
 fn show_desktop_on(cx: &App) -> bool {
     cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_show_desktop)
@@ -895,8 +908,8 @@ fn show_desktop_on(cx: &App) -> bool {
 fn show_desktop_strip(pal: Palette, k: f32, vertical: bool) -> impl IntoElement {
     div()
         .id("dock-show-desktop")
-        .when(!vertical, |d| d.ml(px(plan::RIGHT_GAP * k)).w(px(plan::SHOW_DESKTOP_W * k)).h(px(plan::BUTTON * k)))
-        .when(vertical, |d| d.mt(px(plan::RIGHT_GAP * k)).h(px(plan::SHOW_DESKTOP_W * k)).w(px(plan::BUTTON * k)))
+        .when(!vertical, |d| d.ml(px(plan::RIGHT_GAP * k)).w(px((plan::SHOW_DESKTOP_W + plan::SIDE_PAD) * k)).mr(px(-plan::SIDE_PAD * k)).h(px(plan::BUTTON * k)))
+        .when(vertical, |d| d.mt(px(plan::RIGHT_GAP * k)).h(px((plan::SHOW_DESKTOP_W + plan::SIDE_PAD) * k)).mb(px(-plan::SIDE_PAD * k)).w(px(plan::BUTTON * k)))
         .flex_shrink_0()
         .rounded(px(3. * k))
         .border_l_1()
@@ -986,24 +999,16 @@ impl RightIsland {
             // (a wheel set to one screen at a time: a page is one notch)
         };
         let notches = rf_win::appvolume::take_notches(&mut self.vol_rest, rf_win::appvolume::notches_of_lines(lines, rf_win::appvolume::wheel_lines()));
-        let Some(now) = rf_win::sysstatus::audio::snapshot().filter(|s| s.available) else { return };
         if notches == 0 {
             return;
         }
-        let after = volume_after_notches(now.volume, notches);
-        let unmute = wheel_unmutes(now.muted, notches, after);
-        // (the user's own change: HyperIsland shows it, as it does for the volume keys)
-        super::hyperisland::sources::note_user_change();
-        rf_win::sysstatus::audio::set_volume(after);
-        if unmute {
-            rf_win::sysstatus::audio::set_muted(false);
-        }
+        let Some((after, muted)) = turn_system_volume(notches) else { return };
         cx.stop_propagation();
         // the tip above the symbol says the new level at once (the snapshot may not have it yet)
         if self.tip_on == Some(OwnTip::Status(Status::Volume))
             && let Some(mut anchor) = self.own_anchor(OwnTip::Status(Status::Volume), cx)
         {
-            anchor.text = volume_tip(Some((after, now.muted && !unmute)));
+            anchor.text = volume_tip(Some((after, muted)));
             // After this update, not inside it (issue 193, the dock crashed on a wheel turn over the volume): showing the tip reads
             // this island (its glass), and the toolkit stops the process for a read of an island that is being updated.
             cx.defer(move |cx| {
@@ -1012,6 +1017,23 @@ impl RightIsland {
             });
         }
     }
+}
+
+/// Turns the system's volume by `notches` of the wheel: 2 % a notch from the level Windows reports, and an upward turn lifts the mute
+/// so the level can grow (issue 3420). The new level and whether it is muted come back for the tip or the icon to show at once (the
+/// snapshot may not have it yet); `None` when there is no sound device to turn. The volume symbol of the right island and, with
+/// `dock_scroll_volume_overall`, the wheel over a dock icon both turn the system by this one rule (issue 3604).
+pub(super) fn turn_system_volume(notches: i32) -> Option<(f32, bool)> {
+    let now = rf_win::sysstatus::audio::snapshot().filter(|s| s.available)?;
+    let after = volume_after_notches(now.volume, notches);
+    let unmute = wheel_unmutes(now.muted, notches, after);
+    // (the user's own change: HyperIsland shows it, as it does for the volume keys)
+    super::hyperisland::sources::note_user_change();
+    rf_win::sysstatus::audio::set_volume(after);
+    if unmute {
+        rf_win::sysstatus::audio::set_muted(false);
+    }
+    Some((after, now.muted && !unmute))
 }
 
 /// The volume symbol's tip: its name and the level ("Ses: 42 %"), or that it is muted.
@@ -1060,8 +1082,19 @@ fn open_volume(cx: &mut App) {
     }
 }
 
-/// A right click on the volume symbol: the output devices, to choose the one Windows plays to (issue 22). Our control centre opens
-/// with its list of them open; with Windows' own quick settings in use, it is Windows' sound page.
+/// Whether a right click on the volume symbol opens its menu: only with the switch "Ses simgesine sağ tık menüyü açsın" on
+/// (off by default, so the released right click, the output devices at once, stays).
+fn volume_right_click_opens_menu(cx: &App) -> bool {
+    volume_right_click_menu(cx.try_global::<crate::settings::Settings>().map(|s| s.dock_volume_right_click_menu))
+}
+
+/// The decision itself, apart from where the setting is read: no setting read yet is off, as the default is.
+fn volume_right_click_menu(setting: Option<bool>) -> bool {
+    setting.unwrap_or(false)
+}
+
+/// A right click on the volume symbol with the menu switch off: the output devices, to choose the one Windows plays to (issue 22).
+/// Our control centre opens with its list of them open; with Windows' own quick settings in use, it is Windows' sound page.
 fn open_output_devices(cx: &mut App) {
     if own_control_centre(cx) {
         super::panel::show_output_devices_on(MonId::HOME, cx);
@@ -1075,7 +1108,8 @@ impl Render for RightIsland {
         let (pal, fallback) = super::host::frame_palette(&self.glass, window);
         // While a panel's glass has grown out of this island (grow_host.rs) the island's own glass is put away and the whole row stays on
         // the panel's glass: the island paints no fill of its own over it (nothing of the row fades, so no frames are asked for).
-        let fallback = fallback && super::grow_host::island_fade(self.mon, Kind::Right, cx).is_none();
+        let grown = super::grow_host::island_fade(self.mon, Kind::Right, cx);
+        let fallback = fallback && grown.is_none();
         let (hover, pressed) = (pal.hover_fill().hsla(), pal.press_plate().hsla());
         // every length below is a dock unit (the default size's logical px) times the side islands' size factor
         let k = super::host::side_size_on(self.mon, cx);
@@ -1139,7 +1173,9 @@ impl Render for RightIsland {
             .children(clock_lines)
             .when(!vertical, |d| {
                 d.child(div().text_size(px(plan::CLOCK_TIME_SIZE * k)).line_height(px(plan::CLOCK_TIME_LINE * k)).child(self.lines.time.clone()))
-                    .child(div().text_size(px(plan::CLOCK_DATE_SIZE * k)).line_height(px(plan::CLOCK_DATE_LINE * k)).text_color(pal.text_secondary().hsla()).child(self.lines.date.clone()))
+                    .when(!self.lines.date.is_empty(), |d| {
+                        d.child(div().text_size(px(plan::CLOCK_DATE_SIZE * k)).line_height(px(plan::CLOCK_DATE_LINE * k)).text_color(pal.text_secondary().hsla()).child(self.lines.date.clone()))
+                    })
             })
             .on_hover(cx.listener(|me, on: &bool, _, cx| me.own_hover(OwnTip::Clock, *on, cx)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| super::tray_tip::press(cx))
@@ -1174,10 +1210,11 @@ impl Render for RightIsland {
                             super::tray_tip::press(cx);
                             me.status_down(which, e.click_count, cx)
                         }))
-                        // a right click on the volume symbol: the output devices, to choose from (Shift+Right-click opens the dock menu instead)
+                        // a right click on the volume symbol with its menu switch off: the output devices, to choose from
+                        // (Shift+Right-click opens the dock menu instead; switch on, the island menu handles it)
                         .when(which == Status::Volume, |d| {
                             d.on_mouse_up(MouseButton::Right, |ev: &MouseUpEvent, _, cx| {
-                                if !ev.modifiers.shift {
+                                if !ev.modifiers.shift && !volume_right_click_opens_menu(cx) {
                                     open_output_devices(cx);
                                 }
                             })
@@ -1204,7 +1241,8 @@ impl Render for RightIsland {
         // (keys are listened to, and focus tracked, only while a strip is drawn)
         let focus = tray.is_some().then(|| self.focus.get_or_insert_with(|| cx.focus_handle()).clone());
         // the New Year's snow on the island's glass (seasonal.rs; the box is exactly the glass), none while the merged bar has it
-        let snow = (crate::seasonal::on_dock(cx) && !self.glass.borrow().merged() && !super::snow_strip::covers(self.mon, cx)).then(|| crate::seasonal::snow_cap(None, rf_win::dock::layout::radius() * k, pal.mix < 0.5));
+        let snow = (grown.is_none() && crate::seasonal::on_dock(cx) && !self.glass.borrow().merged() && !super::snow_strip::covers(self.mon, cx))
+            .then(|| crate::seasonal::snow_cap(None, rf_win::dock::layout::radius() * k, pal.mix < 0.5));
         super::host::island_box(pal, fallback, k)
             .children(snow)
             // a right click: the island's menu for what is under the pointer (`island_menu`; Shift+Right-click always opens the full
@@ -1247,7 +1285,10 @@ impl Render for RightIsland {
                         div()
                             .id("dock-show-desktop-tip")
                             .on_hover(cx.listener(|me, on: &bool, _, cx| me.own_hover(OwnTip::ShowDesktop, *on, cx)))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| super::tray_tip::press(cx))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                super::tray_tip::press(cx);
+                                cx.stop_propagation();
+                            })
                             .child(show_desktop_strip(pal, k, vertical)),
                     )
                 }),
@@ -1267,7 +1308,7 @@ fn classify_home_hit(hit: usize, visible_tray: usize, has_chevron: bool, buttons
         Some(i) if i == buttons.len() => Some(Spot::Clock),
         Some(i) if i == buttons.len() + 1 => Some(Spot::Bell),
         // (the "Show desktop" strip)
-        Some(_) => Some(Spot::Glass),
+        Some(_) => for_menu.then_some(Spot::Glass),
     }
 }
 
@@ -1281,6 +1322,13 @@ mod tests {
         assert_eq!(super::volume_after_notches(0.01, -1), 0.0);
         // a level between steps comes to the nearest step first
         assert_eq!(super::volume_after_notches(0.411, 1), 0.44, "0.411 is taken as the step 0.42, one notch up");
+    }
+
+    #[test]
+    fn the_volume_right_click_is_the_output_devices_unless_the_menu_is_asked_for() {
+        assert!(!super::volume_right_click_menu(None), "no setting read yet: off, as the default is");
+        assert!(!super::volume_right_click_menu(Some(false)), "switch off: today's right click");
+        assert!(super::volume_right_click_menu(Some(true)), "switch on: the menu");
     }
 
     #[test]
@@ -1306,6 +1354,7 @@ mod tests {
         assert_eq!(super::classify_home_hit(5, 2, true, &buttons, true), Some(Spot::Clock));
         assert_eq!(super::classify_home_hit(6, 2, true, &buttons, true), Some(Spot::Bell));
         assert_eq!(super::classify_home_hit(7, 2, true, &buttons, true), Some(Spot::Glass), "show desktop strip");
+        assert_eq!(super::classify_home_hit(7, 2, true, &buttons, false), None, "the strip already toggles on click");
     }
 
     #[test]

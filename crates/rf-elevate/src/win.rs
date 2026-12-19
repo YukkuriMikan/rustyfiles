@@ -572,17 +572,28 @@ fn save_shortcut_com(path: &Path, d: &crate::ShortcutDetails) -> windows::core::
     Ok(())
 }
 
-/// Asks, in the helper's own window, whether a shortcut shared by all users may start something else from now on. Turkish when
-/// Windows' display language is Turkish, else English (the helper carries no translations).
+/// Asks, in the helper's own window, whether a shortcut shared by all users may start something else from now on. Turkish or Russian
+/// when Windows' display language is one of them, else English (the helper carries no translations).
 fn confirm_shortcut_change(path: &Path, old_target: &str, old_args: &str, target: &str, args: &str, dir: &str) -> bool {
     use windows::Win32::Globalization::GetUserDefaultUILanguage;
     use windows::Win32::UI::WindowsAndMessaging::{
         IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND, MB_SYSTEMMODAL, MB_TOPMOST, MB_YESNO, MessageBoxW,
     };
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let turkish = unsafe { GetUserDefaultUILanguage() } & 0x3FF == 0x1F;
+    let lang = unsafe { GetUserDefaultUILanguage() } & 0x3FF;
+    let turkish = lang == 0x1F;
+    let russian = lang == 0x19;
     let line = |t: &str, a: &str| if a.is_empty() { t.to_string() } else { format!("{t} {a}") };
-    let (title, text) = if turkish {
+    let (title, text) = if russian {
+        (
+            "rustyfiles — помощник администратора",
+            format!(
+                "Программа хочет изменить общий для всех пользователей ярлык \"{name}\".\n\nСейчас он запускает:\n{}\n\nТеперь будет запускать:\n{}\nРабочая папка: {dir}\n\nЭто изменение сделали вы? Если не уверены, нажмите «Нет».",
+                line(old_target, old_args),
+                line(target, args)
+            ),
+        )
+    } else if turkish {
         (
             "rustyfiles yönetici yardımcısı",
             format!(
@@ -623,19 +634,26 @@ fn public_desktop() -> Option<PathBuf> {
     Some(std::fs::canonicalize(&raw).unwrap_or(raw))
 }
 
-/// Asks, in the helper's own window, whether these items of the desktop every account shares may be deleted for good. Turkish when
-/// Windows' display language is Turkish, else English (the helper carries no translations).
+/// Asks, in the helper's own window, whether these items of the desktop every account shares may be deleted for good. Turkish or Russian
+/// when Windows' display language is one of them, else English (the helper carries no translations).
 fn confirm_shared_delete(names: &[String]) -> bool {
     use windows::Win32::Globalization::GetUserDefaultUILanguage;
     use windows::Win32::UI::WindowsAndMessaging::{
         IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND, MB_SYSTEMMODAL, MB_TOPMOST, MB_YESNO, MessageBoxW,
     };
-    let turkish = unsafe { GetUserDefaultUILanguage() } & 0x3FF == 0x1F;
+    let lang = unsafe { GetUserDefaultUILanguage() } & 0x3FF;
+    let turkish = lang == 0x1F;
+    let russian = lang == 0x19;
     let mut list: String = names.iter().take(12).map(|n| format!("\n  {n}")).collect();
     if names.len() > 12 {
         list.push_str(&format!("\n  … (+{})", names.len() - 12));
     }
-    let (title, text) = if turkish {
+    let (title, text) = if russian {
+        (
+            "rustyfiles — помощник администратора",
+            format!("Эти объекты с общего рабочего стола всех учётных записей будут удалены у всех и навсегда:\n{list}\n\nВы это запрашивали? Если не уверены, нажмите «Нет»."),
+        )
+    } else if turkish {
         (
             "rustyfiles yönetici yardımcısı",
             format!("Bütün hesapların masaüstündeki şu öğeler herkes için kalıcı olarak silinecek:\n{list}\n\nBunu siz mi istediniz? Emin değilseniz Hayır'a basın."),

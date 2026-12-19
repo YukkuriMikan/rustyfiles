@@ -1108,5 +1108,6 @@
 "%lld folders could not be read": "%lld 개 폴더를 읽을 수 없습니다",
 "Status": "상태",
 "Online-only": "온라인 전용",
-"Available on this device": "이 장치에서 사용 가능"
+"Available on this device": "이 장치에서 사용 가능",
+"Show Original": "원본 보기"
 }

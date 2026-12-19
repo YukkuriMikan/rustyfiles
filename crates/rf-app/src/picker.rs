@@ -355,6 +355,38 @@ fn uia_place(s: &PickSession, part: rf_win::picker_uia::PickerPart) -> impl Into
     .size_full()
 }
 
+/// What pasted text puts into the file name box: its first line that says something, without the quotes "Copy as path" puts
+/// around a path. Pure.
+pub(crate) fn name_from_pasted(text: &str) -> String {
+    text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").trim_matches('"').trim().to_string()
+}
+
+/// Text pasted over the list of an Open/Save window goes into the file name box, which takes the keyboard (issue 3832: a copied
+/// path pasted to choose that file made a "Pasted text ….txt" in the folder instead).
+pub(crate) fn pasted_text(ws: &mut Workspace, text: &str, window: &mut Window, cx: &mut Context<Workspace>) {
+    let Some(s) = ws.picker() else { return };
+    let name = name_from_pasted(text);
+    if name.is_empty() {
+        return;
+    }
+    s.name.update(cx, |st, cx| {
+        st.set_value(name, window, cx);
+        st.focus(window, cx);
+    });
+}
+
+#[cfg(test)]
+mod pasted_text_tests {
+    #[test]
+    fn the_first_line_goes_into_the_name_box_without_its_quotes() {
+        use super::name_from_pasted;
+        assert_eq!(name_from_pasted(r#""C:\Users\me\report final.pdf""#), r"C:\Users\me\report final.pdf");
+        assert_eq!(name_from_pasted("  notes.txt  "), "notes.txt");
+        assert_eq!(name_from_pasted("\r\n\r\nfirst.txt\r\nsecond.txt"), "first.txt");
+        assert_eq!(name_from_pasted("   \n  "), "");
+    }
+}
+
 #[cfg(test)]
 mod size_tests {
     #[test]

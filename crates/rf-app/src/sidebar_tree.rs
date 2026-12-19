@@ -123,7 +123,6 @@ const FIRST_FRAME_ROWS: usize = 40;
 pub enum TreeEvent {
     /// A click, Enter: show this folder in the active pane. The focus stays in the tree.
     Navigate(PathBuf),
-    Delete(PathBuf, bool),
     /// Ctrl+click, middle click: open it in a new tab (Shift held: the other way round from the setting, this once).
     OpenTab(PathBuf, bool),
     /// Right click: the same menu a sidebar folder gets (Shift held: Windows' own menu, as on the sidebar's rows).
@@ -132,10 +131,18 @@ pub enum TreeEvent {
     KeyMenu(PathBuf, Point<Pixels>),
     /// F2, the Rename command: rename this folder (the same box as the sidebar menu's Rename).
     Rename(PathBuf),
+    /// Delete, Shift+Delete, the Delete command: delete this folder (true: for good, past the Recycle Bin).
+    Delete(PathBuf, bool),
     /// Escape, Tab: give the focus back to the file list.
     Leave,
     /// The eject button of a USB stick's or a disc's root row: remove that drive safely.
     Eject(char),
+}
+
+/// The folder a tree Delete may take: the row's own folder, never a drive's root (the folder menu disables its
+/// Trash row there too). None for a root, so the key does nothing on one.
+fn delete_target(path: &Path) -> Option<PathBuf> {
+    path.parent().map(|_| path.to_path_buf())
 }
 
 enum Msg {
@@ -683,16 +690,6 @@ impl SidebarTree {
         self.after_change(cx);
     }
 
-    fn delete_cursor(&self, permanent: bool, cx: &mut Context<Self>) {
-        cx.stop_propagation();
-        if let Some(row) = self.model.cursor_row().and_then(|r| self.model.rows().get(r))
-            && let Some(path) = self.model.path_of(row.id)
-            && folder_item(row, path)
-        {
-            cx.emit(TreeEvent::Delete(path.to_owned(), permanent));
-        }
-    }
-
     fn on_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
         let m = &ev.keystroke.modifiers;
         let key = ev.keystroke.key.as_str();
@@ -713,6 +710,13 @@ impl SidebarTree {
         if key == "f2" && !m.shift {
             cx.stop_propagation();
             self.rename_cursor(cx);
+            return;
+        }
+        // Delete deletes the folder the keyboard is on and Shift+Delete deletes it for good (issue 3765: the
+        // delete actions are bound to the file list's own context, so a focused tree never heard the key)
+        if key == "delete" {
+            cx.stop_propagation();
+            self.delete_cursor(m.shift, cx);
             return;
         }
         // Plus and minus open and close the folder the cursor is on, as in Explorer's tree (issue 38). With or without Shift: "+" is a
@@ -783,6 +787,19 @@ impl SidebarTree {
             && let Some(path) = self.model.rows().get(row).and_then(|r| self.model.path_of(r.id)).map(Path::to_path_buf)
         {
             cx.emit(TreeEvent::Rename(path));
+        }
+    }
+
+    /// Asks the window to delete the folder under the keyboard's row, the way the folder menu's Trash row does.
+    /// A drive's root and the quiet error line under a folder are left alone.
+    fn delete_cursor(&mut self, permanent: bool, cx: &mut Context<Self>) {
+        if let Some(row) = self.model.cursor_row()
+            && let Some(r) = self.model.rows().get(row)
+            && r.kind == RowKind::Node
+            && r.depth > 0
+            && let Some(path) = self.model.path_of(r.id).and_then(delete_target)
+        {
+            cx.emit(TreeEvent::Delete(path, permanent));
         }
     }
 
@@ -1295,8 +1312,6 @@ impl Render for SidebarTree {
             .key_context(crate::actions::TREE_CTX)
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.left_press.clear()))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.left_press.clear()))
-            .on_action(cx.listener(|this, _: &crate::actions::DeleteItems, _, cx| this.delete_cursor(false, cx)))
-            .on_action(cx.listener(|this, _: &crate::actions::DeletePermanently, _, cx| this.delete_cursor(true, cx)))
             // (Tab: the keyboard goes to the file list. As an action, see `actions::TREE_CTX`.)
             .on_action(cx.listener(|_, _: &crate::actions::LeaveTree, _, cx| {
                 cx.stop_propagation();
@@ -1306,6 +1321,15 @@ impl Render for SidebarTree {
             .on_action(cx.listener(|this, _: &crate::actions::RenameItem, _, cx| {
                 cx.stop_propagation();
                 this.rename_cursor(cx);
+            }))
+            // (the Delete commands from the palette or a rebound key: the tree is the focus, so it is the tree's folder)
+            .on_action(cx.listener(|this, _: &crate::actions::DeleteItems, _, cx| {
+                cx.stop_propagation();
+                this.delete_cursor(false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::actions::DeletePermanently, _, cx| {
+                cx.stop_propagation();
+                this.delete_cursor(true, cx);
             }))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| this.on_key(ev, cx)))
             // (a sideways turn only: the turn up and down is the sidebar's)
@@ -1395,17 +1419,22 @@ impl Workspace {
                 self.search.update(cx, |s, cx| s.set_value("", window, cx));
             }
             TreeEvent::OpenTab(path, shift) => self.open_tab_as_set(Location::Path(path.clone()), *shift, window, cx),
-            TreeEvent::Delete(path, permanent) => {
-                self.active_tab().clone().update(cx, |v, cx| v.delete_paths(vec![path.clone()], *permanent, window, cx));
-            }
             TreeEvent::RightPress(path, at) => self.place_press.begin(*at, path.clone()),
             // from the keyboard: not the physical Shift key's classic menu, and next to the row, not at the mouse
             TreeEvent::KeyMenu(path, at) => self.sidebar_menu_at(path.clone(), false, *at, window, cx),
             TreeEvent::Leave => {
+                // (Settings → "tab_focus_cycle": the round goes on from the tree to the left pane)
+                if cx.global::<crate::settings::Settings>().tab_focus_cycle {
+                    self.set_active_pane(false, cx);
+                }
                 self.focus_active(window, cx);
                 self.active_tab().clone().update(cx, |v, cx| v.keyboard_entered(cx));
             }
             TreeEvent::Rename(path) => self.rename_place(path.clone(), window, cx),
+            // the same delete the folder menu's Trash row runs, question and all
+            TreeEvent::Delete(path, permanent) => {
+                self.active_tab().clone().update(cx, |v, cx| v.delete_paths(vec![path.clone()], *permanent, window, cx));
+            }
             TreeEvent::Eject(letter) => self.eject_drive(*letter, window, cx),
         }
     }
@@ -1623,6 +1652,16 @@ mod tests {
         assert_eq!(tree.info(&tree.rows()[row], 5).path.as_os_str(), r"\\NAS\TEAM$\Docs");
         tree.follow(Some(Path::new(r"C:\local")), 6, true);
         assert_eq!(tree.rows().len(), 4);
+    }
+
+    /// Issue 3765: Delete in the tree takes the folder the keyboard is on, and a drive's root is never taken.
+    #[test]
+    fn tree_delete_takes_a_folder_and_never_a_drive_root() {
+        use super::delete_target;
+        use std::path::Path;
+        assert_eq!(delete_target(Path::new(r"D:\joker")), Some(PathBuf::from(r"D:\joker")));
+        assert_eq!(delete_target(Path::new(r"D:\")), None);
+        assert_eq!(delete_target(Path::new(r"\\server\share\folder")), Some(PathBuf::from(r"\\server\share\folder")));
     }
 
     /// Issue 3186: a tab that opens on Home scrolls the sidebar back to its top once, not at every frame, and only while the tree follows.

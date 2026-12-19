@@ -66,6 +66,44 @@ pub(super) struct Band {
     pub additive: bool,
 }
 
+/// The box that shows where a dragged icon would land. It is ONE box that glides from cell to cell (the user, 2026-12-18: it was
+/// drawn anew in each cell, with an outline): where it started from, where it goes, and when it set off.
+pub(super) struct Landing {
+    from: (f32, f32),
+    to: (f32, f32),
+    started: Instant,
+}
+
+/// How long the landing box takes from one cell to the next.
+const LANDING_MS: f32 = 110.0;
+
+/// How far along a glide is after `elapsed_ms`: 0 at the start, 1 at the end, fast first and gentle at the end (ease-out cubic).
+fn landing_progress(elapsed_ms: f32, duration_ms: f32) -> f32 {
+    if duration_ms <= 0.0 {
+        return 1.0;
+    }
+    let t = (elapsed_ms / duration_ms).clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3)
+}
+
+impl Landing {
+    /// Where the box is now, and whether it is still on its way.
+    fn at(&self, now: Instant, duration_ms: f32) -> ((f32, f32), bool) {
+        let k = landing_progress(now.duration_since(self.started).as_secs_f32() * 1000.0, duration_ms);
+        // (a box that stands where it is wanted is not on its way: no frames are asked for it)
+        ((self.from.0 + (self.to.0 - self.from.0) * k, self.from.1 + (self.to.1 - self.from.1) * k), k < 1.0 && self.from != self.to)
+    }
+
+    /// The box is wanted at `to`: it sets off from where it is now. A box that is already going there keeps going.
+    fn head_for(&mut self, to: (f32, f32), now: Instant, duration_ms: f32) {
+        if self.to != to {
+            self.from = self.at(now, duration_ms).0;
+            self.to = to;
+            self.started = now;
+        }
+    }
+}
+
 /// Icons being dragged inside the window.
 pub(super) struct Drag {
     pub ids: Vec<ItemId>,
@@ -171,8 +209,16 @@ pub struct DesktopView {
     pub(super) sel: Selection,
     pub(super) typing: super::typeahead::TypeSelect,
     pub(super) press: Option<Press>,
+    /// Explorer's slow second click: a click on the name of the item that was already the only one selected renames it, once the
+    /// double-click time passes with no second click and no drag (`arm_slow_click`). The item and the serial of that click.
+    pub(super) slow_click: Option<(ItemId, u64)>,
+    pub(super) slow_serial: u64,
+    /// The press now being handled fell on an icon's name, not on its picture (set by the name's own handler, which runs first).
+    pub(super) label_hit: bool,
     pub(super) band: Option<Band>,
     pub(super) drag: Option<Drag>,
+    /// Where the dragged icon would land, as the one box that glides there (`None`: no such box now).
+    pub(super) landing: Option<Landing>,
     pub(super) ext_hover: Option<(i32, i32)>,
     pub(super) renaming: Option<Renaming>,
     /// A new folder / file (or a rename the shell menu asked for) whose rename box opens as soon as the model shows the item; given up
@@ -355,8 +401,12 @@ impl DesktopView {
             sel: Selection::default(),
             typing: TypeSelect::default(),
             press: None,
+            slow_click: None,
+            slow_serial: 0,
+            label_hit: false,
             band: None,
             drag: None,
+            landing: None,
             ext_hover: None,
             renaming: None,
             want_rename: None,
@@ -973,7 +1023,15 @@ impl DesktopView {
                 .into_any_element(),
             (None, Some(l)) => {
                 let lh = self.map.len(tl.line_h as f32);
-                let mut col = div().absolute().left(px(self.map.len(tl.text_pad as f32))).top(px(label_top)).w(px(text_w)).flex().flex_col();
+                let mut col = div()
+                    .absolute()
+                    .left(px(self.map.len(tl.text_pad as f32)))
+                    .top(px(label_top))
+                    .w(px(text_w))
+                    .flex()
+                    .flex_col()
+                    // (a press on the name, for the slow second click that renames: the tile's own handler runs after this one)
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.label_hit = true));
                 col = col.child(Self::label_line(&l.first, text_w, lh, frame.font, frame.shadow, u));
                 if let Some(second) = &l.second {
                     col = col.child(Self::label_line(second, text_w, lh, frame.font, frame.shadow, u));
@@ -985,7 +1043,7 @@ impl DesktopView {
 
         // A shortcut looks like what it points at, so a copy of a file and a shortcut to it cannot be told apart: its picture gets
         // the small arrow badge Windows draws (our own drawing, over the icon's lower left corner).
-        let badge: Option<AnyElement> = (!it.is_virtual() && !it.is_dir && names::extension_never_shown(&it.name)).then(|| {
+        let badge: Option<AnyElement> = (!it.is_virtual() && !it.is_dir && names::extension_never_shown(&it.name) && !crate::settings::shortcut_arrows_hidden()).then(|| {
             let side = (icon_l * 0.34).max(10.0);
             div()
                 .absolute()
@@ -1213,6 +1271,8 @@ impl Render for DesktopView {
         let mut tiles: Vec<AnyElement> = Vec::new();
         let mut ghosts: Vec<AnyElement> = Vec::new();
         let mut outline: Option<AnyElement> = None;
+        // (the landing box's place for this frame: x, y, width, height in the window, and its colour)
+        let mut land_at: Option<(f32, f32, f32, f32, Hsla)> = None;
         let align = self.store.get().align_to_grid;
         if let Some(frame) = &frame {
             let dragging: BTreeSet<ItemId> = self.drag.as_ref().map(|d| d.ids.iter().cloned().collect()).unwrap_or_default();
@@ -1245,8 +1305,25 @@ impl Render for DesktopView {
                 let (cell_c, _, _) = g.snap(cell.left + delta.0, cell.top + delta.1, align).unwrap_or((Cell::new(0, 0), 0, 0));
                 let target = if align { g.cell_rect(cell_c) } else { Rect::from_size(cell.left + delta.0, cell.top + delta.1, g.metrics.pitch_x, g.metrics.pitch_y) };
                 let (x, y, w, h) = self.map.rect(target);
-                outline = Some(div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).rounded(px(6.)).border_1().border_color(Hsla { a: 0.8, ..frame.p.accent }).bg(Hsla { a: 0.10, ..frame.p.accent }).into_any_element());
+                land_at = Some((x, y, w, h, frame.p.accent));
             }
+        }
+        // Where the grabbed icon would land: a soft fill with no outline, and one box that glides from cell to cell instead of
+        // vanishing here and appearing there. With the icons off the grid it stays under the pointer (nothing to glide between), and
+        // with the app's animations off it steps.
+        match land_at {
+            Some((x, y, w, h, accent)) => {
+                let now = Instant::now();
+                let dur = if align && crate::settings::animations() { LANDING_MS } else { 0.0 };
+                let land = self.landing.get_or_insert(Landing { from: (x, y), to: (x, y), started: now });
+                land.head_for((x, y), now, dur);
+                let ((bx, by), moving) = land.at(now, dur);
+                if moving {
+                    window.request_animation_frame();
+                }
+                outline = Some(div().absolute().left(px(bx)).top(px(by)).w(px(w)).h(px(h)).rounded(px(6.)).bg(Hsla { a: 0.22, ..accent }).into_any_element());
+            }
+            None => self.landing = None,
         }
 
         self.refresh_hits();
@@ -1340,5 +1417,38 @@ impl Drop for DesktopView {
     fn drop(&mut self) {
         // the last half second of arranging is not lost by closing the window
         self.save_now();
+    }
+}
+
+#[cfg(test)]
+mod landing_tests {
+    use super::{Landing, landing_progress};
+    use std::time::{Duration, Instant};
+
+    /// The landing box glides: it starts where it was, is most of the way soon, and arrives; with no time to glide in it is there
+    /// at once.
+    #[test]
+    fn the_landing_box_glides_to_the_next_cell_and_turns_mid_way() {
+        assert_eq!(landing_progress(0.0, 110.0), 0.0);
+        assert_eq!(landing_progress(110.0, 110.0), 1.0);
+        assert_eq!(landing_progress(500.0, 110.0), 1.0);
+        assert!(landing_progress(55.0, 110.0) > 0.8, "fast first, gentle at the end");
+        assert_eq!(landing_progress(0.0, 0.0), 1.0, "animations off: it steps");
+        let t0 = Instant::now();
+        let mut b = Landing { from: (0.0, 0.0), to: (0.0, 0.0), started: t0 };
+        assert_eq!(b.at(t0, 110.0), ((0.0, 0.0), false));
+        // the next cell is asked for: it sets off from where it is
+        b.head_for((100.0, 0.0), t0, 110.0);
+        let (mid, moving) = b.at(t0 + Duration::from_millis(55), 110.0);
+        assert!(moving && mid.0 > 80.0 && mid.0 < 100.0, "{mid:?}");
+        // asked for the same cell again: it keeps going, it does not start over
+        b.head_for((100.0, 0.0), t0 + Duration::from_millis(55), 110.0);
+        assert_eq!(b.at(t0 + Duration::from_millis(110), 110.0), ((100.0, 0.0), false));
+        // turned mid way: from the place it had reached, not from a cell
+        let turn = t0 + Duration::from_millis(165);
+        b.head_for((100.0, 80.0), turn, 110.0);
+        b.head_for((0.0, 80.0), turn + Duration::from_millis(55), 110.0);
+        let ((x, y), _) = b.at(turn + Duration::from_millis(55), 110.0);
+        assert!(x == 100.0 && y > 60.0 && y < 80.0, "it turns from ({x}, {y})");
     }
 }

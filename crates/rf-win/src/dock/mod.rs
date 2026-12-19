@@ -89,6 +89,7 @@ pub mod dragkeys;
 pub mod empty_spot;
 pub mod fullscreen;
 pub mod gaps;
+pub mod ghost;
 pub mod grow;
 pub mod hyperisland;
 pub mod grow_panels;

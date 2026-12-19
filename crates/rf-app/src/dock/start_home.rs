@@ -257,7 +257,7 @@ impl StartView {
         // (and a panel that has given up its own bottom row to the island's row has the height it had: the layout counts the row back in)
         let panel_h = f32::from(window.viewport_size().height) - crate::dock::grow_host::extra_bottom(cx) + crate::dock::grow_host::own_row_given_up(cx);
         let room = page::page_room(panel_h, self.notice.is_some());
-        let layout = if self.overview { page::overview_layout(room, pins) } else { page::home_layout(room, pins, for_layout) };
+        let layout = if self.overview { page::overview_layout_in(self.dims, room, pins) } else { page::home_layout_in(self.dims, room, pins, for_layout) };
         self.layout = layout;
         self.grid_page = page::clamp_page(self.grid_page, layout.pages);
         if let Some(Spot::Rec(j)) = self.spot
@@ -313,7 +313,7 @@ impl StartView {
                 grid = grid.child(tile.absolute().left(px(col * CELL_W)).top(px(row * page::TILE_H)));
             }
         } else {
-            for row in shown.chunks(page::COLS) {
+            for row in shown.chunks(self.dims.cols) {
                 let mut line = h_flex().h(px(page::TILE_H)).flex_shrink_0();
                 for &i in row {
                     let Some(tile) = self.grid_tile(i, pal, theme, cx) else { continue };
@@ -624,6 +624,10 @@ mod tests {
         assert!(!Settings::default().dock_start_app_overview);
         assert!(!Settings::parse_lenient_pub("dock_start_recommended = true\n").unwrap().dock_start_app_overview);
         assert!(Settings::parse_lenient_pub("dock_start_app_overview = true\n").unwrap().dock_start_app_overview);
+        // the panel's size: 100 % unless chosen, kept through a save and a load
+        assert_eq!(Settings::default().dock_start_size, 100);
+        assert_eq!(Settings::parse_lenient_pub("theme = \"dark\"\n").unwrap().dock_start_size, 100);
+        assert_eq!(Settings::parse_lenient_pub("dock_start_size = 130\n").unwrap().dock_start_size, 130);
     }
 
     #[test]

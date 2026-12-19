@@ -317,7 +317,6 @@ impl FolderView {
     /// Whether the sync column can show here: switched on in Settings and a folder with cloud files
     /// (the same test `visible_cols` makes, without the width the pane has).
     fn sync_column_possible(&self, cx: &App) -> bool {
-        const PINNED: u32 = sortkeys::ATTR_PINNED;
         if !self.col_prefs(cx).sync || self.location().path().is_none() {
             return false;
         }
@@ -325,7 +324,7 @@ impl FolderView {
             Some((g, any)) if g == self.entries_gen => any,
             _ => {
                 // (the Cloud Files tag too, as in `visible_cols`: issue 1719)
-                let any = self.entries.iter().any(|e| e.is_cloud_placeholder() || e.cloud || e.attrs & PINNED != 0);
+                let any = self.entries.iter().any(|e| sortkeys::sync_rank(e) != sortkeys::SYNC_NONE);
                 self.cloud_cache.set(Some((self.entries_gen, any)));
                 any
             }

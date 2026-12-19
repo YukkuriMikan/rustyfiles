@@ -28,6 +28,11 @@ impl Location {
         Self::Shell { parsing: THIS_PC_PARSING.into(), name: String::new() }
     }
 
+    /// Is this the shell's This PC folder itself (not a phone or another folder under it)?
+    pub fn is_this_pc(&self) -> bool {
+        matches!(self, Self::Shell { parsing, .. } if parsing.trim_end_matches('\\').eq_ignore_ascii_case(THIS_PC_PARSING))
+    }
+
     pub fn from_shell_name(s: &str) -> Option<Location> {
         if let Some(search) = Location::from_search_ms(s) {
             return Some(search);
@@ -60,7 +65,7 @@ impl Location {
                 "query" => query = Some(v),
                 "crumb" if root.is_none() => {
                     if let Some(loc) = v.get(..9).filter(|p| p.eq_ignore_ascii_case("location:")).map(|_| &v[9..]) {
-                        root = Some(PathBuf::from(percent_decode(loc)));
+                        root = Some(PathBuf::from(loc));
                     }
                 }
                 _ => {}
@@ -294,6 +299,15 @@ impl History {
         }
         self.forward.clear();
     }
+    /// Puts `to` in the place of the current entry (nothing is cut off): a place the program never stays on, as This PC with
+    /// "This PC opens Home", is not left in the history for Back or Forward to land on. When the entry before is `to` already the
+    /// two are one (else Back would "go" nowhere).
+    pub fn replace_current(&mut self, to: Location) {
+        self.current = to.cleaned();
+        if self.back.last() == Some(&self.current) {
+            self.back.pop();
+        }
+    }
     pub fn can_back(&self) -> bool {
         !self.back.is_empty()
     }
@@ -340,6 +354,32 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn this_pc_is_only_the_folder_itself() {
+        assert!(Location::this_pc().is_this_pc());
+        assert!(Location::Shell { parsing: r"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\".into(), name: "Bu bilgisayar".into() }.is_this_pc());
+        assert!(!Location::Shell { parsing: r"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\?\usb#phone".into(), name: String::new() }.is_this_pc());
+        assert!(!Location::Home.is_this_pc());
+        assert!(!Location::Path(PathBuf::from(r"C:\")).is_this_pc());
+    }
+
+    #[test]
+    fn a_replaced_entry_leaves_no_trace_for_back() {
+        let c = Location::Path(PathBuf::from(r"C:\"));
+        let mut h = History::new(Location::Home);
+        h.navigate(c.clone());
+        h.navigate(Location::this_pc());
+        h.replace_current(Location::Home);
+        assert_eq!(h.current(), &Location::Home);
+        assert!(h.back().is_some());
+        assert_eq!(h.current(), &c, "Back from Home goes to the drive, not into This PC again");
+        // Home, This PC: the replaced entry is the Home before it
+        let mut h = History::new(Location::Home);
+        h.navigate(Location::this_pc());
+        h.replace_current(Location::Home);
+        assert!(!h.can_back(), "no Home -> Home step");
+    }
 
     #[test]
     fn desktop_icons_open_here() {
@@ -648,6 +688,11 @@ mod search_ms_tests {
         // plain path, other parameters, a spaced query, the first location wins
         let l = Location::from_search_ms(r#""search-ms:displayname=Ara&crumb=location:D:\İş Klasörü&query=yıl+sonu%20raporu&crumb=location:E:\""#);
         assert_eq!(l, Some(Location::Search { root: PathBuf::from(r"D:\İş Klasörü"), query: "yıl sonu raporu".into() }));
+        // the folder is decoded once: a name holding %20 or + keeps them
+        let l = Location::from_search_ms("search-ms:query=rapor&crumb=location:C%3A%5Cmy%2520folder");
+        assert_eq!(l, Some(Location::Search { root: PathBuf::from(r"C:\my%20folder"), query: "rapor".into() }));
+        let l = Location::from_search_ms("search-ms:query=rapor&crumb=location:C%3A%5Ca%2Bb");
+        assert_eq!(l, Some(Location::Search { root: PathBuf::from(r"C:\a+b"), query: "rapor".into() }));
         // through the launch parser too
         assert!(matches!(Location::from_shell_name("SEARCH-MS:query=x&crumb=location:C:%5C"), Some(Location::Search { .. })));
         // no query or no location: not a search we can show

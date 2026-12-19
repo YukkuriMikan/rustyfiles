@@ -19,6 +19,8 @@ use rf_core::transfer::{self as xfer, OpStats, Outcome, Pace, Stage};
 use rf_win::fileops::{self, ByteProgress, Tracker, Transfer};
 
 use crate::theme::{self, Palette};
+#[cfg(target_os = "linux")]
+use crate::gpui_platform_windows;
 
 #[derive(Clone, PartialEq)]
 pub enum OpPhase {
@@ -1206,7 +1208,13 @@ fn transfer_now(
     let landed = arrived.clone();
     let top = dest.clone();
     let (reread, noted) = reread_after();
+    // a tag follows its item to where a move takes it (it followed a rename only: Discord, 2026-12-17). What is tagged is looked up
+    // here, before the move; where each went is read from the engine's pairs on the worker, and the tags are moved when it is done
+    let tagged = if kind == Transfer::Move { crate::tags::under(cx, &sources) } else { Vec::new() };
+    let tag_moves = Arc::new(std::sync::Mutex::new(Vec::<(std::path::PathBuf, std::path::PathBuf)>::new()));
+    let tags_went = tag_moves.clone();
     let on_done: OnDone = Box::new(move |_, cx: &mut App| {
+        crate::tags::follow(cx, &std::mem::take(&mut *tag_moves.lock().unwrap()));
         if let Some(f) = after {
             f(std::mem::take(&mut *arrived.lock().unwrap()), cx);
         }
@@ -1239,6 +1247,7 @@ fn transfer_now(
             fileops::transfer_tracked(kind, &sources, &dest, t.clone())
         };
         let pairs = t.results.lock().unwrap().clone();
+        *tags_went.lock().unwrap() = rf_core::tags::moved_to(&tagged, &pairs);
         // what now sits directly in the destination: the new item, or the folder a merge went into
         let mut tops: Vec<std::path::PathBuf> = Vec::new();
         let mut seen = std::collections::HashSet::new();
@@ -1568,6 +1577,20 @@ pub fn extract_pick(cx: &mut App, archives: Vec<std::path::PathBuf>) {
             let to = if archives.len() == 1 { ExtractTo::Into(dir) } else { ExtractTo::SmartInto(dir) };
             extract_to(cx, archives, to);
         });
+    })
+    .detach();
+}
+
+/// Asks for a folder (Windows' folder dialog) and copies the items there: F5 of Total Commander's keys in a tab with one pane.
+pub fn copy_pick(cx: &mut App, sources: Vec<std::path::PathBuf>) {
+    let (tx, rx) = futures::channel::oneshot::channel::<Option<std::path::PathBuf>>();
+    let title = t!("Klasöre kopyala").to_string();
+    rf_win::sta::run(move |owner| {
+        let _ = tx.send(rf_win::dialogs::pick(owner, &title, rf_win::dialogs::Pick::Folder));
+    });
+    cx.spawn(async move |cx| {
+        let Ok(Some(dest)) = rx.await else { return };
+        cx.update(|cx| transfer(cx, Transfer::Copy, sources, dest));
     })
     .detach();
 }
@@ -2003,41 +2026,6 @@ fn short_name(name: &str, most: usize) -> String {
 }
 
 pub fn delete_ex(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent: bool, record: bool) {
-    if permanent {
-        delete_prepared(cx, paths, true, record, Default::default());
-        return;
-    }
-    let main = crate::workspace::main_windows(cx);
-    let origin = cx.active_window().filter(|w| main.iter().any(|m| m.window_id() == w.window_id())).or_else(|| main.first().copied()).or_else(|| cx.active_window());
-    let check = cx.background_spawn(async move { rf_win::fastrecycle::check_selection(paths) });
-    cx.spawn(async move |cx| {
-        let plan = check.await;
-        if !plan.oversized.is_empty() {
-            let Some(w) = origin else { return };
-            let details = plan.exceeded.iter().map(|(drive, total, limit)| {
-                format!("{drive}   {} {}  >  {} {}", t!("Seçili"), rf_core::format::size(*total), t!("Geri Dönüşüm Kutusu"), rf_core::format::size(*limit))
-            }).collect::<Vec<_>>().join("\n");
-            let message = format!("{}\n{details}\n\n{} {}\n{}", t!("Geri Dönüşüm Kutusu'na gönderilemedi"), named(&plan.oversized), t!("geri alınamayacak şekilde silinecek."), t!("Bu işlem geri alınamaz."));
-            let answer = w.update(cx, |_, window, cx| {
-                use crate::prompt::Kind;
-                crate::prompt::pick_rich(t!("Kalıcı olarak silinsin mi?"), message, None,
-                    vec![(t!("Kalıcı olarak sil").into(), Kind::Danger), (t!("İptal").into(), Kind::Primary)], window, cx)
-            });
-            let Ok(answer) = answer else { return };
-            if answer.await != Ok(0) { return; }
-        }
-        cx.update(|cx| {
-            if !plan.oversized.is_empty() {
-                delete_prepared(cx, plan.oversized, true, record, Default::default());
-            }
-            if !plan.recyclable.is_empty() {
-                delete_prepared(cx, plan.recyclable, false, record, plan.sizes);
-            }
-        });
-    }).detach();
-}
-
-fn delete_prepared(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent: bool, record: bool, sizes: std::collections::HashMap<std::path::PathBuf, u64>) {
     let ready = crate::workspace::release_paths(&paths, cx);
     // a pinned folder that is deleted leaves the sidebar (its question was answered before this)
     for p in &paths {
@@ -2075,7 +2063,7 @@ fn delete_prepared(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent: bool
         } else if !permanent && fast_bin {
             // the Recycle Bin by renaming where that is sure (rf_win::fastrecycle: 20,000 files in a moment instead of ~47 s); the
             // rest, and every case it is not sure of, through Windows' engine as before
-            let rest = rf_win::fastrecycle::recycle_measured(&paths, &t, &sizes);
+            let rest = rf_win::fastrecycle::recycle(&paths, &t);
             if rest.is_empty() {
                 Ok(true)
             } else {

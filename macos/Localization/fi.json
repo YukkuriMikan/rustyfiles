@@ -1108,5 +1108,6 @@
 "%lld folders could not be read": "%lld kansiota ei voitu lukea",
 "Status": "Tila",
 "Online-only": "Vain verkossa",
-"Available on this device": "Saatavilla tällä laitteella"
+"Available on this device": "Saatavilla tällä laitteella",
+"Show Original": "Näytä alkuperäinen"
 }

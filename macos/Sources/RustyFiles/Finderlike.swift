@@ -17,6 +17,18 @@ enum FinderAlias {
         else { return nil }
         return target
     }
+
+    /// What an alias or a symbolic link points to, file or folder, for Show Original (issue 3774):
+    /// nil for anything else, or when the original is gone or would need a disk mounted.
+    static func original(_ url: URL) -> URL? {
+        guard let v = try? url.resourceValues(forKeys: [.isAliasFileKey, .isSymbolicLinkKey]),
+            v.isAliasFile == true || v.isSymbolicLink == true,
+            let target = try? URL(resolvingAliasFileAt: url, options: [.withoutUI, .withoutMounting]),
+            target.standardizedFileURL != url.standardizedFileURL,
+            FileManager.default.fileExists(atPath: target.path)
+        else { return nil }
+        return target
+    }
 }
 
 // MARK: - smart folders

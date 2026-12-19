@@ -19,7 +19,7 @@ const DROPEFFECT_COPY: u32 = 1;
 const DROPEFFECT_MOVE: u32 = 2;
 const DROPEFFECT_LINK: u32 = 4;
 
-struct Guard;
+pub(crate) struct Guard;
 impl Drop for Guard {
     fn drop(&mut self) {
         unsafe {
@@ -28,7 +28,7 @@ impl Drop for Guard {
     }
 }
 
-fn open(owner: HWND) -> anyhow::Result<Guard> {
+pub(crate) fn open(owner: HWND) -> anyhow::Result<Guard> {
     // The clipboard can be briefly locked by another app; retry a few times.
     for _ in 0..10 {
         if unsafe { OpenClipboard(Some(owner)) }.is_ok() {
@@ -39,7 +39,7 @@ fn open(owner: HWND) -> anyhow::Result<Guard> {
     anyhow::bail!(crate::tr::tr("pano açılamadı"))
 }
 
-unsafe fn alloc(bytes: &[u8]) -> anyhow::Result<HGLOBAL> {
+pub(crate) unsafe fn alloc(bytes: &[u8]) -> anyhow::Result<HGLOBAL> {
     unsafe {
         let h = GlobalAlloc(GMEM_MOVEABLE, bytes.len())?;
         let p = GlobalLock(h) as *mut u8;
@@ -197,7 +197,7 @@ pub enum Content {
     Text(String),
 }
 
-fn png_format() -> u32 {
+pub(crate) fn png_format() -> u32 {
     unsafe { RegisterClipboardFormatW(w!("PNG")) }
 }
 

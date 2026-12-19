@@ -262,7 +262,7 @@ fn take_string(p: windows::core::PWSTR) -> Option<String> {
     s.filter(|s| !s.is_empty())
 }
 
-fn load_indirect_string(spec: &str) -> Option<String> {
+pub(crate) fn load_indirect_string(spec: &str) -> Option<String> {
     use windows::Win32::UI::Shell::SHLoadIndirectString;
     let from = crate::wide::wide(spec);
     let mut buf = [0u16; 1024];

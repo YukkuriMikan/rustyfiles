@@ -56,7 +56,7 @@
 > "Trojan:Win32/Wacatac.B!ml"). Bu bir yanlış pozitif.** Makine öğrenmesine dayanan bu tahmin, kurulum programının (Velopack)
 > uygulamanın yanına koyduğu küçük başlatıcıyla ilgili. 1.1.6'dan beri bu başlatıcı bizim kendimizinki: bu depodan derleniyor (`crates/rf-launcher`) ve kurulum programında, taşınabilir zip'te
 > ve güncellenen her kopyada var. Her sürümü imzalamak için SignPath Foundation'dan kod imzalama sertifikası beklemeye devam ediyoruz.
-> Dosyalar Microsoft'a bildirildi. Ayrıntılar ve gelişmeler [#1200](https://github.com/gelenmedya/rustyfiles/issues/1200) numaralı başlıkta.
+> Dosyalar Microsoft'a bildirildi. Ayrıntılar ve gelişmeler [#1200](https://github.com/gelenmedya/rustyfiles/issues/1200) numaralı başlıkta. Defender ya da tarayıcınız indirilen dosyayı silerse [SourceForge yansısını](https://sourceforge.net/projects/rustyfiles/) deneyin: birkaç kişi aynı sürümün oradan uyarısız indiğini bildirdi.
 
 > [!IMPORTANT]
 > **rustyfiles'ı yalnızca bu deponun [Releases](https://github.com/gelenmedya/rustyfiles/releases) sayfasından, [rustyfiles.com](https://rustyfiles.com) adresinden (oradan buraya bağlanır), [Scoop bucket](https://github.com/gelenmedya/scoop-rustyfiles) ya da [SourceForge yansısı](https://sourceforge.net/projects/rustyfiles/) üzerinden edinin.**
@@ -337,7 +337,7 @@ SHA-256 değeriyle denetlenir ve istediğiniz zaman kaldırılabilir.
 
 ## Eklentiler
 
-Ayarlar › Add-ons içinde iki tane daha var; aynı şekilde kurulurlar ve bizim yaptığımızdır (MIT): penceresi hiç donmayan bir görev yöneticisi olan **HyperTask** ([kaynak](https://github.com/gelenmedya/hypertask)), Dock bunu Windows'un Görev Yöneticisi yerine açabilir, ve Windows için bir GPU terminali olan **inalterm** (deneysel, [kaynak](https://github.com/gelenmedya/inalterm)). Şimdilik yalnızca main'de, sonraki sürümde: sayfa her biri rustyfiles ya da Topluluk olarak işaretlenmiş kartlardan oluşan bir mağaza olur; Temalar bölümü bir renk temasını kurar ve uygular.
+Ayarlar › Add-ons içinde iki tane daha var; aynı şekilde kurulurlar ve bizim yaptığımızdır (MIT): penceresi hiç donmayan bir görev yöneticisi olan **HyperTask** ([kaynak](https://github.com/gelenmedya/hypertask)), Dock bunu Windows'un Görev Yöneticisi yerine açabilir, ve Windows için bir GPU terminali olan **inalterm** (deneysel, [kaynak](https://github.com/gelenmedya/inalterm)). Sayfa bir mağazadır: satırları ayrıntılar için açılan bir liste; her eklenti rustyfiles ya da Topluluk olarak işaretlidir, Temalar bölümü bir renk temasını kurar ve uygular.
 
 ## Windows'ta deneysel: HyperGlass, Dock ve masaüstü
 
@@ -362,7 +362,7 @@ bulduklarınızı bildirin. rustyfiles'ı çalıştırmanın dört yolundan üç
 - **Dock stili** (Ayarlar › Dock): ayrı adalar ya da tek bir çubuk; uygulamalar Başlat ve aramanın hemen yanında durabilir.
 - **HyperIsland** (Ayarlar › Dock › HyperIsland, varsayılan olarak kapalı): ortadaki ada yukarı doğru büyüyerek az önce değişeni gösterir: ses düzeyi, parlaklık, başlayan şarkı, bir kulaklık, şarj cihazı, klavye dili, güvenle çıkarılabilecek bir USB sürücü.
 - **Kabuk olarak.** Explorer olmadan <kbd>Win</kbd>+<kbd>R</kbd>, <kbd>Win</kbd>+<kbd>I</kbd> ve <kbd>Win</kbd>+<kbd>Space</kbd> çalışır, Windows Ayarları açılır, ekran alıntısı <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>, denetim merkezinin düğmesi ya da `rustyfiles --snip` ile alınır; bildirimi resimdeki metni, Windows'un kendi OCR'ıyla okuyarak kopyalayabilir.
-- **HyperMouse** (şimdilik yalnızca main'de, varsayılan olarak kapalı): imlecin hareketi bulanıklaşır ve fareyi salladığınızda imleç büyür.
+- **HyperMouse** (varsayılan olarak kapalı): imlecin hareketi bulanıklaşır ve fareyi salladığınızda imleç büyür.
 - **Her monitör için parlaklık.** Windows yalnızca dizüstü bilgisayarın kendi ekranında kaydırıcı sunar; Dock'un denetim
   merkezinde her monitör için bir tane vardır. Harici monitörler, son on beş yılın hemen hemen her masaüstü monitörünün
   DisplayPort, HDMI ve DVI üzerinden konuştuğu DDC/CI ile ayarlanır. Bir monitörde kaydırıcı yoksa, DDC/CI'nin monitörün kendi
@@ -380,7 +380,7 @@ gibi kendini günceller.
 
 ## Kurulum
 
-> **rustyfiles'ı yalnızca bu deponun Releases sayfasından, [rustyfiles.com](https://rustyfiles.com) adresinden, winget, Scoop ya da [SourceForge](https://sourceforge.net/projects/rustyfiles/) ile indirin.** rustyfiles.org ve benzeri siteler bizim değil: rustyfiles.org gizli bir kripto para madencisi içeren bir kopya dağıtıyor ([#1204](https://github.com/gelenmedya/rustyfiles/issues/1204)).
+> **rustyfiles'ı yalnızca bu deponun Releases sayfasından, [rustyfiles.com](https://rustyfiles.com) adresinden, Scoop ya da [SourceForge](https://sourceforge.net/projects/rustyfiles/) ile indirin.** rustyfiles.org ve benzeri siteler bizim değil: rustyfiles.org gizli bir kripto para madencisi içeren bir kopya dağıtıyor ([#1204](https://github.com/gelenmedya/rustyfiles/issues/1204)).
 
 **Windows.** [rustyfiles-win-Setup.exe dosyasını indirin](https://github.com/gelenmedya/rustyfiles/releases/latest/download/rustyfiles-win-Setup.exe)
 (yaklaşık 50 MB) ve açın. Windows, PC'nizi koruduğunu bildiren bir uyarı verirse **Ek bilgi**'ye, sonra **Yine de çalıştır**'a

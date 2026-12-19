@@ -234,7 +234,8 @@ impl Hooks for StartHooks {
         let room = host::monitor_work(cx)
             .zip(host::visible_glass_rect(Kind::Left, cx))
             .map(|((scale, work), glass)| if host::vertical(cx) { work.height() as f32 / scale } else { rf_win::dock::startpage::room_above(glass.top, work.top, scale, geo::GAP) });
-        (START_SIZE.0, room.map_or(START_SIZE.1, rf_win::dock::startpage::panel_height))
+        let d = super::start::dims(cx);
+        (d.w, room.map_or(d.max_h, |room| rf_win::dock::startpage::panel_height_in(d, room)))
     }
     fn redraw(&self, cx: &mut App) {
         // (the growth starting, moving or ending is what moves the field between the panel's top and the island's row: its placeholder follows)
@@ -276,7 +277,8 @@ fn create_start(cx: &mut App) -> bool {
     let Some(island) = panel(cx).and_then(|p| p.left_island.clone()) else { return false };
     let display = cx.primary_display().map(|d| d.id());
     let isl = island.clone();
-    let Some(handle) = open_hidden(START_SIZE, display, near, scale, move |window, cx| StartView::new(isl, window, cx), cx) else { return false };
+    let d = super::start::dims(cx);
+    let Some(handle) = open_hidden((d.w, d.max_h), display, near, scale, move |window, cx| StartView::new(isl, window, cx), cx) else { return false };
     let Ok(hwnd) = handle.update(cx, |_, window, _| crate::look::window::hwnd_of(window)) else { return false };
     let Ok(view) = handle.entity(cx) else { return false };
     let window = handle.window_id();
@@ -458,8 +460,8 @@ pub fn toggle_control_centre_on(mon: MonId, cx: &mut App) {
     more::toggle_made(PanelId::CONTROL_CENTRE, mon, cx);
 }
 
-/// A right click on the right island's volume symbol: the control centre with its list of output devices open. One that is open
-/// opens the list where it is (it is not closed, as the left click on the symbol would); a closed one is opened.
+/// A right click on the right island's volume symbol with the menu switch off: the control centre with its list of output devices
+/// open. One that is open opens the list where it is (it is not closed, as the left click on the symbol would); a closed one is opened.
 pub fn show_output_devices_on(mon: MonId, cx: &mut App) {
     super::control_centre::ask_detail(super::cc_model::Detail::Outputs, cx);
     if !panel(cx).is_some_and(|p| p.open == Some(PanelId::CONTROL_CENTRE)) {
@@ -591,6 +593,10 @@ fn open_panel(id: PanelId, cx: &mut App) {
         if id != PanelId::START {
             return;
         }
+        host::peek_over_fullscreen(cx);
+    } else if id == PanelId::START && host::is_peeking(cx) {
+        // Start again while the moment of an earlier one still runs over the game: the moment starts again with it, else it ran out
+        // under this panel and the game's "full screen" that came then closed the panel (issue 2718)
         host::peek_over_fullscreen(cx);
     }
     let Some((scale, work)) = host::monitor_work(cx) else { return };

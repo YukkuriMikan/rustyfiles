@@ -10,6 +10,8 @@
 //! (`glass_watch::PopupGlass`, a plain fill until it runs), rows are 34 high, a ticked row has its tick at the leading edge and the
 //! highlight is one capsule that glides from row to row.
 
+#[cfg(target_os = "linux")]
+use crate::gpui_platform_windows;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -399,6 +401,9 @@ pub struct MenuView {
     glides: RefCell<BTreeMap<Vec<usize>, Glide>>,
     /// The scroll of each level's list (a level taller than the screen scrolls): a submenu opens beside its row where the row is now.
     scrolls: RefCell<Vec<ScrollHandle>>,
+    /// Per level: its whole height fitted the area it was laid out in (`layout`), so it never scrolls, whatever the window
+    /// made of that height (see `level_scrolls`).
+    fits: RefCell<Vec<bool>>,
 }
 
 /// Popup mode: each level is a borderless Acrylic window (the material of Windows 11 menus),
@@ -524,6 +529,7 @@ fn show_ex(
         min_w,
         glides: RefCell::new(BTreeMap::new()),
         scrolls: RefCell::new(Vec::new()),
+        fits: RefCell::new(Vec::new()),
     });
     if let Some(key) = hold {
         view.update(cx, |m, _| m.hold_back(key));
@@ -1202,8 +1208,13 @@ fn menu_y(ay: f32, bottom: f32, py: f32, h: f32) -> f32 {
 const FIT_SLACK: f32 = 1.0;
 
 /// Whether a level `full` high has to scroll inside an area `cap` high (none: the level is laid out at its own height). Pure.
-fn level_scrolls(full: f32, cap: Option<f32>) -> bool {
-    cap.is_some_and(|area| full > area + FIT_SLACK)
+///
+/// `fitted`: what the layout found when it gave the level its place: `Some(true)` when the level's whole height fitted the screen's
+/// room. Such a level never scrolls, however much shorter its window came out (issue 3535, 1.3.0: at 175% scaling with a larger
+/// text size some menus still lost more than the one pixel of [`FIT_SLACK`] and showed a bar over nothing). The comparison with the
+/// area is left for a level the layout has not seen and for one the screen really cut short.
+fn level_scrolls(full: f32, cap: Option<f32>, fitted: Option<bool>) -> bool {
+    fitted != Some(true) && cap.is_some_and(|area| full > area + FIT_SLACK)
 }
 
 fn keep_open_before_inlined(open: &[usize], inlined_at: Option<usize>) -> bool {
@@ -2031,7 +2042,16 @@ impl MenuView {
             // a bordered panel's border sits outside its content (the in-window fallback) or inside its window (the
             // popups): only the popups need the extra 2 px, and the in-window menus keep `level_height` (issue 1877)
             let bordered = self.bordered() && self.popup.is_some() && std::env::var_os("RF_INWINDOW_MENU").is_none();
-            let h = popup_height(items, quick, &m, bordered).min(max_h);
+            let wanted = popup_height(items, quick, &m, bordered);
+            let h = wanted.min(max_h);
+            // (remembered for `render_level`: a level that was given its whole height is never one that scrolls)
+            {
+                let mut fits = self.fits.borrow_mut();
+                if fits.len() <= lv {
+                    fits.resize(lv + 1, false);
+                }
+                fits[lv] = wanted <= max_h;
+            }
             let (x, y) = match out.last() {
                 None => {
                     let (px_, py_) = (f32::from(anchor.x), f32::from(anchor.y));
@@ -2086,7 +2106,7 @@ impl MenuView {
         // fills its area is not more than the content, so it must not scroll (issue 1877)
         let bordered = self.bordered() && self.popup.is_some() && std::env::var_os("RF_INWINDOW_MENU").is_none();
         let cap = max_h.map(|mh| mh - if bordered { 2. } else { 0. });
-        let scroll = level_scrolls(full, cap);
+        let scroll = level_scrolls(full, cap, self.fits.borrow().get(lv).copied());
         let list_max = cap.unwrap_or(full) - 2. * m.pad_y - if quick { quick_h(&m) } else { 0. };
         let handle = self.scroll_of(lv);
         let mut list =
@@ -2524,11 +2544,15 @@ mod tests {
                 let full = 480.0 + tenth as f32 * 0.173;
                 // the window Windows makes: the height asked for, cut to whole device pixels
                 let area = (full * scale).floor() / scale;
-                assert!(!level_scrolls(full, Some(area)), "{full} in {area} at {scale}");
+                assert!(!level_scrolls(full, Some(area), None), "{full} in {area} at {scale}");
             }
         }
-        assert!(level_scrolls(700.0, Some(480.0)), "a level taller than the screen leaves room for still scrolls");
-        assert!(level_scrolls(482.0, Some(480.0)));
-        assert!(!level_scrolls(700.0, None), "no area given: laid out at its own height");
+        assert!(level_scrolls(700.0, Some(480.0), None), "a level taller than the screen leaves room for still scrolls");
+        assert!(level_scrolls(482.0, Some(480.0), None));
+        assert!(!level_scrolls(700.0, None, None), "no area given: laid out at its own height");
+        // a level the layout gave its whole height never scrolls, even when its window came out several pixels short (issue 3535)
+        assert!(!level_scrolls(482.0, Some(478.0), Some(true)));
+        // one the screen cut short still does
+        assert!(level_scrolls(700.0, Some(480.0), Some(false)));
     }
 }

@@ -1108,5 +1108,6 @@
 "%lld folders could not be read": "%lld thư mục không đọc được",
 "Status": "Trạng thái",
 "Online-only": "Chỉ trực tuyến",
-"Available on this device": "Có sẵn trên thiết bị này"
+"Available on this device": "Có sẵn trên thiết bị này",
+"Show Original": "Hiển thị bản gốc"
 }

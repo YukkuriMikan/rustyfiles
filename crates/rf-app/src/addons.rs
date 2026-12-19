@@ -336,6 +336,16 @@ pub fn installed(id: &str) -> Option<Installed> {
     (valid_version(&i.version) && !i.exe.contains(['/', '\\', ':']) && d.join(&i.version).join(&i.exe).is_file()).then_some(i)
 }
 
+/// Whether any add-on at all is installed (a folder with its `installed.json` in the add-ons' folder, or in the one they were kept
+/// in before): the background check asks the web for the list only then. Reads a folder: call it off the interface thread.
+pub fn any_installed() -> bool {
+    [root(), old_root()].into_iter().flatten().any(|r| holds_an_addon(&r))
+}
+
+fn holds_an_addon(root: &Path) -> bool {
+    std::fs::read_dir(root).is_ok_and(|d| d.flatten().any(|e| e.path().join(INSTALLED).is_file()))
+}
+
 /// The folder name of an add-on's browser extension, beside its version folders.
 const EXTENSION_DIR: &str = "extension";
 
@@ -517,6 +527,91 @@ pub(crate) fn read_source_max(from: &str, max: u64) -> Result<Vec<u8>, String> {
         std::fs::read(from).map_err(|e| format!("{from}: {e}"))
     }
 }
+
+/// How many stars an add-on's repository has and how often its release files were downloaded: the Add-ons page shows the two
+/// beside the add-on and sorts by them.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Stats {
+    pub stars: u64,
+    pub downloads: u64,
+}
+
+/// The `owner/name` of a GitHub repository's address; `None` for any other address (an add-on kept elsewhere has no numbers).
+/// Only the characters GitHub allows in a name pass, because the text goes into an address.
+pub(crate) fn github_repo(source: &str) -> Option<String> {
+    let rest = source.trim().strip_prefix("https://github.com/")?;
+    let mut parts = rest.trim_end_matches('/').split('/');
+    let (owner, name) = (parts.next()?, parts.next()?);
+    if parts.next().is_some() {
+        return None;
+    }
+    let name = name.strip_suffix(".git").unwrap_or(name);
+    let ok = |s: &str| !s.is_empty() && s.len() <= 100 && s != "." && s != ".." && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    (ok(owner) && ok(name)).then(|| format!("{owner}/{name}"))
+}
+
+/// The stars in GitHub's answer for a repository.
+fn stars_in(repo: &serde_json::Value) -> Option<u64> {
+    repo.get("stargazers_count")?.as_u64()
+}
+
+/// The downloads of every file of every release in one page of GitHub's list of releases.
+fn downloads_in(releases: &serde_json::Value) -> Option<u64> {
+    let files = releases.as_array()?.iter().flat_map(|r| r.get("assets").and_then(|a| a.as_array()).into_iter().flatten());
+    Some(files.filter_map(|a| a.get("download_count")?.as_u64()).sum())
+}
+
+/// One answer of GitHub's API, at most 8 MB (a page of a hundred releases with their files is about 1 MB).
+fn github_json(path: &str) -> Result<serde_json::Value, String> {
+    let resp = agent_with(std::time::Duration::from_secs(20))
+        .get(format!("https://api.github.com/{path}"))
+        .header("User-Agent", concat!("rustyfiles/", env!("CARGO_PKG_VERSION")))
+        .header("Accept", "application/vnd.github+json")
+        .call()
+        .map_err(|e| e.to_string())?;
+    if resp.status().as_u16() != 200 {
+        return Err(format!("HTTP {}", resp.status().as_u16()));
+    }
+    let mut v = Vec::new();
+    resp.into_body().into_reader().take(8 << 20).read_to_end(&mut v).map_err(|e| e.to_string())?;
+    serde_json::from_slice(&v).map_err(|e| e.to_string())
+}
+
+/// The numbers of the repository at `source`, from GitHub (blocking: call it off the UI thread). GitHub answers a computer
+/// without an account sixty times an hour, and each add-on costs two questions (one more for every hundred releases), so the
+/// page keeps what it read ([`keep_stats`]) and asks again only now and then.
+pub fn fetch_stats(source: &str) -> Result<Stats, String> {
+    let repo = github_repo(source).ok_or("not a GitHub repository")?;
+    let stars = stars_in(&github_json(&format!("repos/{repo}"))?).ok_or("no star count in the answer")?;
+    let mut downloads = 0;
+    for page in 1..=5 {
+        let list = github_json(&format!("repos/{repo}/releases?per_page=100&page={page}"))?;
+        downloads += downloads_in(&list).ok_or("no release list in the answer")?;
+        if list.as_array().map_or(0, Vec::len) < 100 {
+            break;
+        }
+    }
+    Ok(Stats { stars, downloads })
+}
+
+/// The numbers read last, by add-on id, and how old that reading is: kept beside the add-ons, so the page shows them at once and
+/// with no connection.
+pub fn kept_stats() -> (std::collections::HashMap<String, Stats>, Option<std::time::Duration>) {
+    let Some(path) = root().map(|r| r.join(STATS)) else { return Default::default() };
+    let kept = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let age = std::fs::metadata(&path).ok().and_then(|m| m.modified().ok()).map(|t| t.elapsed().unwrap_or_default());
+    (kept, age)
+}
+
+/// Keeps the numbers for [`kept_stats`].
+pub fn keep_stats(stats: &std::collections::HashMap<String, Stats>) {
+    let Some(dir) = root() else { return };
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(dir.join(STATS), serde_json::to_vec(stats).unwrap_or_default());
+}
+
+/// The file of [`kept_stats`] in the add-ons' folder.
+const STATS: &str = "stats.json";
 
 /// Where a download is written: the file, the hash of what is in it and how much that is.
 struct Sink<'a> {
@@ -726,6 +821,34 @@ pub static CHANGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64:
 #[cfg(test)]
 mod tests {
     #[test]
+    fn only_a_github_repository_address_is_asked_for_numbers() {
+        assert_eq!(super::github_repo("https://github.com/gelenmedya/hyperdownload").as_deref(), Some("gelenmedya/hyperdownload"));
+        assert_eq!(super::github_repo("https://github.com/MertBak/battray/").as_deref(), Some("MertBak/battray"));
+        assert_eq!(super::github_repo("https://github.com/a/b.git").as_deref(), Some("a/b"));
+        assert_eq!(super::github_repo(""), None, "our first add-ons' tests have no source");
+        assert_eq!(super::github_repo("https://gitlab.com/a/b"), None);
+        assert_eq!(super::github_repo("https://github.com/a"), None);
+        assert_eq!(super::github_repo("https://github.com/a/b/tree/main"), None);
+        assert_eq!(super::github_repo("https://github.com/a/b?x=1"), None, "nothing but a name goes into the API's address");
+        assert_eq!(super::github_repo("https://github.com/a/.."), None);
+    }
+
+    #[test]
+    fn stars_and_downloads_are_read_from_githubs_answers() {
+        let repo = serde_json::json!({"full_name": "a/b", "stargazers_count": 77});
+        assert_eq!(super::stars_in(&repo), Some(77));
+        assert_eq!(super::stars_in(&serde_json::json!({"message": "API rate limit exceeded"})), None);
+        let releases = serde_json::json!([
+            {"tag_name": "v2", "assets": [{"name": "x64.zip", "download_count": 100}, {"name": "arm64.zip", "download_count": 20}]},
+            {"tag_name": "v1", "assets": [{"name": "x64.zip", "download_count": 3}]},
+            {"tag_name": "v0", "assets": []},
+        ]);
+        assert_eq!(super::downloads_in(&releases), Some(123), "every file of every release");
+        assert_eq!(super::downloads_in(&serde_json::json!([])), Some(0), "no release yet");
+        assert_eq!(super::downloads_in(&serde_json::json!({"message": "Not Found"})), None, "an error is not a count of zero");
+    }
+
+    #[test]
     fn a_start_entry_follows_the_add_on_and_leaves_other_shortcuts_alone() {
         use std::path::Path;
         let ours = |p: &Path| p.starts_with(r"C:\a\rustyfiles-addons");
@@ -740,6 +863,19 @@ mod tests {
         assert_eq!(super::start_entry_action(Some(own), Some(v1), true, ours), None, "the user's own shortcut stays");
         assert_eq!(super::start_entry_action(Some(own), None, true, ours), None);
         assert_eq!(super::start_entry_action(None, None, true, ours), None);
+    }
+
+    /// The background check for updates asks the web only when an add-on is installed, whichever it is.
+    #[test]
+    fn any_folder_with_its_installed_file_counts_as_an_installed_add_on() {
+        let root = std::env::temp_dir().join(format!("rf-addons-any-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(!super::holds_an_addon(&root), "no folder at all");
+        std::fs::create_dir_all(root.join("hypertask")).unwrap();
+        assert!(!super::holds_an_addon(&root), "a folder without its installed file is no add-on");
+        std::fs::write(root.join("hypertask").join(super::INSTALLED), b"{}").unwrap();
+        assert!(super::holds_an_addon(&root), "HyperTask alone is enough: not only HyperDownload");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

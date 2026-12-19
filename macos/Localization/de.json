@@ -1108,5 +1108,6 @@
 "%lld folders could not be read": "%lld Ordner konnten nicht gelesen werden",
 "Status": "Status",
 "Online-only": "Nur online",
-"Available on this device": "Auf diesem Gerät verfügbar"
+"Available on this device": "Auf diesem Gerät verfügbar",
+"Show Original": "Original zeigen"
 }

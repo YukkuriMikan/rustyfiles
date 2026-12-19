@@ -1108,5 +1108,6 @@
 "%lld folders could not be read": "%lld папки не можаха да бъдат прочетени",
 "Status": "Състояние",
 "Online-only": "Само онлайн",
-"Available on this device": "Налично на това устройство"
+"Available on this device": "Налично на това устройство",
+"Show Original": "Показване на оригинала"
 }

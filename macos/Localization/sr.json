@@ -1108,5 +1108,6 @@
 "%lld folders could not be read": "%lld фасцикли није могуће прочитати",
 "Status": "Стање",
 "Online-only": "Само на мрежи",
-"Available on this device": "Доступно на овом уређају"
+"Available on this device": "Доступно на овом уређају",
+"Show Original": "Прикажи оригинал"
 }

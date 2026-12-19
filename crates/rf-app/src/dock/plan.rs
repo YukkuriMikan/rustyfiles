@@ -198,8 +198,26 @@ pub const CLOCK_PAD: f32 = 8.0;
 pub const CLOCK_H: f32 = 36.0;
 
 pub fn clock_width(lines: &ClockLines) -> f32 {
-    let chars = lines.time.chars().count().max(lines.date.chars().count()).max(CLOCK_MIN_CHARS);
-    chars as f32 * CLOCK_CHAR + CLOCK_PAD
+    let widest = clock_chars(&lines.time).max(clock_chars(&lines.date)).max(CLOCK_MIN_CHARS as f32);
+    widest * CLOCK_CHAR + CLOCK_PAD
+}
+
+/// How many clock characters `text` takes. A Chinese, Japanese or Korean character is drawn a whole em wide, about as wide as the
+/// text is tall, where a digit is a little over half that: it counts as [`WIDE_CHAR`] digits. Issue 4019: a Chinese date
+/// ("2026/12/19 周六") was measured as thirteen digits, so its weekday did not fit and its last character wrapped under the clock.
+fn clock_chars(text: &str) -> f32 {
+    text.chars().map(|c| if wide(c) { WIDE_CHAR } else { 1.0 }).sum()
+}
+
+/// What a full-width character takes, in [`CLOCK_CHAR`]s: an em of 12 px against 7 px.
+const WIDE_CHAR: f32 = CLOCK_DATE_SIZE / CLOCK_CHAR;
+
+/// Whether `c` is drawn full-width (East Asian wide and full-width ranges: Hangul Jamo, the CJK blocks with kana and Hangul
+/// syllables, compatibility ideographs and forms, full-width forms, and the supplementary ideograph planes).
+fn wide(c: char) -> bool {
+    matches!(c as u32,
+        0x1100..=0x115F | 0x2E80..=0x303E | 0x3041..=0x33FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xA000..=0xA4CF | 0xAC00..=0xD7A3
+        | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6 | 0x20000..=0x3FFFD)
 }
 
 /// The time line's font size in the horizontal clock (dock units): the date takes 12.
@@ -252,7 +270,7 @@ fn pack(text: &str, seps: &[char], time: bool, room: f32) -> Vec<VerticalLine> {
     let mut cur = String::new();
     for (sep, piece) in pieces {
         let joined = if cur.is_empty() { piece.clone() } else { format!("{cur}{sep}{piece}") };
-        if cur.is_empty() || joined.chars().count() as f32 * char_w <= room {
+        if cur.is_empty() || clock_chars(&joined) * char_w <= room {
             cur = joined;
         } else {
             lines.push(VerticalLine { text: std::mem::take(&mut cur), time });
@@ -273,7 +291,10 @@ fn pack(text: &str, seps: &[char], time: bool, room: f32) -> Vec<VerticalLine> {
 /// `2026`; in a 40-wide one it is `10:35`, `27 am`, `11/12`, `2026` (the pieces pack back together where they fit).
 pub fn vertical_lines(lines: &ClockLines, room: f32) -> Vec<VerticalLine> {
     let mut out = pack(&lines.time, &[' ', ':', '.'], true, room);
-    out.extend(pack(&lines.date, &[' ', '/', '.', '-'], false, room));
+    // (a clock without its date, `dock_clock_hide_date`, is the time's lines alone)
+    if !lines.date.is_empty() {
+        out.extend(pack(&lines.date, &[' ', '/', '.', '-'], false, room));
+    }
     out
 }
 
@@ -283,7 +304,7 @@ pub fn vertical_lines(lines: &ClockLines, room: f32) -> Vec<VerticalLine> {
 pub fn vertical_scale(lines: &ClockLines, room: f32) -> f32 {
     let widest = vertical_lines(lines, room)
         .iter()
-        .map(|l| l.text.chars().count() as f32 * if l.time { CLOCK_TIME_CHAR } else { CLOCK_CHAR })
+        .map(|l| clock_chars(&l.text) * if l.time { CLOCK_TIME_CHAR } else { CLOCK_CHAR })
         .fold(0.0, f32::max);
     if widest <= 0.0 || !room.is_finite() || room <= 0.0 {
         return CLOCK_VERT_MAX_SCALE;
@@ -795,6 +816,30 @@ mod tests {
         // twelve-hour noon and a one-digit hour: the pieces still rejoin
         let one = ClockLines { time: "9:05 PM".into(), date: "1/2/2026".into() };
         assert_eq!(vertical_lines(&one, 48.0).iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["9:05", "PM", "1/2", "2026"]);
+    }
+
+    /// Issue 4019: a Chinese date with its weekday is measured with its two wide characters at their width, so it fits on its line.
+    #[test]
+    fn a_chinese_weekday_is_measured_at_its_width() {
+        let zh = ClockLines { time: "14:08:30".into(), date: "2026/12/19 周六".into() };
+        let ascii = ClockLines { time: "14:08:30".into(), date: "2026/12/19 xx".into() };
+        assert!(clock_width(&zh) > clock_width(&ascii));
+        // 11 narrow characters and two a whole 12 px em wide, plus the padding
+        assert!((clock_width(&zh) - (11.0 * CLOCK_CHAR + 2.0 * CLOCK_DATE_SIZE + CLOCK_PAD)).abs() < 0.01);
+        assert!(super::wide('周') && super::wide('한') && super::wide('ア') && !super::wide('9') && !super::wide('ş'));
+    }
+
+    /// A clock without its date is the time's lines alone, on the right edge too, and keeps the width it had with the date (the
+    /// island does not jump when the switch moves, nor at 9:59 to 10:00).
+    #[test]
+    fn a_clock_without_its_date_is_the_time_alone() {
+        let us = ClockLines { time: "9:51:23".into(), date: String::new() };
+        let texts: Vec<String> = vertical_lines(&us, 64.0).iter().map(|l| l.text.clone()).collect();
+        assert_eq!(texts, ["9:51:23"]);
+        assert_eq!(vertical_height(&us, 64.0), CLOCK_TIME_LINE);
+        let with_date = ClockLines { date: "2026-12-17".into(), ..us.clone() };
+        assert_eq!(clock_width(&us), clock_width(&with_date));
+        assert_eq!(clock_width(&us), clock_width(&ClockLines { time: "10:00:00".into(), date: String::new() }));
     }
 
     /// Issue 1932: an unseparated pattern stays whole and the clock shrinks to fit it, never below the readable floor; a

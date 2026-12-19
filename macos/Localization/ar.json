@@ -1108,5 +1108,6 @@
 "%lld folders could not be read": "%lld مجلدات تعذرت قراءتها",
 "Status": "الحالة",
 "Online-only": "عبر الإنترنت فقط",
-"Available on this device": "متاح على هذا الجهاز"
+"Available on this device": "متاح على هذا الجهاز",
+"Show Original": "إظهار الأصل"
 }

@@ -83,6 +83,9 @@ gpui_kit::actions!(
         ComparePanes,
         /// The files of the same name, size and time in the two compared panes read and compared byte by byte.
         CompareContents,
+        /// The subfolders of the two compared panes compared too, or no longer: a folder with something different inside is marked,
+        /// and opening it in one pane opens it in the other.
+        CompareSubfolders,
         /// The active pane of a compared tab selects what is worth copying to the other one (missing there, newer, or not the same).
         SelectCompareDifferences,
         ToggleCommandPalette,
@@ -122,6 +125,9 @@ gpui_kit::actions!(
         OpenInIde,
         ToggleTheme,
         CloseAllTabs,
+        // (the two rows of a tab's menu as commands, so that a key can be given to them: issue 3950)
+        CloseTabsToRight,
+        CloseTabsToLeft,
         SplitPaneSideBySide,
         SplitPaneStacked,
         CloseActivePane,
@@ -311,9 +317,7 @@ fn bind(cx: &mut App) {
     let tree = Some(TREE_CTX);
     bind_defaults(cx, [
         KeyBinding::new("tab", LeaveTree, tree),
-        KeyBinding::new("delete", DeleteItems, tree),
         KeyBinding::new("ctrl-d", DeleteItems, tree),
-        KeyBinding::new("shift-delete", DeletePermanently, tree),
     ]);
     // Tab and Shift+Tab walk the window's panes: the address bar, the folder tree, the file list (issue 38: "TAB does not work
     // anywhere"), and in the Open / Save dialog the name box after the list, as in Windows' own dialog. In the list's own

@@ -207,6 +207,9 @@ mod tests {
         assert_eq!(taskband(true, 7, 9), 7);
         assert_eq!(taskband(false, 7, 9), 9, "off: Explorer's, as before");
         assert_eq!(taskband(true, 0, 9), 9, "no window of ours: Explorer's");
+        // no Explorer (rustyfiles as the Windows shell): our own window while the badges are wanted, none otherwise
+        assert_eq!(taskband(true, 7, 0), 7);
+        assert_eq!(taskband(false, 7, 0), 0);
     }
 
     #[test]

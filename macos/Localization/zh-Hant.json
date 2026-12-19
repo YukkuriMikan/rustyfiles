@@ -1108,5 +1108,6 @@
 "%lld folders could not be read": "%lld 個資料夾無法讀取",
 "Status": "狀態",
 "Online-only": "僅限線上",
-"Available on this device": "在此裝置上可用"
+"Available on this device": "在此裝置上可用",
+"Show Original": "顯示原始項目"
 }

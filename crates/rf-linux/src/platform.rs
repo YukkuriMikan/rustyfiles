@@ -255,7 +255,7 @@ pub mod apppkg {
 pub mod apps {
     use std::path::{Path, PathBuf};
 
-    #[derive(Debug, Clone)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct App {
         pub name: String,
         pub id: String,
@@ -559,14 +559,50 @@ pub mod clipboard {
         Text(String),
     }
 
-    pub fn clear(_owner: isize) -> anyhow::Result<()> { Ok(()) }
-    pub fn sequence() -> u32 { 0 }
-    pub fn set_files(_owner: isize, _paths: &[PathBuf], _kind: Transfer) -> anyhow::Result<()> { Ok(()) }
-    pub fn has_files() -> bool { false }
-    pub fn can_paste() -> bool { false }
-    pub fn get_files(_owner: isize) -> anyhow::Result<Option<(Vec<PathBuf>, Transfer)>> { Ok(None) }
+    // The files copied or cut are kept in this process, so Copy, Cut and Paste work between rustyfiles' own folders, tabs and
+    // windows. They are not on the desktop's clipboard yet: rf-gpui's Linux clipboard holds text and pictures only (no
+    // text/uri-list), so another program does not see them, nor do they see its files.
+    static FILES: std::sync::Mutex<Option<(Vec<PathBuf>, Transfer)>> = std::sync::Mutex::new(None);
+    static SEQUENCE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+
+    fn files() -> std::sync::MutexGuard<'static, Option<(Vec<PathBuf>, Transfer)>> {
+        FILES.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub fn clear(_owner: isize) -> anyhow::Result<()> {
+        *files() = None;
+        SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+    pub fn sequence() -> u32 { SEQUENCE.load(std::sync::atomic::Ordering::Relaxed) }
+    pub fn set_files(_owner: isize, paths: &[PathBuf], kind: Transfer) -> anyhow::Result<()> {
+        *files() = (!paths.is_empty()).then(|| (paths.to_vec(), kind));
+        SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+    pub fn has_files() -> bool { files().is_some() }
+    pub fn can_paste() -> bool { has_files() }
+    pub fn get_files(_owner: isize) -> anyhow::Result<Option<(Vec<PathBuf>, Transfer)>> { Ok(files().clone()) }
     pub fn get_content(_owner: isize) -> anyhow::Result<Option<Content>> { Ok(None) }
     pub fn set_image(_owner: isize, _w: u32, _h: u32, _rgba: &[u8], _png: &[u8]) -> anyhow::Result<()> { Ok(()) }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn files_put_on_the_clipboard_come_back_with_how_they_go() {
+            let before = sequence();
+            set_files(0, &[PathBuf::from("/a"), PathBuf::from("/b c")], Transfer::Move).unwrap();
+            assert!(sequence() != before && has_files() && can_paste());
+            assert_eq!(get_files(0).unwrap(), Some((vec![PathBuf::from("/a"), PathBuf::from("/b c")], Transfer::Move)));
+            set_files(0, &[], Transfer::Copy).unwrap();
+            assert!(!has_files(), "nothing copied is an empty clipboard");
+            set_files(0, &[PathBuf::from("/a")], Transfer::Copy).unwrap();
+            clear(0).unwrap();
+            assert_eq!(get_files(0).unwrap(), None);
+        }
+    }
 }
 
 pub mod complete {
@@ -774,93 +810,13 @@ pub mod dialogs {
     pub fn set_start_with_windows_as(_name: &str, _exe: &Path, _args: &[&str], _on: bool) -> anyhow::Result<()> { Ok(()) }
 }
 
-pub mod diskusage {
-    use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicBool, AtomicU64};
+pub mod diskusage;
 
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum Metric { Logical, OnDisk }
-
-    #[derive(Default)]
-    pub struct Progress {
-        pub entries: AtomicU64,
-        pub bytes: AtomicU64,
-    }
-
-    #[derive(Clone)]
-    pub struct DiskTree {
-        root: PathBuf,
-    }
-
-    impl DiskTree {
-        pub fn build(root: &Path, _cancel: &AtomicBool, _progress: &Progress) -> DiskTree {
-            DiskTree { root: root.to_path_buf() }
-        }
-        pub fn root_path(&self) -> &Path { &self.root }
-        pub fn len(&self) -> usize { 0 }
-        pub fn is_empty(&self) -> bool { true }
-        pub fn cancelled(&self) -> bool { false }
-        pub fn skipped(&self) -> u32 { 0 }
-        pub fn memory(&self) -> usize { 0 }
-        pub fn name(&self, _i: u32) -> &str { "" }
-        pub fn is_dir(&self, _i: u32) -> bool { false }
-        pub fn parent(&self, _i: u32) -> Option<u32> { None }
-        pub fn size(&self, _i: u32) -> u64 { 0 }
-        pub fn allocated(&self, _i: u32) -> u64 { 0 }
-        pub fn weight(&self, _i: u32, _m: Metric) -> u64 { 0 }
-        pub fn files(&self, _i: u32) -> u32 { 0 }
-        pub fn children(&self, _i: u32) -> impl Iterator<Item = u32> + '_ { 0..0 }
-        pub fn remove(&mut self, _i: u32) {}
-        pub fn lies_in(&self, _i: u32, _dir: u32) -> bool { false }
-        pub fn sorted_children(&self, _i: u32, _m: Metric) -> Vec<u32> { Vec::new() }
-        pub fn path(&self, _i: u32) -> PathBuf { self.root.clone() }
-        pub fn find(&self, _path: &Path) -> Option<u32> { None }
-    }
-
-    pub struct DiskScan {
-        root: PathBuf,
-        done: std::sync::atomic::AtomicBool,
-    }
-
-    impl DiskScan {
-        pub fn start(root: PathBuf) -> DiskScan {
-            DiskScan { root, done: std::sync::atomic::AtomicBool::new(false) }
-        }
-        pub fn start_with(root: PathBuf, _fast: impl FnOnce(&Path, &std::sync::atomic::AtomicBool, &Progress) -> Option<DiskTree> + Send + 'static) -> DiskScan {
-            Self::start(root)
-        }
-        pub fn progress(&self) -> (u64, u64) { (0, 0) }
-        pub fn take(&self) -> Option<DiskTree> {
-            if !self.done.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                Some(DiskTree { root: self.root.clone() })
-            } else {
-                None
-            }
-        }
-        pub fn cancel(&self) {}
-    }
-}
-
-pub mod docs {
-    use std::path::Path;
-
-    pub mod binary {}
-
-    pub enum Doc {
-        Markdown(String),
-        Html(String),
-    }
-
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum Kind { Docx, Xlsx, Pptx, Odf, Rtf, Html, Sqlite, Minidump, Prefetch }
-
-    pub type Tr<'a> = &'a dyn Fn(&'static str) -> String;
-
-    pub fn kind_of(_ext: &str, _head: &[u8]) -> Option<Kind> { None }
-    pub fn read(_path: &Path, _kind: Kind, _tr: Tr) -> anyhow::Result<Doc> {
-        anyhow::bail!("document preview not implemented on Linux yet")
-    }
-}
+/// The document previews (Word, Excel, PowerPoint, OpenDocument, RTF, HTML, SQLite, crash dumps,
+/// prefetch files) are pure parsing with no Windows call in them: the very same source as rf-win's,
+/// so that the two cannot drift apart.
+#[path = "../../rf-win/src/docs/mod.rs"]
+pub mod docs;
 
 pub mod drives {
     use std::path::{Path, PathBuf};
@@ -930,10 +886,11 @@ pub mod drives {
         // the volume whose mount point is the longest prefix of the path
         crate::devices::scan().into_iter().filter(|v| v.mount.as_ref().is_some_and(|m| p.starts_with(m))).max_by_key(|v| v.mount.as_ref().map_or(0, |m| m.as_os_str().len()))
     }
-    pub fn is_network_path(p: &Path) -> bool { volume_of(p).is_some_and(|v| v.network) }
+    // (GVfs's folders too: one FUSE mount holds every place it connected, so its file system type says nothing)
+    pub fn is_network_path(p: &Path) -> bool { crate::gvfs::is_mounted_path(p) || volume_of(p).is_some_and(|v| v.network) }
     pub fn external_bus(letter: char) -> bool { list_drives().iter().any(|d| d.letter.eq_ignore_ascii_case(&letter) && d.external) }
     pub fn is_removable(path: &Path) -> bool { volume_of(path).is_some_and(|v| v.removable) }
-    pub fn slow_to_read(path: &Path) -> bool { volume_of(path).is_some_and(|v| v.network || v.rotational) }
+    pub fn slow_to_read(path: &Path) -> bool { crate::gvfs::is_mounted_path(path) || volume_of(path).is_some_and(|v| v.network || v.rotational) }
     pub fn drive_mask() -> u32 { crate::devices::mask() }
     pub fn seek_penalty(path: &Path) -> Option<bool> { volume_of(path).filter(|v| !v.network).map(|v| v.rotational) }
 
@@ -979,6 +936,18 @@ pub mod drives {
             (Some(_), Some(false)) => DiskKind::SataSsd,
             _ => DiskKind::Unknown,
         }
+    }
+    pub fn space_of(root: &Path) -> Option<(u64, u64)> {
+        let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+        let c = std::ffi::CString::new(root.as_os_str().as_encoded_bytes()).ok()?;
+        if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
+            return None;
+        }
+        let unit = if st.f_frsize > 0 { st.f_frsize as u64 } else { st.f_bsize as u64 };
+        Some((st.f_bavail as u64 * unit, st.f_blocks as u64 * unit))
+    }
+    pub fn label_and_fs_of(_root: &Path) -> Option<(String, String)> {
+        None
     }
 }
 
@@ -1353,6 +1322,8 @@ pub mod fileactions {
             assert!(wallpaper_commands(p, &["unknown-desktop".into()], &tools(&[])).is_empty());
         }
     }
+
+    pub fn is_inf(_p: &Path) -> bool { false }
 }
 
 pub mod fileinfo {
@@ -1398,6 +1369,8 @@ pub mod fileinfo {
     pub fn set_encrypted(_path: &Path, _on: bool) -> std::io::Result<()> { Ok(()) }
     pub fn volume_caps(_path: &Path) -> (bool, bool) { (false, false) }
     pub fn share_of(_dir: &Path) -> Option<String> { None }
+    pub fn keeping_access_time<T>(_path: &Path, read: impl FnOnce() -> T) -> T { read() }
+    pub fn info_for_totals(path: &Path) -> std::io::Result<Info> { info(path) }
 }
 
 pub mod fileops {
@@ -1510,8 +1483,45 @@ pub mod fileops {
     }
     /// (Windows only: there a name such as `nul` is a device's; here it is a file like any other)
     pub fn device_named(_p: &Path) -> bool { false }
-    pub fn rename(_path: &Path, _new_name: &str) -> anyhow::Result<bool> {
-        anyhow::bail!("not implemented on Linux yet")
+    /// Gives `path` the name `new_name` in its own folder, as Windows' rename does without a shell window: an item that already
+    /// has the name is not replaced (the app asks before; on Linux a change of case only is another name), and a name that would
+    /// put the item into another folder is refused. Renaming in a folder, Undo of a rename and the desktop's rename all come here.
+    pub fn rename(path: &Path, new_name: &str) -> anyhow::Result<bool> {
+        anyhow::ensure!(
+            !new_name.is_empty() && new_name != "." && new_name != ".." && !new_name.contains(['/', '\0']),
+            "invalid name: {new_name:?}"
+        );
+        let to = path.with_file_name(new_name);
+        match rename_no_replace(path, &to) {
+            Ok(()) => {}
+            // a file system without RENAME_NOREPLACE (some FUSE ones): the plain rename, when nothing has that name yet
+            Err(e) if matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP)) => {
+                if std::fs::symlink_metadata(&to).is_ok() {
+                    return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists).into());
+                }
+                std::fs::rename(path, &to)?;
+            }
+            // FAT and exFAT (USB sticks) take a.txt and A.txt for the same name: a change of case only finds "itself" there, and
+            // goes through a passing name
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && same_file(path, &to) => {
+                let passing = unique_name(path.parent().unwrap_or(Path::new(".")), &format!(".rf-rename-{}", std::process::id()), "");
+                std::fs::rename(path, &passing)?;
+                if let Err(e) = std::fs::rename(&passing, &to) {
+                    let _ = std::fs::rename(&passing, path);
+                    return Err(e.into());
+                }
+            }
+            Err(e) => return Err(e.into()),
+        }
+        Ok(true)
+    }
+    /// Whether two paths name the very same item (the same device and inode).
+    fn same_file(a: &Path, b: &Path) -> bool {
+        use std::os::unix::fs::MetadataExt as _;
+        match (std::fs::symlink_metadata(a), std::fs::symlink_metadata(b)) {
+            (Ok(x), Ok(y)) => x.dev() == y.dev() && x.ino() == y.ino(),
+            _ => false,
+        }
     }
     pub fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
         use std::ffi::CString;
@@ -1564,7 +1574,53 @@ pub mod fileops {
 
     #[cfg(test)]
     mod tests {
-        use super::ByteProgress;
+        use super::{ByteProgress, rename};
+
+        fn folder(tag: &str) -> std::path::PathBuf {
+            let d = std::env::temp_dir().join(format!("rf-rename-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(&d).unwrap();
+            d
+        }
+
+        #[test]
+        fn a_file_and_a_folder_take_the_new_name_in_their_own_folder() {
+            let d = folder("plain");
+            std::fs::write(d.join("a.txt"), b"x").unwrap();
+            std::fs::create_dir(d.join("sub")).unwrap();
+            assert!(rename(&d.join("a.txt"), "b.txt").unwrap());
+            assert!(rename(&d.join("sub"), "Sub 2").unwrap());
+            assert!(!d.join("a.txt").exists() && std::fs::read(d.join("b.txt")).unwrap() == b"x");
+            assert!(d.join("Sub 2").is_dir());
+            // a change of case only is another name on Linux
+            assert!(rename(&d.join("b.txt"), "B.txt").unwrap());
+            assert!(d.join("B.txt").exists());
+            std::fs::remove_dir_all(&d).unwrap();
+        }
+
+        #[test]
+        fn an_item_with_the_new_name_is_not_replaced() {
+            let d = folder("clash");
+            std::fs::write(d.join("a.txt"), b"a").unwrap();
+            std::fs::write(d.join("b.txt"), b"b").unwrap();
+            let e = rename(&d.join("a.txt"), "b.txt").unwrap_err();
+            assert_eq!(e.downcast_ref::<std::io::Error>().map(|e| e.kind()), Some(std::io::ErrorKind::AlreadyExists));
+            assert_eq!(std::fs::read(d.join("b.txt")).unwrap(), b"b");
+            assert!(d.join("a.txt").exists());
+            std::fs::remove_dir_all(&d).unwrap();
+        }
+
+        #[test]
+        fn a_name_that_leads_into_another_folder_is_refused() {
+            let d = folder("bad");
+            std::fs::write(d.join("a.txt"), b"a").unwrap();
+            std::fs::create_dir(d.join("sub")).unwrap();
+            for bad in ["", ".", "..", "sub/a.txt", "../a.txt", "a\0b"] {
+                assert!(rename(&d.join("a.txt"), bad).is_err(), "{bad:?}");
+            }
+            assert!(d.join("a.txt").exists() && !d.join("sub/a.txt").exists());
+            std::fs::remove_dir_all(&d).unwrap();
+        }
 
         /// The interface reads the counters while the copy thread writes them. A `done` read
         /// beside an older, smaller `total` must not read as past the end, or the bar shows the
@@ -1948,7 +2004,14 @@ pub mod foldersize {
             let root = tree("sum");
             let s = folder_size(&root, &|| false, &mut |_| {}).unwrap();
             assert_eq!((s.bytes, s.files, s.dirs), (76_000, 3, 3));
-            assert!(s.allocated.is_some_and(|a| a >= s.bytes), "block sizes: {s:?}");
+            // Issue 3919: a compressed filesystem reports fewer allocated bytes than the
+            // files hold. Compare with the blocks the files themselves report.
+            use std::os::unix::fs::MetadataExt as _;
+            let blocks: u64 = ["x.bin", "a/y.bin", "a/b/z.bin"]
+                .iter()
+                .map(|rel| std::fs::metadata(root.join(rel)).unwrap().blocks().saturating_mul(512))
+                .sum();
+            assert_eq!(s.allocated, Some(blocks), "block sizes: {s:?}");
             std::fs::remove_dir_all(&root).unwrap();
         }
 
@@ -3440,7 +3503,7 @@ pub mod listing {
         }
     }
 
-    fn entry_from(name: &str, meta: &std::fs::Metadata, link: bool) -> Entry {
+    pub(crate) fn entry_from(name: &str, meta: &std::fs::Metadata, link: bool) -> Entry {
         let is_dir = meta.is_dir();
         let kind = if is_dir { EntryKind::Dir } else { EntryKind::File };
         let to_ms = |t: std::io::Result<std::time::SystemTime>| -> i64 {
@@ -3571,6 +3634,7 @@ pub mod look {
         pub fn classify(_class: &str, _title: &str, _has_shell_view: bool, _has_dui_view: bool) -> TargetKind {
             TargetKind::None
         }
+        pub fn open_explorer_folders() -> Vec<PathBuf> { Vec::new() }
         pub fn foreground_target() -> (TargetKind, isize) { (TargetKind::None, 0) }
         pub fn is_typing(_hwnd: isize) -> bool { false }
         pub fn selected_path(_kind: TargetKind, _hwnd: isize) -> Option<PathBuf> { None }
@@ -3684,6 +3748,14 @@ pub mod look {
 
 pub mod memory {
     pub fn trim_working_set() {}
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct GpuMemory {
+        pub dedicated: u64,
+        pub shared: u64,
+    }
+
+    pub fn gpu_memory() -> Option<GpuMemory> { None }
 }
 
 pub mod openrules {
@@ -3701,7 +3773,7 @@ pub mod openrules {
     pub fn set_open_alone(_on: bool) {}
     pub fn rules() -> Arc<Vec<OpenRule>> { store().read().clone() }
     pub fn programs_for(_path: &Path) -> Vec<String> { Vec::new() }
-    pub fn open_many(files: Vec<std::path::PathBuf>) {
+    pub fn open_many(files: Vec<std::path::PathBuf>, _sort: rf_core::SortSpec) {
         for f in files {
             let _ = open(&f);
         }
@@ -3718,8 +3790,10 @@ pub mod openrules {
     pub fn open_in_order(path: &Path, _key: rf_core::sort::SortKey, _ascending: bool) -> anyhow::Result<Opened> {
         open(path)
     }
-    pub fn open_in(_program: &str, _file: &Path) -> anyhow::Result<()> {
-        anyhow::bail!("open_in not implemented on Linux yet")
+    /// Starts `program` with the file as its argument, in the file's folder (what "Open with" does for a program the user chose).
+    /// The file goes over as one argument of its own, not through a quoted command line: a name may hold a quote.
+    pub fn open_in(program: &str, file: &Path) -> anyhow::Result<()> {
+        crate::shell::spawn_detached(Path::new(program), [file.as_os_str()], file.parent())
     }
 }
 
@@ -3867,6 +3941,8 @@ pub mod portable {
     pub fn mark_window(_hwnd: isize, _app_id: &str) {}
 }
 
+pub mod props;
+
 pub mod psd_thumb {
     use std::path::Path;
     use crate::thumbs::Bgra;
@@ -3904,9 +3980,28 @@ pub mod recycle {
         Trash::from_env()
     }
 
+    /// The key a trash item is told apart by: where the trash keeps it (`<trash>/files/<name>`),
+    /// as text. A path that is text already is itself. One that is not UTF-8 (a name with bytes
+    /// no text holds) is written percent-encoded behind a NUL, which no real path can contain:
+    /// `to_string_lossy` would give two names that differ only in those bytes the same key, so
+    /// restoring or deleting the one would act on the other. Commands compare keys exactly
+    /// (see `delete_by_keys_in`), never lower-cased: Linux tells `Report.txt` from `report.txt`.
+    fn parsing_key(path: &Path) -> String {
+        if let Some(text) = path.to_str() {
+            return text.to_string();
+        }
+        let mut out = String::from("\0");
+        for &b in path.as_os_str().as_encoded_bytes() {
+            match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => out.push(b as char),
+                _ => out.push_str(&format!("%{b:02X}")),
+            }
+        }
+        out
+    }
+
     /// One trash record in the shape the bin's page shows, the same as `rf_win::recycle::RecycleItem`.
-    /// `parsing_path` is where the trash keeps the item (`<trash>/files/<name>`): the key every
-    /// command on the page uses, as the `$R` path is on Windows.
+    /// `parsing_path` is the item's key ([`parsing_key`]), as the `$R` path is on Windows.
     fn item_of(t: TrashItem) -> RecycleItem {
         // (the name the user knows: a trash entry of a name that was taken reads "report 1.txt", the original is "report.txt")
         let name = t.original_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| t.name.clone());
@@ -3915,7 +4010,7 @@ pub mod recycle {
             name,
             deleted_ms: t.deleted_ms,
             size: t.size,
-            parsing_path: t.trashed_path.to_string_lossy().into_owned(),
+            parsing_path: parsing_key(&t.trashed_path),
             is_dir: t.is_dir,
         }
     }
@@ -3927,6 +4022,9 @@ pub mod recycle {
     }
 
     pub struct ShellBin;
+    impl ShellBin {
+        pub fn new(_keys: &[String]) -> Self { Self }
+    }
     impl crate::organize::Recycler for ShellBin {
         fn can_recycle(&self, _path: &Path) -> bool { false }
         fn recycle(&self, _paths: &[PathBuf]) -> anyhow::Result<Vec<(PathBuf, PathBuf)>> {
@@ -3934,6 +4032,9 @@ pub mod recycle {
         }
     }
     impl rf_core::recycle_bin::BinBackend for ShellBin {
+        // (exact, not lower-cased: this file system tells case variants apart, and they are
+        // different items in the trash)
+        fn key(&self, parsing_path: &str) -> String { parsing_path.to_string() }
         fn list_keys(&self) -> anyhow::Result<Vec<String>> { list_keys_only() }
         fn delete_keys(&self, keys: &[String]) -> anyhow::Result<()> { delete_by_keys(keys) }
     }
@@ -3948,7 +4049,7 @@ pub mod recycle {
     }
 
     fn list_keys_only_in(trash: Option<&Trash>) -> anyhow::Result<Vec<String>> {
-        Ok(list_in(trash)?.into_iter().map(|i| rf_core::recycle_bin::key_of(&i.parsing_path)).collect())
+        Ok(list_in(trash)?.into_iter().map(|i| i.parsing_path).collect())
     }
 
     pub fn list_keys_only() -> anyhow::Result<Vec<String>> {
@@ -3977,7 +4078,7 @@ pub mod recycle {
             .map(|i| {
                 known
                     .iter()
-                    .find(|k| k.trashed_path.to_string_lossy() == i.parsing_path)
+                    .find(|k| parsing_key(&k.trashed_path) == i.parsing_path)
                     .cloned()
                     .ok_or_else(|| anyhow::anyhow!("{} is not in the bin", i.parsing_path))
             })
@@ -4000,7 +4101,7 @@ pub mod recycle {
         let wanted: Vec<TrashItem> = t
             .list()?
             .into_iter()
-            .filter(|k| keys.iter().any(|key| rf_core::recycle_bin::key_of(&k.trashed_path.to_string_lossy()) == rf_core::recycle_bin::key_of(key)))
+            .filter(|k| keys.iter().any(|key| parsing_key(&k.trashed_path) == *key))
             .collect();
         anyhow::ensure!(!wanted.is_empty(), "no item of the bin has that key");
         t.delete(&wanted)?;
@@ -4154,6 +4255,44 @@ pub mod recycle {
             let _ = std::fs::remove_dir_all(&d);
         }
 
+        /// `Report.txt` and `report.txt` in the trash are two items on Linux. Their keys used
+        /// to be lower-cased into one, so deleting the one for good deleted both.
+        #[test]
+        fn deleting_one_case_variant_leaves_the_other() {
+            let d = scratch("bin-case");
+            let trash = Trash::new(d.join("Trash"));
+            let (upper, lower) = (d.join("Report.txt"), d.join("report.txt"));
+            std::fs::write(&upper, b"upper").unwrap();
+            std::fs::write(&lower, b"lower").unwrap();
+            trash.trash(std::slice::from_ref(&upper)).pop().unwrap().1.unwrap();
+            trash.trash(std::slice::from_ref(&lower)).pop().unwrap().1.unwrap();
+
+            let listed = list_in(Some(&trash)).unwrap();
+            assert_eq!(listed.len(), 2);
+            assert_ne!(listed[0].parsing_path, listed[1].parsing_path, "case variants keep different keys");
+            let keys = list_keys_only_in(Some(&trash)).unwrap();
+            assert_ne!(keys[0], keys[1]);
+            let upper_row = listed.iter().find(|i| i.name == "Report.txt").unwrap().clone();
+            delete_by_keys_in(Some(&trash), std::slice::from_ref(&upper_row.parsing_path)).unwrap();
+            let left = list_in(Some(&trash)).unwrap();
+            assert_eq!(left.len(), 1, "only the asked item went");
+            assert_eq!(left[0].name, "report.txt");
+            restore_in(Some(&trash), &left).unwrap();
+            assert_eq!(std::fs::read(&lower).unwrap(), b"lower");
+            assert!(!upper.exists());
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
+        #[test]
+        fn a_name_that_is_not_utf8_keeps_a_key_of_its_own() {
+            use std::os::unix::ffi::OsStrExt;
+            let a = Path::new(std::ffi::OsStr::from_bytes(b"/Trash/files/a\xff.txt"));
+            let b = Path::new(std::ffi::OsStr::from_bytes(b"/Trash/files/a\xfe.txt"));
+            assert_eq!(a.to_string_lossy(), b.to_string_lossy(), "lossy text cannot tell them apart");
+            assert_ne!(parsing_key(a), parsing_key(b));
+            assert_eq!(parsing_key(Path::new("/Trash/files/Report.txt")), "/Trash/files/Report.txt", "a text path is its own key");
+        }
+
         #[test]
         fn a_key_that_is_not_in_the_bin_is_an_error() {
             let d = scratch("bin-missing");
@@ -4212,6 +4351,42 @@ pub mod recycle {
             assert_eq!((r.done, r.gone, r.taken.len()), (0, 1, 0));
             let _ = std::fs::remove_dir_all(&d);
         }
+    }
+
+    #[derive(Debug, Default, Clone, Copy)]
+    pub struct Listing {
+        pub skipped: usize,
+        pub errors: usize,
+    }
+
+    pub fn items_by_keys(keys: &[String]) -> anyhow::Result<Vec<RecycleItem>> {
+        let items = list()?;
+        Ok(items.into_iter().filter(|i| keys.iter().any(|k| k == &i.parsing_path)).collect())
+    }
+
+    pub fn latest_item() -> anyhow::Result<Option<RecycleItem>> {
+        let items = list()?;
+        Ok(items.into_iter().max_by_key(|i| i.deleted_ms))
+    }
+
+    pub fn is_full() -> Option<bool> {
+        list().ok().map(|v| !v.is_empty())
+    }
+
+    pub fn load_records(
+        batch: usize,
+        cancel: &dyn Fn() -> bool,
+        on_batch: &mut dyn FnMut(Vec<RecycleItem>),
+    ) -> anyhow::Result<Listing> {
+        let items = list()?;
+        let step = batch.max(1);
+        for chunk in items.chunks(step) {
+            if cancel() {
+                break;
+            }
+            on_batch(chunk.to_vec());
+        }
+        Ok(Listing::default())
     }
 }
 
@@ -4449,43 +4624,6 @@ pub mod runfind {
     pub use crate::runcmd::{Found, find, is_program_file, search_dirs};
 }
 
-pub mod search {
-    use std::path::PathBuf;
-    use rf_core::Entry;
-
-    #[derive(Debug, Clone)]
-    pub struct SearchQuery {
-        pub root: PathBuf,
-        pub pattern: String,
-        pub include_hidden: bool,
-        pub max_results: usize,
-    }
-
-    #[derive(Debug, Clone)]
-    pub struct SearchHit {
-        pub path: PathBuf,
-        pub entry: Entry,
-    }
-
-    #[derive(Debug, Clone, Default)]
-    pub struct SearchStats {
-        pub dirs_scanned: usize,
-        pub entries_scanned: usize,
-        pub hits: usize,
-        pub skipped_dirs: usize,
-        pub truncated: bool,
-        pub cancelled: bool,
-    }
-
-    pub fn search(
-        _query: &SearchQuery,
-        _cancel: &dyn Fn() -> bool,
-        _on_batch: &mut dyn FnMut(Vec<SearchHit>),
-    ) -> anyhow::Result<SearchStats> {
-        Ok(SearchStats::default())
-    }
-}
-
 pub mod shell {
     use std::path::{Path, PathBuf};
 
@@ -4499,14 +4637,55 @@ pub mod shell {
     pub fn wt_arguments_for(_profile: &str) -> String { String::new() }
     pub fn wt_folder_misplaced(_args: &[String]) -> bool { false }
     pub fn is_windows_terminal(_program: &str) -> bool { false }
-    pub fn open(_path: &Path) -> anyhow::Result<()> { anyhow::bail!("open not implemented on Linux yet") }
+    /// The commands that hand a file, a folder or an address to the program the desktop chose for it, in the order tried:
+    /// xdg-open on every desktop (it asks GNOME, KDE, Xfce and the others in their own way), GNOME's gio when xdg-utils is missing.
+    const OPENERS: &[&[&str]] = &[&["xdg-open"], &["gio", "open"]];
+
+    /// Opens a file, a folder or an address with what the desktop opens it with, as a double click in its own file manager does.
+    /// Answers at once (many callers are on the interface thread): the opener runs on its own, and a failure it reports goes to the log.
+    pub fn open(path: &Path) -> anyhow::Result<()> {
+        let opener = OPENERS
+            .iter()
+            .find(|o| crate::on_path(o[0]))
+            .ok_or_else(|| anyhow::anyhow!("nothing opens files here: neither xdg-open nor gio is installed (install xdg-utils)"))?;
+        let args = opener[1..].iter().map(std::ffi::OsStr::new).chain(std::iter::once(path.as_os_str()));
+        spawn_detached(Path::new(opener[0]), args, None)
+    }
     pub fn open_with(_path: &Path) -> anyhow::Result<()> { anyhow::bail!("open_with not implemented on Linux yet") }
     pub fn open_with_dialog(_owner: isize, _path: &Path) -> anyhow::Result<()> {
         anyhow::bail!("open_with_dialog not implemented on Linux yet")
     }
     pub fn properties(_path: &Path) -> anyhow::Result<()> { Ok(()) }
-    pub fn run_program(_program: &Path, _args: &str, _dir: Option<&Path>) -> anyhow::Result<()> {
-        anyhow::bail!("run_program not implemented on Linux yet")
+    /// Starts a program with a command line of its own (split as a shell would, quotes kept together) in `dir`.
+    pub fn run_program(program: &Path, args: &str, dir: Option<&Path>) -> anyhow::Result<()> {
+        spawn_detached(program, crate::thumbnails::split_args(args), dir)
+    }
+
+    /// Starts `program` with `args` and answers at once. The child gets a process group of its own, so a Ctrl+C in the terminal
+    /// rustyfiles was started from does not close what it opened, and no handle to our terminal; a thread waits for it, so an
+    /// ended program is no zombie, and logs an exit that says it failed.
+    pub(crate) fn spawn_detached<I, S>(program: &Path, args: I, dir: Option<&Path>) -> anyhow::Result<()>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<std::ffi::OsStr>,
+    {
+        use std::os::unix::process::CommandExt as _;
+        use std::process::Stdio;
+        let mut cmd = std::process::Command::new(program);
+        cmd.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
+        if let Some(d) = dir.filter(|d| !d.as_os_str().is_empty()) {
+            cmd.current_dir(d);
+        }
+        let mut child = cmd.spawn().map_err(|e| anyhow::anyhow!("{}: {e}", program.display()))?;
+        let name = program.display().to_string();
+        std::thread::spawn(move || {
+            if let Ok(status) = child.wait()
+                && !status.success()
+            {
+                log::warn!("{name} ended with {status}");
+            }
+        });
+        Ok(())
     }
     /// The terminal programs tried when `$TERMINAL` names none, in the order they are preferred: the desktop's own first,
     /// then the common ones.
@@ -4575,6 +4754,61 @@ pub mod shell {
             d
         }
 
+        /// A script that writes its arguments, one per line, and the folder it runs in to `out`.
+        fn recorder(dir: &Path, out: &Path) -> PathBuf {
+            let p = dir.join("recorder");
+            std::fs::write(&p, format!("#!/bin/sh\npwd > '{}'\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> '{}'; done\n", out.display(), out.display())).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        }
+
+        fn wait_for(p: &Path) -> String {
+            for _ in 0..250 {
+                if let Ok(s) = std::fs::read_to_string(p)
+                    && s.lines().count() > 1
+                {
+                    return s;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("{} was not written", p.display());
+        }
+
+        #[test]
+        fn a_program_runs_with_its_quoted_arguments_in_the_folder() {
+            let d = scratch("run");
+            let out = d.join("out.txt");
+            let prog = recorder(&d, &out);
+            let work = d.join("work dir");
+            std::fs::create_dir_all(&work).unwrap();
+            run_program(&prog, r#"one "two words" 'three'"#, Some(&work)).unwrap();
+            let got = wait_for(&out);
+            let lines: Vec<&str> = got.lines().collect();
+            assert_eq!(lines, [work.to_str().unwrap(), "one", "two words", "three"]);
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
+        #[test]
+        fn a_file_with_quotes_in_its_name_reaches_the_program_whole() {
+            let d = scratch("openin");
+            let out = d.join("out.txt");
+            let prog = recorder(&d, &out);
+            let file = d.join(r#"a "quoted" name's.txt"#);
+            std::fs::write(&file, b"x").unwrap();
+            crate::openrules::open_in(prog.to_str().unwrap(), &file).unwrap();
+            let got = wait_for(&out);
+            let lines: Vec<&str> = got.lines().collect();
+            assert_eq!(lines, [d.to_str().unwrap(), file.to_str().unwrap()]);
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
+        #[test]
+        fn a_missing_program_is_an_error_at_once() {
+            let err = run_program(Path::new("/nonexistent/rf-no-such-program"), "", None).unwrap_err();
+            assert!(err.to_string().contains("rf-no-such-program"), "{err}");
+        }
+
+
         #[test]
         fn the_users_terminal_wins_and_then_the_desktops() {
             let there = |p: &str| ["my-term", "konsole", "xterm"].contains(&p);
@@ -4631,6 +4865,12 @@ pub mod shell {
             assert_eq!(args, format!("--working-directory {}", dir.display()));
             let _ = std::fs::remove_dir_all(&d);
         }
+    }
+
+    pub fn is_inalterm(_program: &str) -> bool { false }
+    pub fn is_inalterm_selected() -> bool { false }
+    pub fn run_elevated(_program: &std::path::Path, _args: &[String], _dir: &std::path::Path) -> anyhow::Result<()> {
+        anyhow::bail!("starting a program as administrator is not supported on Linux")
     }
 }
 
@@ -4699,12 +4939,16 @@ pub mod single_instance {
             crate::handover::unbind(&app);
         }
     }
+
+    pub fn wait_for_process(_pid: u32) -> bool { false }
 }
 
 pub mod sta {
     pub fn run(f: impl FnOnce(isize) + Send + 'static) { std::thread::spawn(move || f(0)); }
     pub fn run_drag(f: impl FnOnce(isize) + Send + 'static) { std::thread::spawn(move || f(0)); }
     pub fn run_preview(f: impl FnOnce(isize) + Send + 'static) { std::thread::spawn(move || f(0)); }
+    pub fn run_clipboard(f: impl FnOnce(isize) + Send + 'static) { std::thread::spawn(move || f(0)); }
+    pub fn run_menu(f: impl FnOnce(isize) + Send + 'static) { std::thread::spawn(move || f(0)); }
     pub fn call<R: Send + 'static>(limit: std::time::Duration, f: impl FnOnce() -> R + Send + 'static) -> Option<R> {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || { let _ = tx.send(f()); });
@@ -5030,6 +5274,7 @@ pub mod wide {
 }
 
 pub mod window {
+    pub fn hide(_hwnd: isize) {}
     pub fn set_topmost(_hwnd: isize, _on: bool) -> anyhow::Result<()> { Ok(()) }
     pub fn is_topmost(_hwnd: isize) -> bool { false }
     pub fn app_in_front() -> bool { true }
@@ -5065,4 +5310,9 @@ pub mod window {
     pub fn set_cloaked(_hwnd: isize, _cloaked: bool) {}
     pub fn set_click_through(_hwnd: isize) {}
     pub fn rect_of(_hwnd: isize) -> Option<[i32; 4]> { None }
+    pub fn look_active(_hwnd: isize) {}
+    pub fn reveal_workspace(_hwnd: isize) {}
+    pub fn scale_at_screen(_x: i32, _y: i32) -> f32 { 1.0 }
+    pub fn raise_no_activate(_hwnd: isize) {}
+    pub fn root_window_at_screen_excluding(_x: i32, _y: i32, _skip: isize) -> isize { 0 }
 }

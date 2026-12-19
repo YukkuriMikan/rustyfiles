@@ -219,8 +219,9 @@ impl FolderView {
         // background task as the handlers: `programs_for` is a registry read, `get_image` a
         // shell call, and neither may run on the UI executor this coroutine runs on.
         let ow_first = if background { None } else { items.first().cloned() };
+        let others_ext = ow_ext.clone();
         cx.spawn(async move |_, cx| {
-            let (apps, own) = cx
+            let (apps, own, others) = cx
                 .background_spawn(async move {
                     let apps = rx_ow.await.unwrap_or_default();
                     let own: Vec<OwnProgram> = ow_first
@@ -232,12 +233,17 @@ impl FolderView {
                             (program, icon)
                         })
                         .collect();
-                    (apps, own)
+                    // Linux has no chooser to hand "Choose another app" to: its programs are a submenu, read here too
+                    #[cfg(target_os = "linux")]
+                    let others = others_ext.as_deref().map(rf_win::openwith::other_apps).unwrap_or_default();
+                    #[cfg(not(target_os = "linux"))]
+                    let others: Vec<rf_win::openwith::App> = { let _ = others_ext; Vec::new() };
+                    (apps, own, others)
                 })
                 .await;
             let _ = cx.update(|cx| {
                 if let Some(m) = ow_weak.upgrade() {
-                    let pending = open_with_pending(&ow_me, own, ow_ext.clone(), apps, ow_items.clone(), cx);
+                    let pending = open_with_pending(&ow_me, own, ow_ext.clone(), apps, others, ow_items.clone(), cx);
                     m.update(cx, |m, cx| m.set_pending("openwith", pending, cx));
                 }
             });
@@ -2017,7 +2023,8 @@ fn extract_menu(items: &[PathBuf]) -> Vec<Item> {
     let named = if items.len() > 1 {
         t!("Her birini kendi klasörüne çıkar").to_string()
     } else {
-        format!("{} {}\\", t!("Klasöre çıkar:"), items.first().map(|i| crate::ops::archive_stem(i)).unwrap_or_default())
+        // the folder's own separator after its name: "archive/" on Linux and macOS, it said "archive\" there
+        format!("{} {}{}", t!("Klasöre çıkar:"), items.first().map(|i| crate::ops::archive_stem(i)).unwrap_or_default(), std::path::MAIN_SEPARATOR)
     };
     let pick = list.clone();
     vec![
@@ -2112,6 +2119,21 @@ pub(crate) fn open_in_inalterm(d: PathBuf) {
 
 /// "Open in Terminal as administrator" (Windows asks for permission). Off the UI thread, as [`open_terminal`].
 pub(crate) fn open_terminal_admin(d: PathBuf) {
+    // inalterm as the terminal chosen: it is the one that starts as administrator (the user, 2026-12-18: the row opened Windows
+    // Terminal whatever was chosen)
+    if rf_win::shell::is_inalterm_selected() && crate::addons::installed(INALTERM).is_some() {
+        let args: Vec<String> = inalterm_args(&d, crate::i18n::active().code(), crate::settings::theme_override()).iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        std::thread::spawn(move || {
+            if !can_open_terminal(&d) {
+                return;
+            }
+            let Some(exe) = crate::addons::program(INALTERM) else { return };
+            if let Err(e) = rf_win::shell::run_elevated(&exe, &args, &d) {
+                log::warn!("inalterm (admin): could not start {}: {e:#}", exe.display());
+            }
+        });
+        return;
+    }
     std::thread::spawn(move || {
         if can_open_terminal(&d)
             && let Err(e) = rf_win::shell::open_terminal_admin(&d)
@@ -2703,7 +2725,8 @@ fn send_to_items(targets: Vec<SendTarget>, drives: Vec<(PathBuf, String, L)>, it
 /// work. The shell's classic "Open with" (the `openas` submenu) is not used any more: it was a
 /// submenu the shell fills when it opens, at the end of that work, which is what left it on
 /// "Loading…" (issue 2115).
-fn open_with_pending(me: &Me, own: Vec<OwnProgram>, ext: Option<String>, apps: Vec<rf_win::openwith::App>, items: Vec<PathBuf>, cx: &mut App) -> Pending {
+/// `others` (Linux): the programs of "Choose another app", which is then their submenu.
+fn open_with_pending(me: &Me, own: Vec<OwnProgram>, ext: Option<String>, apps: Vec<rf_win::openwith::App>, others: Vec<rf_win::openwith::App>, items: Vec<PathBuf>, cx: &mut App) -> Pending {
     let mut rows: Vec<Item> = own
         .into_iter()
         .map(|(program, picture)| {
@@ -2712,32 +2735,43 @@ fn open_with_pending(me: &Me, own: Vec<OwnProgram>, ext: Option<String>, apps: V
             Item::action(label, picture, act(me, move |v, window, cx| v.open_selection_in(program.clone(), window, cx)))
         })
         .collect();
-    match ext {
+    match &ext {
         Some(ext) => {
             if !apps.is_empty() && !rows.is_empty() {
                 rows.push(Item::Separator);
             }
             for app in &apps {
-                let (ext, name, items) = (ext.clone(), app.name.clone(), items.clone());
-                let picture = app.icon.as_ref().map(|i| fluent_menu::shell_menu_icon(i, cx)).unwrap_or_else(|| icon(L::AppWindow));
-                rows.push(Item::action(app.name.clone(), picture, move |_, cx| {
-                    let (ext, name, items) = (ext.clone(), name.clone(), items.clone());
-                    // an item inside an archive is extracted first (issue 2995)
-                    crate::archive_view::with_real_items(cx, items, move |real| {
-                        rf_win::sta::run(move |_| {
-                            if let Err(e) = rf_win::openwith::invoke(&ext, &name, &real) {
-                                log::warn!("open with {name:?}: {e:#}");
-                            }
-                        });
-                        Ok(())
-                    });
-                }));
+                rows.push(open_with_row(app, ext.clone(), items.clone(), cx));
             }
         }
         None => {}
     }
-    rows.push(Item::action(t!("Başka bir uygulama seç"), icon(L::LayoutGrid), act(me, |v, _, cx| v.open_with(cx))));
+    if let (false, Some(ext)) = (others.is_empty(), ext.as_ref()) {
+        let rows_of_others: Vec<Item> = others.iter().map(|app| open_with_row(app, ext.clone(), items.clone(), cx)).collect();
+        rows.push(Item::sub(t!("Başka bir uygulama seç"), icon(L::LayoutGrid), rows_of_others));
+    } else {
+        rows.push(Item::action(t!("Başka bir uygulama seç"), icon(L::LayoutGrid), act(me, |v, _, cx| v.open_with(cx))));
+    }
     Pending::Ready(Rc::new(rows))
+}
+
+/// One program's row of "Open with": it opens `items` with that program.
+fn open_with_row(app: &rf_win::openwith::App, ext: String, items: Vec<PathBuf>, cx: &mut App) -> Item {
+    // (opened by the handler's identity, never by its name: two programs can share one, issue 3725)
+    let id = app.id.clone();
+    let picture = app.icon.as_ref().map(|i| fluent_menu::shell_menu_icon(i, cx)).unwrap_or_else(|| icon(L::AppWindow));
+    Item::action(app.name.clone(), picture, move |_, cx| {
+        let (ext, id, items) = (ext.clone(), id.clone(), items.clone());
+        // an item inside an archive is extracted first (issue 2995)
+        crate::archive_view::with_real_items(cx, items, move |real| {
+            rf_win::sta::run(move |_| {
+                if let Err(e) = rf_win::openwith::invoke(&ext, &id, &real) {
+                    log::warn!("open with {id:?}: {e:#}");
+                }
+            });
+            Ok(())
+        });
+    })
 }
 
 /// Turns the shell menu into our three lazy lists: "Show more options" (what is left after

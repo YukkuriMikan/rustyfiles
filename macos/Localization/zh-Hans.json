@@ -1108,5 +1108,6 @@
 "%lld folders could not be read": "%lld 个文件夹无法读取",
 "Status": "状态",
 "Online-only": "仅联机",
-"Available on this device": "在此设备上可用"
+"Available on this device": "在此设备上可用",
+"Show Original": "显示原身"
 }

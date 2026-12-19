@@ -1108,5 +1108,6 @@
 "%lld folders could not be read": "%lld priečinkov sa nepodarilo prečítať",
 "Status": "Stav",
 "Online-only": "Iba online",
-"Available on this device": "Dostupné v tomto zariadení"
+"Available on this device": "Dostupné v tomto zariadení",
+"Show Original": "Zobraziť originál"
 }

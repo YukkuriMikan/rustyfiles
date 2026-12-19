@@ -1108,5 +1108,6 @@
 "%lld folders could not be read": "%lld mappar kunde inte läsas",
 "Status": "Status",
 "Online-only": "Endast online",
-"Available on this device": "Tillgänglig på den här enheten"
+"Available on this device": "Tillgänglig på den här enheten",
+"Show Original": "Visa original"
 }

@@ -340,9 +340,10 @@ fn shell_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<Bgra> {
     }
     // A folder's preview is the folder drawn with its first pictures in it, on a transparent ground. For some folders (a hidden one,
     // some with programs' pictures in them) the shell hands it over with no alpha at all, and it came out as a black square with the
-    // folder in it: such a folder gets its icon instead.
+    // folder in it; for others it hands over a small icon in the middle of a big empty picture (see `is_folder_preview`). Such a
+    // folder gets its icon instead.
     if matches!(kind, Kind::Thumbnail)
-        && r.as_ref().is_ok_and(|b| b.data.chunks_exact(4).all(|p| p[3] == 255))
+        && r.as_ref().is_ok_and(|b| !is_folder_preview(b))
         && std::fs::metadata(path).is_ok_and(|m| m.is_dir())
     {
         let hbmp = unsafe { factory.GetImage(sz, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK)? };
@@ -353,6 +354,38 @@ fn shell_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<Bgra> {
         return r;
     }
     r
+}
+
+/// Whether a picture the shell gave when asked for a folder's preview is one: the folder drawn large, on a see-through ground.
+/// Two answers are not. One has no see-through pixel at all (the black square of the comment in `get_image`). The other is a
+/// small icon in the middle of a big empty picture: measured on a folder that holds only folders (2026-12-18), whose row in Details
+/// showed a yellow dot a few pixels wide next to its neighbours' folders; rustyfiles' kept picture of it was 32 x 32 with 91 % of
+/// it see-through, the shrunk copy of such an answer (asked again later, the shell gave the black square for the same folder).
+/// A real preview fills 224 of its 256 pixels; anything drawn in less than half of the picture's longer side is not one. Pure.
+fn is_folder_preview(b: &Bgra) -> bool {
+    let (w, h) = (b.width as usize, b.height as usize);
+    if w == 0 || h == 0 || b.data.len() != w * h * 4 {
+        return false;
+    }
+    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0usize, 0usize);
+    let mut see_through = false;
+    for (i, p) in b.data.chunks_exact(4).enumerate() {
+        if p[3] != 255 {
+            see_through = true;
+        }
+        // (a faint rim of a shadow is not what is drawn)
+        if p[3] > 16 {
+            let (x, y) = (i % w, i / w);
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x);
+            y1 = y1.max(y);
+        }
+    }
+    if !see_through || x1 < x0 || y1 < y0 {
+        return false;
+    }
+    (x1 - x0 + 1).max(y1 - y0 + 1) * 2 >= w.max(h)
 }
 
 /// The picture types every PC can show, which our own decoders read without Windows' codecs. Pure.
@@ -644,7 +677,9 @@ fn make_or_read(req: &Request) -> Option<Arc<Bgra>> {
     };
     // a folder is not a file: the shell keeps no picture of it, so a tile of a folder of albums was drawn again on every
     // visit, 43 ms a tile against 1.7 ms read back (issue 1342)
-    let kind = if req.path.is_dir() { 3 } else { kind };
+    // (5 since 2026-12-18, it was 3: the folder pictures kept before `is_folder_preview` include small icons in empty pictures,
+    // which would be read back for as long as the folder does not change; under a new number they are made again)
+    let kind = if req.path.is_dir() { 5 } else { kind };
     let Some((store, key)) = crate::thumb_disk::key_for(&req.path, req.size, req.fit.unwrap_or(0), kind) else { return make() };
     if let Some(b) = crate::thumb_disk::get_safe(&store, &key) {
         if kind == 4 {
@@ -985,6 +1020,41 @@ mod tests {
 
     /// Issue 2495: folder previews stood at small and large grid sizes and vanished at the medium ones. A folder is
     /// asked at the preview size the shell draws so no tile size gets a flattened copy.
+    /// What the shell hands over for a folder's preview, as measured: the real one, the black square, and the small icon in an
+    /// empty picture. Only the first is a preview.
+    #[test]
+    fn a_small_icon_in_an_empty_picture_is_no_folder_preview() {
+        let picture = |size: usize, drawn: std::ops::Range<usize>, ground: u8| {
+            let mut data = vec![0u8; size * size * 4];
+            for y in 0..size {
+                for x in 0..size {
+                    let i = (y * size + x) * 4;
+                    if drawn.contains(&x) && drawn.contains(&y) {
+                        data[i..i + 4].copy_from_slice(&[40, 200, 250, 255]);
+                    } else {
+                        data[i + 3] = ground;
+                    }
+                }
+            }
+            Bgra { width: size as u32, height: size as u32, data }
+        };
+        // the folder drawn over 224 of 256 pixels, see-through around it
+        assert!(is_folder_preview(&picture(256, 16..240, 0)));
+        // the same at a tile's size
+        assert!(is_folder_preview(&picture(96, 6..90, 0)));
+        // no see-through ground at all: the black square
+        assert!(!is_folder_preview(&picture(256, 100..140, 255)));
+        // a 48 px icon in the middle of 256 empty pixels, and a 32 px one
+        assert!(!is_folder_preview(&picture(256, 104..152, 0)));
+        assert!(!is_folder_preview(&picture(256, 112..144, 0)));
+        // nothing drawn, and a picture that is no picture
+        assert!(!is_folder_preview(&picture(64, 0..0, 0)));
+        assert!(!is_folder_preview(&Bgra { width: 4, height: 4, data: vec![0; 8] }));
+        // exactly half of the longer side still counts (a narrow folder shape); a pixel less does not
+        assert!(is_folder_preview(&picture(256, 64..192, 0)));
+        assert!(!is_folder_preview(&picture(256, 64..191, 0)));
+    }
+
     #[test]
     fn a_folder_preview_is_asked_at_its_own_size() {
         use super::thumbnail_ask_px;

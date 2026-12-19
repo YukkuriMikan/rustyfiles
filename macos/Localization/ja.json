@@ -1108,5 +1108,6 @@
 "%lld folders could not be read": "%lld 個のフォルダーを読み取れませんでした",
 "Status": "状態",
 "Online-only": "オンラインのみ",
-"Available on this device": "このデバイスで利用可能"
+"Available on this device": "このデバイスで利用可能",
+"Show Original": "オリジナルを表示"
 }

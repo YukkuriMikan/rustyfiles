@@ -695,11 +695,22 @@ fn hash_of(s: &str) -> usize {
 
 struct DownloadsWindow {
     view: Entity<DownloadsView>,
+    /// The window's HyperGlass when the backdrop setting is Glass (it opens on Mica and turns see-through once the engine runs).
+    glass: crate::glass_watch::WindowGlass,
 }
 
 impl Render for DownloadsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_window(window);
+        // (follows the setting both ways: glass when it is Glass, its Mica back when it is not or the engine gives up)
+        self.glass.sync(
+            crate::theme::window_glass(),
+            p.dark,
+            crate::theme::cleartype_material(WindowBackgroundAppearance::MicaBackdrop),
+            window,
+            cx,
+            |w: &mut DownloadsWindow| &mut w.glass,
+        );
         v_flex()
             .relative()
             .size_full()
@@ -738,8 +749,10 @@ pub fn open_window(cx: &mut App) {
     }
     let opened = cx.open_window(options, |window, cx| {
         window.set_window_title("HyperDownload");
+        // it often lies over a main window: with glass behind it, the glass must not bend its picture
+        crate::glass::keep_out_of_capture(crate::look::window::hwnd_of(window));
         let view = cx.new(|cx| DownloadsView::new(true, cx));
-        cx.new(|_| DownloadsWindow { view })
+        cx.new(|_| DownloadsWindow { view, glass: Default::default() })
     });
     cx.spawn(async move |cx| {
         let result = opened.await;

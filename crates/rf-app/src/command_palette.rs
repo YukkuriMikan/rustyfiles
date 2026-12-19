@@ -46,6 +46,9 @@ fn commands() -> Vec<Cmd> {
         cmd!("Sekmeyi çoğalt", "Ctrl+Shift+K", L::Copy, DuplicateTab),
         cmd!("Diğer sekmeleri kapat", "", L::X, CloseOtherTabs),
         cmd!("Tüm sekmeleri kapat", "", L::X, CloseAllTabs),
+        // (no key of their own: in the list so that Settings › Keyboard shortcuts can give them one, issue 3950)
+        cmd!("Sağdaki sekmeleri kapat", "", L::X, CloseTabsToRight),
+        cmd!("Soldaki sekmeleri kapat", "", L::X, CloseTabsToLeft),
         cmd!("Kapatılan sekmeyi yeniden aç", "Ctrl+Shift+T", L::RotateCcw, ReopenClosedTab),
         cmd!("Yeni klasör", "Ctrl+Shift+N", L::FolderPlus, NewFolder),
         cmd!("Yeni metin belgesi", "", L::FilePlus, NewTextFile),
@@ -99,6 +102,7 @@ fn commands() -> Vec<Cmd> {
         cmd!("Panel değiştir", "F6", L::ArrowLeftRight, SwitchPane),
         cmd!("Panelleri karşılaştır", "Shift+F2", L::GitCompareArrows, ComparePanes),
         cmd!("Panellerin içeriklerini de karşılaştır", "", L::FileDiff, CompareContents),
+        cmd!("Alt klasörleri de karşılaştır aç/kapat", "", L::FolderTree, CompareSubfolders),
         cmd!("Farklı olanları seç", "", L::ListChecks, SelectCompareDifferences),
         cmd!("Bölmeyi yan yana böl", "", L::Columns2, SplitPaneSideBySide),
         cmd!("Bölmeyi üst üste böl", "", L::Rows2, SplitPaneStacked),

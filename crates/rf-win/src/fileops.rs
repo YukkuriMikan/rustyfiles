@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::ERROR_CANCELLED;
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
 use windows::Win32::UI::Shell::{
-    COPYENGINE_E_USER_CANCELLED, FOF_WANTNUKEWARNING, FILEOPERATION_FLAGS, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOCONFIRMMKDIR, FOF_NOERRORUI,
+    COPYENGINE_E_ACCESS_DENIED_DEST, COPYENGINE_E_ACCESS_DENIED_SRC, COPYENGINE_E_USER_CANCELLED, FILEOPERATION_FLAGS, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOCONFIRMMKDIR, FOF_NOERRORUI,
     FOF_RENAMEONCOLLISION, FOFX_ADDUNDORECORD, FOFX_RECYCLEONDELETE, FOFX_SHOWELEVATIONPROMPT, FileOperation, IFileOperation,
     IShellItem, SHCreateItemFromParsingName,
 };
@@ -154,6 +154,24 @@ fn declined(hr: HRESULT) -> bool {
     hr == ERROR_CANCELLED.to_hresult() || hr == COPYENGINE_E_USER_CANCELLED
 }
 
+/// The item needs rights this process does not have: the pass with the engine's own windows asks for them (the administrator
+/// window, then UAC). `COPYENGINE_E_ACCESS_DENIED_SRC` is what a file in Program Files gets in the quiet pass.
+fn needs_rights(hr: HRESULT) -> bool {
+    hr == COPYENGINE_E_ACCESS_DENIED_SRC || hr == COPYENGINE_E_ACCESS_DENIED_DEST || hr == HRESULT(0x80070005_u32 as i32) || hr == HRESULT(0x800702E4_u32 as i32)
+}
+
+/// Whether the quiet pass's outcome is final, so that nothing is tried again: the user declined a question of the engine's, or
+/// the engine aborted for a reason no second pass cures. Issue 3622 (1.3.0): every aborted pass counted as a decline, and a quiet
+/// pass that meets a file in Program Files is aborted too (measured: `Ok(false)` with 0x80270021, `denied_delete_quiet_look`), so
+/// such a delete ended as "Cancelled" with no administrator question at all. An item that needs rights, or one another program
+/// holds, goes on to the next pass as it did before 1.3.0.
+fn final_after_quiet(aborted: bool, failures: &[HRESULT]) -> bool {
+    if failures.iter().any(|h| declined(*h)) {
+        return true;
+    }
+    aborted && !failures.iter().any(|h| needs_rights(*h) || in_use(*h))
+}
+
 /// A delete or a move with the shell's error windows off (`FOF_NOERRORUI`). When items another program holds were left, the app is
 /// asked (`Tracker::in_use`, its own "in use" window, which may close those programs) and the items still there are tried again;
 /// when other items failed (one that needs administrator rights), the ones still there go once more through the engine with its own
@@ -170,22 +188,20 @@ fn quietly(
         tracker.failures.lock().unwrap().clear();
         let r = run(&items, FOF_NOERRORUI.0 as u32, tracker.clone());
         let failures = std::mem::take(&mut *tracker.failures.lock().unwrap());
-        // A shell confirmation can be cancelled independently of the Status Center. Retrying
-        // that result would start the same delete or move again after the user stopped it.
-        let cancelled = |hr: HRESULT| hr == windows::Win32::UI::Shell::COPYENGINE_E_USER_CANCELLED
-            || hr == windows::Win32::Foundation::ERROR_CANCELLED.to_hresult() || hr == E_ABORT;
-        if tracker.cancel.load(Ordering::Relaxed) || failures.iter().any(|(hr, _)| cancelled(*hr))
-            || r.as_ref().err().and_then(|e| e.downcast_ref::<windows::core::Error>()).is_some_and(|e| cancelled(e.code()))
-        {
+        // A cancelled Shell call can report its HRESULT only on the operation (issue 2832).
+        if r.as_ref().err().and_then(|e| e.downcast_ref::<windows::core::Error>()).is_some_and(|e| declined(e.code()) || e.code() == E_ABORT) {
             return Ok(false);
         }
-        if failures.is_empty() {
+        if failures.is_empty() || tracker.cancel.load(Ordering::Relaxed) {
             return r;
         }
         // The user said "No" to the engine's own question (issue 2832: a file too large for the Recycle Bin is asked "permanently
         // delete?", and "No" or a closed window came back here to be retried with "yes to all" below: the file was deleted for
         // good). A decline is final: what is left stays where it is. (`Ok(false)` is the engine's "operations were aborted".)
-        if matches!(&r, Ok(false)) || failures.iter().any(|(h, _)| declined(*h)) {
+        // An aborted pass is NOT a decline when what stopped it is an item the next pass can still do (issue 3622, see
+        // `final_after_quiet`).
+        let codes: Vec<HRESULT> = failures.iter().map(|(h, _)| *h).collect();
+        if final_after_quiet(matches!(&r, Ok(false)), &codes) {
             return r;
         }
         let left: Vec<PathBuf> = items.iter().filter(|p| std::fs::symlink_metadata(p).is_ok()).cloned().collect();
@@ -214,9 +230,99 @@ fn quietly(
 
 /// The flags of a delete to the Recycle Bin. The confirmation is answered here: whether the app asks before a delete is
 /// its own setting, so the question Explorer asks when its recycle confirmation is on must not appear as well (issue 2875).
+///
+/// That answer is "yes" to EVERY question, also to the one Windows asks when an item cannot go to the bin and would be deleted for
+/// good: such an item is therefore stopped before the engine touches it and asked about on its own ([`recycle_asking`], issue 3806).
 fn recycle_flags() -> u32 {
-    // Keep the Shell warning when recycling becomes permanent, even with the ordinary prompt suppressed (issues 2832, 2875).
-    FOF_ALLOWUNDO.0 as u32 | FOFX_RECYCLEONDELETE.0 | FOFX_ADDUNDORECORD.0 | FOF_NOCONFIRMATION.0 as u32 | FOF_WANTNUKEWARNING.0 as u32
+    FOF_ALLOWUNDO.0 as u32 | FOFX_RECYCLEONDELETE.0 | FOFX_ADDUNDORECORD.0 | FOF_NOCONFIRMATION.0 as u32
+}
+
+/// The engine's word, in what it tells its sink before a delete, that the item goes to the Recycle Bin
+/// (`TSF_DELETE_RECYCLE_IF_POSSIBLE`). Without it the item is about to be deleted for good.
+const WILL_BE_RECYCLED: u32 = 0x80;
+
+/// What one pass of the engine over some items came to.
+enum Pass {
+    /// It ran: whether everything was done.
+    Done(bool),
+    /// It was ended before its first item, because the engine was about to delete for good.
+    Refused,
+}
+
+/// Sends to the Recycle Bin everything of `paths` that the bin takes, and collects what it does not take in `spared`, deleting
+/// nothing for good. `pass` is one try of the engine over some items.
+///
+/// WHY the halving (measured, `nuke_warning_look`): the engine decides "for good" for a whole pass, not per item. With one file
+/// on a network path among three, the FIRST item was announced as "not recycled" although it is recycled when asked for alone. So
+/// a refused pass says only that something in it does not fit. The items on a drive without a bin (`no_bin`) are known and set
+/// aside first; what is left is tried in halves, and a single item that is refused is one the bin does not take (too large).
+/// Pure but for `pass` and `there`.
+fn recycle_what_fits(
+    paths: &[PathBuf],
+    pass: &mut dyn FnMut(&[PathBuf]) -> anyhow::Result<Pass>,
+    no_bin: &dyn Fn(&Path) -> bool,
+    there: &dyn Fn(&Path) -> bool,
+    spared: &mut Vec<PathBuf>,
+) -> anyhow::Result<bool> {
+    fn halves(items: Vec<PathBuf>, refused: bool, pass: &mut dyn FnMut(&[PathBuf]) -> anyhow::Result<Pass>, there: &dyn Fn(&Path) -> bool, spared: &mut Vec<PathBuf>) -> anyhow::Result<bool> {
+        if items.is_empty() {
+            return Ok(true);
+        }
+        if !refused {
+            match pass(&items)? {
+                Pass::Done(ok) => return Ok(ok),
+                Pass::Refused => {}
+            }
+        }
+        // (a refused pass has touched nothing as measured; should an engine have done part of it, that part is not asked for again)
+        let mut still: Vec<PathBuf> = items.into_iter().filter(|p| there(p)).collect();
+        if still.len() <= 1 {
+            spared.extend(still);
+            return Ok(true);
+        }
+        let second = still.split_off(still.len() / 2);
+        // (a half that was cancelled or stopped ends the work: the rest is not started behind the user's back)
+        Ok(halves(still, false, pass, there, spared)? && halves(second, false, pass, there, spared)?)
+    }
+    match pass(paths)? {
+        Pass::Done(ok) => return Ok(ok),
+        Pass::Refused => {}
+    }
+    let (without, rest): (Vec<PathBuf>, Vec<PathBuf>) = paths.iter().filter(|p| there(p)).cloned().partition(|p| no_bin(p));
+    // (nothing was set aside: the same items would only be refused again, so they go straight to the halving)
+    let refused = without.is_empty();
+    spared.extend(without);
+    halves(rest, refused, pass, there, spared)
+}
+
+/// A delete to the Recycle Bin that never deletes for good without asking (issue 3806: a 100 GB file, too large for the bin, was
+/// gone without a word, because the app's own "yes" to the engine's questions, [`recycle_flags`], answered that one too; and with
+/// it everything else that was selected, see [`recycle_what_fits`]).
+///
+/// The engine says before each item whether it will be recycled; a pass that would delete for good is ended there, before it
+/// touches anything (measured: `FOF_WANTNUKEWARNING`, which the documentation names for this, changes nothing with this engine).
+/// What the bin takes is recycled, and what it does not take then goes through the engine WITHOUT the app's "yes"
+/// (`run(.., true)`): Windows asks its own "delete permanently?" for those items, as File Explorer does, and "No" leaves them
+/// where they are.
+fn recycle_asking(paths: &[PathBuf], tracker: &Arc<Tracker>, run: impl Fn(&[PathBuf], bool) -> anyhow::Result<bool>) -> anyhow::Result<bool> {
+    let mut spared: Vec<PathBuf> = Vec::new();
+    tracker.spare_unrecyclable.store(true, Ordering::Relaxed);
+    let result = recycle_what_fits(
+        paths,
+        &mut |items: &[PathBuf]| {
+            tracker.unrecyclable.lock().unwrap().clear();
+            let r = run(items, false);
+            if std::mem::take(&mut *tracker.unrecyclable.lock().unwrap()).is_empty() { r.map(Pass::Done) } else { Ok(Pass::Refused) }
+        },
+        &|p: &Path| !crate::organize::on_fixed_drive(p) || crate::organize::bin_settings(p).disabled,
+        &|p: &Path| p.symlink_metadata().is_ok(),
+        &mut spared,
+    );
+    tracker.spare_unrecyclable.store(false, Ordering::Relaxed);
+    if spared.is_empty() || tracker.cancel.load(Ordering::Relaxed) || !matches!(result, Ok(true)) {
+        return result;
+    }
+    run(&spared, true)
 }
 
 /// Delete to the recycle bin (`permanent = false`) or permanently (Windows asks for confirmation).
@@ -257,15 +363,25 @@ fn delete_through_engine(paths: &[PathBuf], permanent: bool, flags: u32, tracker
         return Ok(done);
     }
     needs_shell(op_kind)?;
-    let run = move |paths: &[PathBuf], extra: u32, tracker: Arc<Tracker>| {
+    let run_once = move |paths: &[PathBuf], flags: u32, tracker: Arc<Tracker>| {
         let paths = paths.to_vec();
         engine(op_kind, move |life| {
-            let op = new_op(flags | extra)?;
+            let op = new_op(flags)?;
             for p in &paths {
                 unsafe { op.DeleteItem(&item(p)?, None)? };
                 life.beat();
             }
             perform_tracked(&op, tracker, life)
+        })
+    };
+    // (to the Recycle Bin: what the bin will not take is asked about, never deleted for good on the app's own "yes", issue 3806)
+    let run = move |paths: &[PathBuf], extra: u32, tracker: Arc<Tracker>| -> anyhow::Result<bool> {
+        if permanent {
+            return run_once(paths, flags | extra, tracker);
+        }
+        recycle_asking(paths, &tracker, |items, ask| {
+            let flags = if ask { flags & !(FOF_NOCONFIRMATION.0 as u32) } else { flags };
+            run_once(items, flags | extra, tracker.clone())
         })
     };
     // The pass with the engine's own windows, for what needs administrator rights, asks no second "Are you sure?": the first pass
@@ -511,6 +627,10 @@ pub struct Tracker {
     /// Gives the operation's card a new title (from any thread), when the work turns out to be other than it said: a recycle
     /// that Windows does as a permanent delete (issue 1442).
     pub retitle: Option<Box<dyn Fn(String) + Send + Sync>>,
+    /// Set for a pass to the Recycle Bin that must stop at an item the bin will not take (`recycle_asking`), and the items it
+    /// stopped at.
+    pub spare_unrecyclable: AtomicBool,
+    pub unrecyclable: std::sync::Mutex<Vec<PathBuf>>,
 }
 
 /// A delete or a move whose items another program held were skipped in the app's "in use" window: everything else was done.
@@ -573,12 +693,17 @@ impl Tracker {
             in_use: None,
             no_room: None,
             retitle: None,
+            spare_unrecyclable: AtomicBool::new(false),
+            unrecyclable: Default::default(),
         }
     }
 }
 
 fn fs_path(item: Ref<IShellItem>) -> Option<PathBuf> {
-    let it = item.as_ref()?;
+    item_path(item.as_ref()?)
+}
+
+fn item_path(it: &IShellItem) -> Option<PathBuf> {
     unsafe {
         let p = it.GetDisplayName(windows::Win32::UI::Shell::SIGDN_FILESYSPATH).ok()?;
         let s = p.to_string().ok();
@@ -645,8 +770,25 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
     fn PostMoveItem(&self, _f: u32, i: Ref<IShellItem>, _d: Ref<IShellItem>, _n: &PCWSTR, hr: HRESULT, c: Ref<IShellItem>) -> windows_core::Result<()> { self.record(hr, i, c); self.check() }
     fn PreCopyItem(&self, _f: u32, item: Ref<IShellItem>, _d: Ref<IShellItem>, _n: &PCWSTR) -> windows_core::Result<()> { self.item(item); self.check() }
     fn PostCopyItem(&self, _f: u32, i: Ref<IShellItem>, _d: Ref<IShellItem>, _n: &PCWSTR, hr: HRESULT, c: Ref<IShellItem>) -> windows_core::Result<()> { self.record(hr, i, c); self.check() }
-    fn PreDeleteItem(&self, _f: u32, item: Ref<IShellItem>) -> windows_core::Result<()> { self.item(item); self.check() }
-    fn PostDeleteItem(&self, _f: u32, i: Ref<IShellItem>, hr: HRESULT, c: Ref<IShellItem>) -> windows_core::Result<()> { self.record(hr, i, c); self.check() }
+    fn PreDeleteItem(&self, f: u32, item: Ref<IShellItem>) -> windows_core::Result<()> {
+        // an item the bin will not take is not deleted for good here: it is noted and the pass ends (`recycle_asking`)
+        if f & WILL_BE_RECYCLED == 0 && self.tracker.spare_unrecyclable.load(Ordering::Relaxed) {
+            if let Some(p) = item.as_ref().and_then(item_path) {
+                self.tracker.unrecyclable.lock().unwrap().push(p);
+            }
+            return Err(windows::Win32::Foundation::E_FAIL.into());
+        }
+        self.item(item);
+        self.check()
+    }
+    fn PostDeleteItem(&self, _f: u32, i: Ref<IShellItem>, hr: HRESULT, c: Ref<IShellItem>) -> windows_core::Result<()> {
+        // (a pass that was ended on purpose reports its items as failed: that is not a failure to show)
+        if hr.is_err() && self.tracker.spare_unrecyclable.load(Ordering::Relaxed) && !self.tracker.unrecyclable.lock().unwrap().is_empty() {
+            return self.check();
+        }
+        self.record(hr, i, c);
+        self.check()
+    }
     fn PreNewItem(&self, _f: u32, _d: Ref<IShellItem>, _n: &PCWSTR) -> windows_core::Result<()> { self.check() }
     fn PostNewItem(&self, _f: u32, _d: Ref<IShellItem>, _n: &PCWSTR, _t: &PCWSTR, _a: u32, _hr: HRESULT, _c: Ref<IShellItem>) -> windows_core::Result<()> { self.check() }
     fn UpdateProgress(&self, total: u32, done: u32) -> windows_core::Result<()> {
@@ -845,6 +987,20 @@ mod tests {
 
     /// Issue 3283: a folder into itself or below itself is told by its name in every spelling Windows reads the same.
     #[test]
+    fn cancelling_a_shell_delete_never_requeues_the_remaining_selection() {
+        let dir = std::env::current_dir().unwrap();
+        let paths = vec![dir.join("src"), dir.join("Cargo.toml")];
+        let calls = std::cell::Cell::new(0);
+        let result = quietly(paths, Held::Delete, 0, quiet_tracker(), |_, _, tracker| {
+            calls.set(calls.get() + 1);
+            tracker.failures.lock().unwrap().push((windows::Win32::UI::Shell::COPYENGINE_E_USER_CANCELLED, None));
+            Ok(false)
+        });
+        assert!(!result.unwrap());
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
     fn a_folder_inside_itself_is_known_by_name() {
         let p = Path::new;
         assert!(name_inside(p(r"C:\a"), p(r"C:\a")), "the same folder");
@@ -901,6 +1057,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// Issue 3622: a quiet pass the engine aborted over an item that needs administrator rights (or one in use) is not final: the
+    /// pass with the administrator question follows. A decline stays final, and so does an abort for any other reason.
+    #[test]
+    fn an_abort_over_missing_rights_is_tried_again_with_the_question() {
+        let denied_src = HRESULT(0x80270021_u32 as i32);
+        assert!(!final_after_quiet(true, &[denied_src]), "a file in Program Files: as measured in the quiet pass");
+        assert!(!final_after_quiet(true, &[HRESULT(0x80070005_u32 as i32)]));
+        assert!(!final_after_quiet(true, &[HRESULT(0x80070020_u32 as i32)]), "held by another program: the in-use question");
+        assert!(!final_after_quiet(false, &[denied_src]));
+        assert!(final_after_quiet(true, &[COPYENGINE_E_USER_CANCELLED]), "issue 2832: No to the engine's question");
+        assert!(final_after_quiet(true, &[COPYENGINE_E_USER_CANCELLED, denied_src]), "a decline wins");
+        assert!(final_after_quiet(false, &[ERROR_CANCELLED.to_hresult()]));
+        assert!(final_after_quiet(true, &[HRESULT(0x80004005_u32 as i32)]), "aborted for a reason no second pass cures");
+        assert!(!final_after_quiet(false, &[HRESULT(0x80004005_u32 as i32)]));
+    }
+
     /// Issue 2832: the engine's "permanently delete?" answered "No" must be known from a failure worth retrying (an item another
     /// program holds, one that needs administrator rights), or the retry deleted the file for good.
     #[test]
@@ -916,21 +1088,6 @@ mod tests {
         // issue 2875: the confirmation Explorer asks for must stay answered here
         assert_ne!(recycle_flags() & FOF_NOCONFIRMATION.0 as u32, 0);
         assert_ne!(recycle_flags() & FOF_ALLOWUNDO.0 as u32, 0);
-        assert_ne!(recycle_flags() & FOF_WANTNUKEWARNING.0 as u32, 0);
-    }
-
-    #[test]
-    fn cancelling_a_shell_delete_never_requeues_the_remaining_selection() {
-        let dir = std::env::current_dir().unwrap();
-        let paths = vec![dir.join("src"), dir.join("Cargo.toml")];
-        let calls = std::cell::Cell::new(0);
-        let result = quietly(paths, Held::Delete, 0, quiet_tracker(), |_, _, tracker| {
-            calls.set(calls.get() + 1);
-            tracker.failures.lock().unwrap().push((windows::Win32::UI::Shell::COPYENGINE_E_USER_CANCELLED, None));
-            Ok(false)
-        });
-        assert!(!result.unwrap());
-        assert_eq!(calls.get(), 1);
     }
 
     #[test]
@@ -1128,6 +1285,180 @@ mod tests {
         });
         assert!(!d.join("tree").exists() && !d.join("lone.txt").exists());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Issue 3622: what the QUIET pass of a delete (error windows off, no elevation flag: nothing is asked, no UAC) reports for an
+    /// item the user may not delete. The item is a temp file with a deny rule for Delete, the nearest thing to a file in Program
+    /// Files that needs no administrator rights to set up. A look:
+    /// `cargo test -p rf-win --lib fileops::tests::denied_delete_quiet_look -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn denied_delete_quiet_look() {
+        let dir = std::env::temp_dir().join(format!("rf-3622-look-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("kept.txt");
+        std::fs::write(&file, "x").unwrap();
+        let me = std::env::var("USERNAME").unwrap();
+        let icacls = |args: &[&str]| std::process::Command::new("icacls").args(args).output().map(|o| o.status.success()).unwrap_or(false);
+        assert!(icacls(&[file.to_str().unwrap(), "/deny", &format!("{me}:(DE)")]));
+        assert!(icacls(&[dir.to_str().unwrap(), "/deny", &format!("{me}:(DC)")]));
+        for (name, flags) in [("permanent", FOF_NOCONFIRMATION.0 as u32), ("recycle", recycle_flags())] {
+            let tracker = quiet_tracker();
+            let (t, f) = (tracker.clone(), file.clone());
+            let r = engine(Op::PermanentDelete, move |life| {
+                let op = new_op(flags | FOF_NOERRORUI.0 as u32)?;
+                unsafe { op.DeleteItem(&item(&f)?, None)? };
+                perform_tracked(&op, t, life)
+            });
+            let failures: Vec<String> = tracker.failures.lock().unwrap().iter().map(|(h, _)| format!("{:#010x}", h.0 as u32)).collect();
+            println!("{name}: result {r:?}, failures {failures:?}, declined {:?}, still there {}", tracker.failures.lock().unwrap().iter().map(|(h, _)| declined(*h)).collect::<Vec<_>>(), file.exists());
+        }
+        let _ = icacls(&[dir.to_str().unwrap(), "/remove:d", &me]);
+        let _ = icacls(&[file.to_str().unwrap(), "/remove:d", &me]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Issue 3806, with an engine made up for the test that behaves as the real one was measured to: a pass that holds ANY item
+    /// the bin does not take is refused whole and touches nothing. Everything else must end up recycled, the two must be set aside,
+    /// and nothing may be deleted for good.
+    #[test]
+    fn what_the_bin_does_not_take_is_set_aside_and_the_rest_is_recycled() {
+        use std::cell::RefCell;
+        use std::collections::HashSet;
+        let p = |s: &str| PathBuf::from(s);
+        let asked: Vec<PathBuf> = [r"C:\a\1.txt", r"C:\a\2.txt", r"C:\a\huge.img", r"\\nas\share\x.txt", r"C:\a\3.txt", r"C:\a\4.txt", r"C:\a\5.txt"].iter().map(|s| p(s)).collect();
+        let on_disk: RefCell<HashSet<PathBuf>> = RefCell::new(asked.iter().cloned().collect());
+        let no_bin = |q: &Path| q.to_string_lossy().starts_with(r"\\");
+        let too_big = |q: &Path| q.to_string_lossy().ends_with("huge.img");
+        let passes = RefCell::new(0);
+        let mut spared = Vec::new();
+        let done = recycle_what_fits(
+            &asked,
+            &mut |items: &[PathBuf]| {
+                *passes.borrow_mut() += 1;
+                if items.iter().any(|q| no_bin(q) || too_big(q)) {
+                    return Ok(Pass::Refused);
+                }
+                for q in items {
+                    on_disk.borrow_mut().remove(q);
+                }
+                Ok(Pass::Done(true))
+            },
+            &no_bin,
+            &|q: &Path| on_disk.borrow().contains(q),
+            &mut spared,
+        );
+        assert!(matches!(done, Ok(true)));
+        spared.sort();
+        assert_eq!(spared, [p(r"\\nas\share\x.txt"), p(r"C:\a\huge.img")]);
+        // only the two are still where they were: the other five went to the bin
+        let mut left: Vec<PathBuf> = on_disk.borrow().iter().cloned().collect();
+        left.sort();
+        assert_eq!(left, spared);
+        assert!(*passes.borrow() <= 8, "{} passes for seven items", passes.borrow());
+
+        // nothing refused: one pass, nothing set aside
+        let mut none = Vec::new();
+        let mut n = 0;
+        let ok = recycle_what_fits(&asked[..2], &mut |_: &[PathBuf]| { n += 1; Ok(Pass::Done(true)) }, &no_bin, &|_: &Path| true, &mut none);
+        assert!(matches!(ok, Ok(true)) && none.is_empty() && n == 1);
+
+        // a pass that was cancelled ends the work: the other half is not started
+        let mut cancelled = Vec::new();
+        let mut tries = Vec::new();
+        let ok = recycle_what_fits(
+            &asked[..3],
+            &mut |items: &[PathBuf]| {
+                tries.push(items.len());
+                Ok(if items.len() == 3 { Pass::Refused } else { Pass::Done(false) })
+            },
+            &no_bin,
+            &|_: &Path| true,
+            &mut cancelled,
+        );
+        assert!(matches!(ok, Ok(false)));
+        assert_eq!(tries, [3, 1], "the second half must not run after a cancelled first");
+    }
+
+    /// Issue 3806: what a delete "to the Recycle Bin" does with an item that cannot go there. Three files are deleted in one go: two
+    /// plain ones and, between them, one reached through `\\localhost\C$`, a network path, which has no bin. The plain ones must
+    /// be recycled; for the other Windows must ASK (the watcher closes its question, which is "no") and the file must stay. Before
+    /// the fix it was gone for good without a question. A look:
+    /// `cargo test -p rf-win --lib fileops::tests::nuke_warning_look -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn nuke_warning_look() {
+        use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetClassNameW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE};
+        let local = std::env::temp_dir().join(format!("rf-3806-look-{}", std::process::id()));
+        std::fs::create_dir_all(&local).unwrap();
+        // C:\Users\... as \\localhost\C$\Users\...
+        let as_unc = |p: &Path| {
+            let s = p.to_string_lossy();
+            PathBuf::from(format!(r"\\localhost\{}$\{}", &s[..1], &s[3..]))
+        };
+        let files: Vec<PathBuf> = ["first.txt", "no-bin.txt", "last.txt"].iter().map(|n| local.join(n)).collect();
+        for f in &files {
+            std::fs::write(f, "x").unwrap();
+        }
+        let asked = Arc::new(AtomicBool::new(false));
+        let (stop, saw) = (Arc::new(AtomicBool::new(false)), asked.clone());
+        let stopper = stop.clone();
+        let watcher = std::thread::spawn(move || {
+            let me = std::process::id();
+            while !stopper.load(Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                unsafe extern "system" fn each(h: HWND, l: LPARAM) -> windows::core::BOOL {
+                    let v = unsafe { &mut *(l.0 as *mut (u32, Vec<isize>)) };
+                    let mut pid = 0;
+                    unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+                    if pid == v.0 && unsafe { IsWindowVisible(h) }.as_bool() {
+                        v.1.push(h.0 as isize);
+                    }
+                    true.into()
+                }
+                let mut st: (u32, Vec<isize>) = (me, Vec::new());
+                unsafe {
+                    let _ = EnumWindows(Some(each), LPARAM(&mut st as *mut _ as isize));
+                }
+                for h in st.1 {
+                    let hw = HWND(h as *mut _);
+                    let (mut c, mut t) = ([0u16; 64], [0u16; 128]);
+                    let n = unsafe { GetClassNameW(hw, &mut c) } as usize;
+                    let m = unsafe { GetWindowTextW(hw, &mut t) } as usize;
+                    println!("  window class={} title={:?}", String::from_utf16_lossy(&c[..n]), String::from_utf16_lossy(&t[..m]));
+                    saw.store(true, Ordering::Relaxed);
+                    let _ = unsafe { PostMessageW(Some(hw), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+                }
+            }
+        });
+        // (RF_3806_APP=1: with the app's "in use" answer set, so the delete takes the quiet pass first, as it does in the app)
+        let tracker = if std::env::var("RF_3806_APP").is_ok() {
+            let mut t = Tracker::new(Box::new(|_, _, _| {}), Arc::new(AtomicBool::new(false)));
+            t.in_use = Some(Box::new(|_, _| false));
+            Arc::new(t)
+        } else {
+            quiet_tracker()
+        };
+        let asked_for = vec![files[0].clone(), as_unc(&files[1]), files[2].clone()];
+        let r = delete_tracked(&asked_for, false, tracker.clone());
+        stop.store(true, Ordering::Relaxed);
+        watcher.join().unwrap();
+        let in_bin = tracker.results.lock().unwrap().clone();
+        let failures: Vec<String> = tracker.failures.lock().unwrap().iter().map(|(h, _)| format!("{:#010x}", h.0 as u32)).collect();
+        println!("result {r:?}, Windows asked: {}, failures {failures:?}", asked.load(Ordering::Relaxed));
+        for f in &files {
+            println!("  {}: still there {}", f.file_name().unwrap().to_string_lossy(), f.exists());
+        }
+        println!("  recycled: {}", in_bin.len());
+        // (the test's own files leave the bin again: the `$R` item and its `$I` record)
+        for (_, bin) in &in_bin {
+            let _ = std::fs::remove_file(bin);
+            if let Some(name) = bin.file_name().and_then(|n| n.to_str()) {
+                let _ = std::fs::remove_file(bin.with_file_name(name.replacen("$R", "$I", 1)));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&local);
     }
 
     /// Issue 187: what the shell's engine shows when a copy into a protected folder needs administrator rights, and whether that

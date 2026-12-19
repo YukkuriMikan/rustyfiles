@@ -10,13 +10,12 @@
 //! Taken only where nothing can go differently than with the shell's engine; everything else is left to it (the caller passes
 //! what is returned): a fixed NTFS drive, a bin folder that Windows has already made for this user, the bin switched on, and room
 //! for the items in the bin's maximum size (when it would overflow, Windows decides what to drop, as it always does). An item that
-//! cannot be renamed (a file in use) is left to the engine too, which says why.
+//! cannot be renamed (a file in use) is left to the engine too, which says why. An item whose content lives only in
+//! the cloud is left to it too: renaming it out of its sync folder would fetch the whole content first (issue 2833).
 //!
 //! The `$I` format (version 2, Windows 10 and later): 8 bytes version (2), 8 bytes size in bytes, 8 bytes deletion time (FILETIME,
 //! UTC), 4 bytes the path's length in UTF-16 units with its ending NUL, then the path in UTF-16 with that NUL.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -60,50 +59,63 @@ fn six_of(mut n: u64) -> String {
         .collect()
 }
 
+/// Whether the attributes say the content lives only in the cloud (OneDrive and the like). Moving such an item out of
+/// its sync folder makes Windows fetch the whole content first (issue 2833).
+fn online_only(attrs: u32) -> bool {
+    // FILE_ATTRIBUTE_OFFLINE and FILE_ATTRIBUTE_RECALL_ON_OPEN and FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+    attrs & (0x1000 | 0x40000 | 0x400000) != 0
+}
+
+fn attrs_of(m: &std::fs::Metadata) -> u32 {
+    use std::os::windows::fs::MetadataExt;
+    m.file_attributes()
+}
+
 /// Bytes in a file or a folder and everything under it (links and junctions are not followed: their targets are not moved).
-fn size_of(p: &Path) -> u64 {
-    let Ok(m) = std::fs::symlink_metadata(p) else { return 0 };
-    if !m.is_dir() {
-        return m.len();
+/// The second answer says whether the item or anything under it lives only in the cloud. Such a folder is not entered.
+fn size_of(p: &Path) -> (u64, bool) {
+    let Ok(m) = std::fs::symlink_metadata(p) else { return (0, false) };
+    let cloud = online_only(attrs_of(&m));
+    if !m.is_dir() || cloud {
+        return (m.len(), cloud);
     }
-    if m.file_attributes() & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
-        return 0;
-    }
-    let mut total = 0u64;
+    let mut total = 0;
+    let mut cloud = false;
     let mut stack = vec![p.to_path_buf()];
     while let Some(dir) = stack.pop() {
         let Ok(rd) = std::fs::read_dir(&dir) else { continue };
         for e in rd.flatten() {
             // (on Windows the entry's metadata comes from the directory listing itself: no extra call per file)
             let Ok(m) = e.metadata() else { continue };
-            if m.is_dir() {
-                if m.file_attributes() & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT.0 == 0 {
-                    stack.push(e.path());
-                }
+            let entry_cloud = online_only(attrs_of(&m));
+            cloud |= entry_cloud;
+            if m.is_dir() && !m.file_type().is_symlink() && !entry_cloud {
+                stack.push(e.path());
             } else {
-                total = total.saturating_add(m.len());
+                total += m.len();
             }
         }
     }
-    total
+    (total, cloud)
 }
 
 /// [`size_of`] with a folder's subfolders shared among a few threads (20 subfolders of 1,000 files: 4.5 ms on one thread, 2.1 ms
 /// on eight).
-fn size_of_parallel(p: &Path) -> u64 {
-    let Ok(m) = std::fs::symlink_metadata(p) else { return 0 };
-    if !m.is_dir() {
-        return m.len();
+fn size_of_parallel(p: &Path) -> (u64, bool) {
+    let Ok(m) = std::fs::symlink_metadata(p) else { return (0, false) };
+    let cloud = online_only(attrs_of(&m));
+    if !m.is_dir() || cloud {
+        return (m.len(), cloud);
     }
-    if is_reparse(p) {
-        return 0;
-    }
-    let Ok(rd) = std::fs::read_dir(p) else { return 0 };
+    let Ok(rd) = std::fs::read_dir(p) else { return (0, false) };
     let mut total = 0;
+    let mut cloud = false;
     let mut dirs = Vec::new();
     for e in rd.flatten() {
         let Ok(m) = e.metadata() else { continue };
-        if m.is_dir() && !m.file_type().is_symlink() {
+        let entry_cloud = online_only(attrs_of(&m));
+        cloud |= entry_cloud;
+        if m.is_dir() && !m.file_type().is_symlink() && !entry_cloud {
             dirs.push(e.path());
         } else {
             total += m.len();
@@ -111,14 +123,18 @@ fn size_of_parallel(p: &Path) -> u64 {
     }
     let threads = std::thread::available_parallelism().map_or(2, |n| n.get()).min(8).min(dirs.len());
     if threads <= 1 {
-        return total + dirs.iter().map(|d| size_of(d)).sum::<u64>();
+        let (bytes, inner_cloud) = dirs.iter().map(|d| size_of(d)).fold((0, false), |(b, c), (db, dc)| (b + db, c || dc));
+        return (total + bytes, cloud || inner_cloud);
     }
     let groups: Vec<&[PathBuf]> = dirs.chunks(dirs.len().div_ceil(threads)).collect();
-    total
-        + std::thread::scope(|s| {
-            let handles: Vec<_> = groups.into_iter().map(|g| s.spawn(move || g.iter().map(|d| size_of(d)).sum::<u64>())).collect();
-            handles.into_iter().map(|h| h.join().unwrap_or(0)).sum::<u64>()
-        })
+    let (bytes, inner_cloud) = std::thread::scope(|s| {
+        let handles: Vec<_> = groups
+            .into_iter()
+            .map(|g| s.spawn(move || g.iter().map(|d| size_of(d)).fold((0, false), |(b, c), (db, dc)| (b + db, c || dc))))
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap_or((0, false))).fold((0, false), |(b, c), (db, dc)| (b + db, c || dc))
+    });
+    (total + bytes, cloud || inner_cloud)
 }
 
 /// `X:\` of a plain drive-letter path, `None` for anything else (a share, a device path).
@@ -134,63 +150,6 @@ fn is_ntfs(root: &str) -> bool {
     let mut fs = [0u16; 32];
     unsafe { GetVolumeInformationW(PCWSTR(w.as_ptr()), None, None, None, None, Some(&mut fs)) }.is_ok()
         && String::from_utf16_lossy(&fs[..fs.iter().position(|&c| c == 0).unwrap_or(0)]).eq_ignore_ascii_case("NTFS")
-}
-
-/// Only compare a selection with a known, configured limit on the volume that actually contains it.
-/// Windows can evict older entries, so a full bin by itself is not a reason to offer permanent deletion.
-pub struct RecycleSelection {
-    pub recyclable: Vec<PathBuf>,
-    pub oversized: Vec<PathBuf>,
-    pub exceeded: Vec<(String, u64, u64)>,
-    pub sizes: HashMap<PathBuf, u64>,
-}
-
-pub fn check_selection(paths: Vec<PathBuf>) -> RecycleSelection {
-    use windows::Win32::Storage::FileSystem::GetVolumePathNameW;
-    let mut limits = HashMap::new();
-    classify_selection(paths, |p| {
-        let root = drive_root(p)?;
-        let limit = *limits.entry(root.clone()).or_insert_with(|| {
-            if !crate::organize::on_fixed_drive(Path::new(&root)) { return None; }
-            let settings = crate::organize::bin_settings(Path::new(&root));
-            settings.max_bytes.filter(|_| !settings.disabled)
-        });
-        let limit = limit?;
-        let parent = long_path(p.parent()?);
-        let mut mount = [0u16; 512];
-        unsafe { GetVolumePathNameW(PCWSTR(parent.as_ptr()), &mut mount) }.ok()?;
-        let mount = crate::wide::from_wide(&mount);
-        if !mount.strip_prefix(r"\\?\").unwrap_or(&mount).eq_ignore_ascii_case(&root) { return None; }
-        Some((root, limit, size_of_parallel(p)))
-    })
-}
-
-fn classify_selection(paths: Vec<PathBuf>, mut measure: impl FnMut(&Path) -> Option<(String, u64, u64)>) -> RecycleSelection {
-    let selected: HashSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
-    let mut groups = BTreeMap::new();
-    let mut sizes = HashMap::new();
-    let mut roots = Vec::with_capacity(paths.len());
-    for p in &paths {
-        let Some((root, limit, size)) = measure(p) else {
-            roots.push(None);
-            continue;
-        };
-        let (total, _) = groups.entry(root.clone()).or_insert((0u64, limit));
-        // Search results can include a directory and its contents. Counting both could offer
-        // permanent deletion even though the whole selection fits in the bin.
-        if sizes.insert(p.clone(), size).is_none() && !p.ancestors().skip(1).any(|parent| selected.contains(parent)) {
-            *total = total.saturating_add(size);
-        }
-        roots.push(Some(root));
-    }
-    groups.retain(|_, (total, limit)| total > limit);
-    let mut recyclable = Vec::new();
-    let mut oversized = Vec::new();
-    for (p, root) in paths.into_iter().zip(roots) {
-        if root.is_some_and(|r| groups.contains_key(&r)) { oversized.push(p); } else { recyclable.push(p); }
-    }
-    let exceeded = groups.into_iter().map(|(root, (total, limit))| (root, total, limit)).collect();
-    RecycleSelection { recyclable, oversized, exceeded, sizes }
 }
 
 /// Bytes in the bin folder `bin` (this user's on one drive), from its records: each `$I` file gives the size of its item at byte 8,
@@ -241,11 +200,6 @@ fn owned_by_user_or_system(owner: Option<&str>, user: &str) -> bool {
 /// Each item done is added to `tracker.results` as (original, its `$R` path), as the engine does. Nothing at all is done (all of
 /// `paths` come back) when the drive or the bin is not one this way is sure for.
 pub fn recycle(paths: &[PathBuf], tracker: &Arc<Tracker>) -> Vec<PathBuf> {
-    recycle_measured(paths, tracker, &HashMap::new())
-}
-
-/// Reuse the selection's measurements when the app has already checked the bin's limit.
-pub fn recycle_measured(paths: &[PathBuf], tracker: &Arc<Tracker>, measured: &HashMap<PathBuf, u64>) -> Vec<PathBuf> {
     let all = || paths.to_vec();
     let Some(root) = paths.first().and_then(|p| drive_root(p)) else { return all() };
     if paths.iter().any(|p| drive_root(p).as_deref() != Some(root.as_str())) || !crate::organize::on_fixed_drive(Path::new(&root)) || !is_ntfs(&root) {
@@ -272,22 +226,27 @@ pub fn recycle_measured(paths: &[PathBuf], tracker: &Arc<Tracker>, measured: &Ha
     // The items' sizes (a walk of every file under them, on a few threads) and what the bin already holds, read from its own
     // records: Windows' count of it (SHQueryRecycleBinW) took 3 to 7 ms, the longest step before the first rename, which is when the
     // items leave the folder (Arke's Recycle Bin race, 2026-12-08: 20,000 files in 18 ms against our 27)
-    let sizes: Vec<u64> = paths.iter().map(|p| measured.get(p).copied().unwrap_or_else(|| size_of_parallel(p))).collect();
+    let sizes: Vec<(u64, bool)> = paths.iter().map(|p| size_of_parallel(p)).collect();
     let settings = crate::organize::bin_settings(Path::new(&root));
     let Some(already) = held_in(&bin).or_else(|| bin_size(&root)) else { return all() };
-    if !crate::organize::bin_accepts(settings, sizes.iter().copied().fold(already, u64::saturating_add)) {
+    if !crate::organize::bin_accepts(settings, already + sizes.iter().filter(|(_, cloud)| !cloud).map(|(size, _)| size).sum::<u64>()) {
         return all();
     }
 
     let mut rest = Vec::new();
     let deleted = now_filetime();
     let mut seed = deleted ^ (std::process::id() as u64).rotate_left(32);
-    for (i, (p, &size)) in paths.iter().zip(&sizes).enumerate() {
+    for (i, (p, &(size, cloud))) in paths.iter().zip(&sizes).enumerate() {
         if tracker.cancel.load(Ordering::Relaxed) {
             rest.extend_from_slice(&paths[i..]);
             break;
         }
         (tracker.on_progress)(paths.len() as u32, i as u32, p.file_name().map(|n| n.to_string_lossy().into_owned()));
+        if cloud {
+            // The Windows engine takes it: renaming it into the bin would fetch its whole content first (issue 2833).
+            rest.push(p.clone());
+            continue;
+        }
         let original = p.to_string_lossy();
         let original = original.strip_prefix(r"\\?\").unwrap_or(&original).to_string();
         match recycle_one(p, &original, size, deleted, &bin, &mut seed) {
@@ -322,7 +281,7 @@ pub fn bin_refuses_any(paths: &[PathBuf]) -> bool {
             return true;
         }
         let settings = crate::organize::bin_settings(p);
-        settings.disabled || settings.max_bytes.is_some_and(|_| bin_refuses(settings, true, size_of(p)))
+        settings.disabled || settings.max_bytes.is_some_and(|_| bin_refuses(settings, true, size_of(p).0))
     })
 }
 
@@ -421,8 +380,18 @@ mod tests {
         }
         std::fs::write(tree.join("top.bin"), [1u8; 7]).unwrap();
         assert_eq!(super::size_of_parallel(&tree), super::size_of(&tree));
-        assert_eq!(super::size_of(&tree), 7 + (100 + 101 + 102 + 103 + 104) + 5 * 10);
+        assert_eq!(super::size_of(&tree), (7 + (100 + 101 + 102 + 103 + 104) + 5 * 10, false));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Issue 2833: an online only file was downloaded before it reached the bin.
+    #[test]
+    fn online_only_attributes_are_known() {
+        assert!(super::online_only(0x400000));
+        assert!(super::online_only(0x40000 | 0x20));
+        assert!(super::online_only(0x1000));
+        assert!(!super::online_only(0x20));
+        assert!(!super::online_only(0));
     }
 
     /// Issue 1442: the card said "moving to the Recycle Bin" while Windows asked to delete an item permanently.
@@ -480,28 +449,6 @@ mod tests {
     }
 
     use super::*;
-
-    #[test]
-    fn only_offer_permanent_deletion_for_selections_over_their_own_volumes_limit() {
-        let paths = ["D:\\first", "E:\\exact", "D:\\second", r"\\server\share\file"].map(PathBuf::from);
-        let plan = classify_selection(paths.to_vec(), |p| {
-            let root = drive_root(p)?;
-            let size = if root == "E:\\" { 50 } else { 26 };
-            Some((root, 50, size))
-        });
-        assert_eq!(plan.oversized, [paths[0].clone(), paths[2].clone()]);
-        assert_eq!(plan.recyclable, [paths[1].clone(), paths[3].clone()]);
-        assert_eq!(plan.exceeded, [("D:\\".into(), 52, 50)]);
-        assert_eq!(plan.sizes.len(), 3);
-    }
-
-    #[test]
-    fn overlapping_search_results_are_only_counted_once() {
-        let paths = [r"D:\folder\file", r"D:\folder", r"D:\folder"].map(PathBuf::from);
-        let plan = classify_selection(paths.to_vec(), |_| Some((r"D:\".into(), 50, 30)));
-        assert!(plan.oversized.is_empty());
-        assert_eq!(plan.recyclable, paths);
-    }
 
     /// The record as Windows writes it: version 2, the size, the time, the length with the NUL, the path with the NUL.
     #[test]

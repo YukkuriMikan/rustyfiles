@@ -1108,5 +1108,6 @@
 "%lld folders could not be read": "%lld mapa nije se moglo pročitati",
 "Status": "Status",
 "Online-only": "Samo na mreži",
-"Available on this device": "Dostupno na ovom uređaju"
+"Available on this device": "Dostupno na ovom uređaju",
+"Show Original": "Prikaži original"
 }

@@ -592,7 +592,12 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
 
     // MARK: view mode
 
-    func setViewMode(_ mode: ViewMode) {
+    func setViewMode(_ mode: ViewMode, byHand: Bool = true) {
+        // A view picked by hand holds this folder while Adaptive is on (#3689).
+        // Picking the view already shown counts too.
+        if byHand, AppSettings.adaptiveLayout, archive == nil, let url, url.isFileURL {
+            AdaptiveManualViews.set(url, mode)
+        }
         guard mode != viewMode else { return }
         let keep = selectedRows
         let wasFocused = isFocused
@@ -857,7 +862,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             rearrange()
         case "viewMode":
             if settingsView?.isHidden ?? true {
-                setViewMode(AppSettings.defaultView)
+                setViewMode(AppSettings.defaultView, byHand: false)
             } else {
                 viewMode = AppSettings.defaultView
             }
@@ -2089,6 +2094,10 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         if let u = selectedPackageURL {
             b.add(String(localized: "Show Package Contents"), "folder-open") { [weak self] in self?.onOpenFolder?(u) }
         }
+        // an alias or a link: its original, selected in its own folder, as Finder's Show Original (issue 3774)
+        if archive == nil, urls.count == 1, let original = FinderAlias.original(urls[0]) {
+            b.add(String(localized: "Show Original"), "folder-search") { [weak self] in self?.onReveal?(original) }
+        }
         let singleArchive = archive == nil && items.count == 1 && !items[0].isDir && AppSettings.archivesAsFolders && urls.first.map { isArchive(path: $0.path) } == true
         if singleDir || singleArchive, let u = urls.first {
             b.add(String(localized: "Open in new tab"), "square-plus") { [weak self] in self?.onOpenInNewTab?(u) }
@@ -3284,9 +3293,18 @@ extension FileListController {
     /// Layout › Adaptive: a folder of mostly pictures and videos shows as tiles (unless it
     /// remembers a layout of its own).
     func adaptLayout(for url: URL) {
-        guard AppSettings.adaptiveLayout, archive == nil, let folder,
-            AppSettings.syncLayout || FolderLayouts.get(url) == nil
-        else { return }
+        guard AppSettings.adaptiveLayout, archive == nil, let folder else { return }
+        // A view picked by hand in this folder holds until Adaptive is turned on
+        // again (#3689), so Back and Forward and the reload after a delete keep it.
+        if url.isFileURL, let manual = AdaptiveManualViews.get(url) {
+            if manual != viewMode {
+                viewMode = manual
+                applyViewModeQuietly()
+                reloadItems()
+            }
+            return
+        }
+        guard AppSettings.syncLayout || FolderLayouts.get(url) == nil else { return }
         let n = min(folder.count(), 300)
         guard n >= 4 else { return }
         let media: Set<String> = ["jpg", "jpeg", "png", "heic", "heif", "gif", "webp", "tif", "tiff", "bmp", "raw", "cr2", "nef", "arw", "dng",

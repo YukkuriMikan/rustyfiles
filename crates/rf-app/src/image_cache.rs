@@ -106,9 +106,10 @@ fn forget_pending(thumb_use: &mut HashMap<u64, (u64, usize)>, thumb_cost: &mut u
     }
 }
 
-/// The smallest picture size at which a folder shows what is in it (Explorer: from its medium icons up; the Grid's smallest tiles are
-/// 64 px and the Cards' 96 px, the lists' rows far less).
-const FOLDER_PREVIEW_MIN: u32 = 64;
+/// The smallest picture size at which a folder shows what is in it. Explorer starts at its medium icons; here the list rows
+/// (Details, Columns: `row_picture`, asked at `ICON_PX`) show it too, so that a full folder and an empty one look different in every
+/// layout. The Grid's smallest tiles are 64 px and the Cards' 96 px.
+const FOLDER_PREVIEW_MIN: u32 = ICON_PX;
 
 /// The key of a file's picture. The preview pane's picture (made by the pool's urgent lane) has a key space of its own:
 /// were it the list's key, a tile the list had already queued at the same size would answer the pane's request
@@ -489,6 +490,23 @@ impl ImageCache {
     /// a folder that can have an icon of its own (`folder_has_own_icon`) is asked per folder.
     pub fn icon(&mut self, dir: &Path, e: &Entry, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
         self.icon_sized(dir, e, row_icon_px(), cx)
+    }
+
+    /// A list row's picture (Details, Columns): a folder shows what is in it, as Explorer's medium icons do, brought to the row
+    /// icon's size on the worker; files, and a folder until its preview has come (or when `previews` is off: Settings › "Show
+    /// thumbnails"), get `icon` as before. A folder Windows gives no preview for (an empty one, a customised one) keeps its icon.
+    pub fn row_picture(&mut self, dir: &Path, e: &Entry, previews: bool, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
+        if previews
+            && e.is_dir()
+            && let Some(p) = {
+                // (at least 32 px: Windows draws a folder's contents only from its medium size up)
+                let px = ICON_PX.max(row_icon_px());
+                self.thumbnail_fit(dir, e, px, px, cx)
+            }
+        {
+            return Some(p);
+        }
+        self.icon(dir, e, cx)
     }
 
     /// Icon at an explicit pixel size (e.g. Grid/Cards/Desktop tiles when content thumbnails are off).
@@ -1098,18 +1116,15 @@ pub(crate) fn folder_keeps_shell_icon(dir: &Path, e: &Entry) -> bool {
 }
 
 /// Whether the icon a `desktop.ini` names shows on a pinned folder while the sidebar draws its own pictures (issue 2496): an icon
-/// file the user chose (an `.ico`, an `.exe`'s icon) does. Windows' own pictures (`imageres.dll`, `shell32.dll`,
-/// `windows.storage.dll`: the Pictures, Videos, Downloads ... folders' type icons) and OneDrive's stamp do not: they are what
-/// the sidebar's "Windows' icons" switch is for, and with it off Desktop, Downloads and the rest showed Windows 11's coloured
-/// icons instead of rustyfiles' own (2026-12-15). With the switch on the sidebar asks the shell for every row anyway.
+/// the user chose does, whether it is a file of their own (an `.ico`, an `.exe`'s icon) or one picked out of `shell32.dll` or
+/// `imageres.dll` in Properties > Customize > Change Icon. Windows' own pictures of the known folders (the stock resources of
+/// [`is_windows_default_folder_resource`]: Pictures, Videos, Downloads ...) and OneDrive's stamp do not: they are what the
+/// sidebar's "Windows' icons" switch is for, and with it off Desktop, Downloads and the rest showed Windows 11's coloured icons
+/// instead of rustyfiles' own (2026-12-15). That day's rule refused every icon out of the two system files, so a pin lost the
+/// `shell32.dll,34` its user had given it (issue 3586, 1.3.0). With the switch on the sidebar asks the shell for every row anyway.
 fn folder_icon_shows_on_pin(info: &rf_win::folder_custom::FolderIcon, folder: &Path) -> bool {
-    let expanded = rf_win::folder_custom::expand_env(info.file.trim());
-    let raw = PathBuf::from(&expanded);
-    let file_name = raw.file_name().and_then(|n| n.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
-    match file_name.as_str() {
-        "onedrive.exe" | "shell32.dll" | "imageres.dll" | "windows.storage.dll" => false,
-        _ => folder_icon_is_real(info, folder),
-    }
+    // (`folder_icon_is_real` already leaves out the stock known-folder resources, OneDrive's stamp and a missing file)
+    folder_icon_is_real(info, folder)
 }
 
 fn folder_has_custom_icon_on_disk(path: &Path) -> bool {
@@ -1392,7 +1407,8 @@ mod tests {
         let icon = |file: &str, index: i32, _localized: bool| FolderIcon { file: file.to_string(), index };
         assert!(!folder_icon_shows_on_pin(&icon(r"%SystemRoot%\system32\imageres.dll", -113, true), root), "Pictures: Windows' own, for the switch");
         assert!(!folder_icon_shows_on_pin(&icon(r"%SystemRoot%\system32\imageres.dll", -189, true), root), "Videos: Windows' own, for the switch");
-        assert!(!folder_icon_shows_on_pin(&icon(r"%SystemRoot%\System32\shell32.dll", 127, true), root), "shell32: Windows' own, for the switch");
+        assert!(folder_icon_shows_on_pin(&icon(r"%SystemRoot%\System32\shell32.dll", 127, true), root), "a shell32 icon the user chose (issue 3586)");
+        assert!(folder_icon_shows_on_pin(&icon(r"%SystemRoot%\System32\shell32.dll", 34, false), root), "the reporter's shell32.dll,34");
         assert!(!folder_icon_shows_on_pin(&icon(r"%SystemRoot%\System32\shell32.dll", 3, false), root), "the plain folder");
         assert!(!folder_icon_shows_on_pin(&icon(r"C:\Program Files\Microsoft OneDrive\OneDrive.exe", 7, false), root), "the OneDrive stamp");
         assert!(!folder_icon_shows_on_pin(&icon(r"D:\gone\my.ico", 0, false), root), "a missing icon file");

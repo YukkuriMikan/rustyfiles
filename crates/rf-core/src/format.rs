@@ -210,6 +210,15 @@ fn size_in(bytes: u64, en: bool, decimal: bool, iec: bool, own: Option<&Units>) 
         v /= base;
         u += 1;
     }
+    // The decimals follow the value as printed, not the value before rounding: 99.96 KB is
+    // "100 KB", not "100.0 KB", and 9.996 KB is "10.0 KB", not "10.00 KB".
+    let v = if v >= 100.0 {
+        v
+    } else if v >= 10.0 {
+        (v * 10.0).round() / 10.0
+    } else {
+        (v * 100.0).round() / 100.0
+    };
     let s = if v >= 100.0 {
         format!("{v:.0}")
     } else if v >= 10.0 {
@@ -262,6 +271,12 @@ mod units_tests {
         assert_eq!(size_in(999_960, true, true, false, None), "1.00 MB");
         // one that does not reach the base keeps its unit
         assert_eq!(size_in(1000 * 1024, true, false, false, None), "1000 KB");
+        // a value just under a decimal tier rounds into it, and then reads as that tier does:
+        // 99.96 KB is "100 KB", not "100.0 KB", and 9.996 KB is "10.0 KB", not "10.00 KB"
+        assert_eq!(size_in(102_359, true, false, false, None), "100 KB");
+        assert_eq!(size_in(10_236, true, false, false, None), "10.0 KB");
+        assert_eq!(size_in(99_960, true, true, false, None), "100 KB");
+        assert_eq!(size_in(9_996, true, true, false, None), "10.0 KB");
     }
 }
 
@@ -327,7 +342,11 @@ fn datetime_with(ms: i64, style: DateStyle, now: i64, en: bool) -> String {
             let (kind, n) = match secs {
                 s if s < 0 => return local(&dt),
                 s if s < 45 => return relative(Relative::Now, 0, en),
-                s if s < 3600 => (Relative::Minute, ((s + 30) / 60).max(1)),
+                // (rounded to the nearest minute, and 60 of them is the hour it rounds to)
+                s if s < 3600 => match ((s + 30) / 60).max(1) {
+                    60 => (Relative::Hour, 1),
+                    n => (Relative::Minute, n),
+                },
                 s if s < 86_400 => (Relative::Hour, s / 3600),
                 s if s < 7 * 86_400 => (Relative::Day, s / 86_400),
                 _ => return local(&dt),
@@ -385,6 +404,10 @@ mod tests {
         assert_eq!(datetime_with(now - 10_000, DateStyle::Relative, now, false), "az önce");
         assert_eq!(datetime_with(now - 5 * 60_000, DateStyle::Relative, now, false), "5 dakika önce");
         assert_eq!(datetime_with(now - 3 * 3_600_000, DateStyle::Relative, now, true), "3 h ago");
+        // minutes are rounded to the nearest one, so the last half minute of the hour is an hour, not "60 min ago"
+        assert_eq!(datetime_with(now - 3_569_000, DateStyle::Relative, now, true), "59 min ago");
+        assert_eq!(datetime_with(now - 3_570_000, DateStyle::Relative, now, true), "1 h ago");
+        assert_eq!(datetime_with(now - 3_599_000, DateStyle::Relative, now, true), "1 h ago");
         assert_eq!(datetime_with(now - 2 * 86_400_000, DateStyle::Relative, now, false), "2 gün önce");
         assert!(datetime_with(now - 30 * 86_400_000, DateStyle::Relative, now, false).contains('.'));
         assert_eq!(datetime_with(now, DateStyle::Universal, now, false).len(), 16);

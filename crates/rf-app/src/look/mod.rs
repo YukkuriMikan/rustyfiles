@@ -113,10 +113,17 @@ impl LookManager {
         let path = native(path);
         if opts.pin {
             Self::pin_current(cx);
-        } else if Self::with_active(cx, |v, w, cx| v.set_path(path.clone(), w, cx)).is_some() {
+        } else if Self::with_active(cx, |v, w, cx| {
+            v.set_path(path.clone(), w, cx);
             if opts.topmost {
-                Self::with_active(cx, |v, _, cx| v.set_topmost(true, cx));
+                v.set_topmost(true, cx);
+            } else if !v.topmost {
+                // Space asked for this preview again while it sat behind the main window (issue 3030): in front again
+                rf_win::look::win::raise_without_focus(v.hwnd);
             }
+        })
+        .is_some()
+        {
             return;
         }
         Self::open(path, opts, None, cx);
@@ -173,11 +180,14 @@ impl LookManager {
             })
         }) {
             Ok(h) => {
-                // opened without focus and not kept on top: in front of the window it was opened from all the same, without taking
-                // the keyboard from the list (issue 1197). After the first frame, when the window is on the screen.
-                if !s.look_focus_on_open && !topmost {
-                    let _ = h.update(cx, |_, window, _| {
-                        let hwnd = window::hwnd_of(window);
+                // Not kept on top: in front of the window it was opened from all the same and without taking the keyboard from
+                // the list (issues 1197 and 3030). With focus on open Windows can still refuse the foreground to this process
+                // and leave the preview behind the main window. Raised at once and again after the first frame since a covered
+                // window may not draw that frame until it is seen.
+                if !topmost {
+                    let _ = h.update(cx, |v, window, _| {
+                        let hwnd = v.hwnd;
+                        rf_win::look::win::raise_without_focus(hwnd);
                         window.on_next_frame(move |_, _| rf_win::look::win::raise_without_focus(hwnd));
                     });
                 }
@@ -196,7 +206,14 @@ impl LookManager {
     pub fn compare(left: PathBuf, right: PathBuf, cx: &mut App) {
         trace::start();
         let (left, right) = (native(left), native(right));
-        if Self::with_active(cx, |v, w, cx| v.set_pair(left.clone(), right.clone(), w, cx)).is_some() {
+        if Self::with_active(cx, |v, w, cx| {
+            v.set_pair(left.clone(), right.clone(), w, cx);
+            if !v.topmost {
+                rf_win::look::win::raise_without_focus(v.hwnd);
+            }
+        })
+        .is_some()
+        {
             return;
         }
         Self::open(left, ShowOpts::default(), Some(right), cx);

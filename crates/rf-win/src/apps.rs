@@ -221,11 +221,19 @@ fn package_app_id_for_target(target: &Path) -> Option<String> {
 
 /// Map a package-relative executable path to its manifest application user model ID.
 fn package_app_id(full_name: &str, relative: &str, xml: &str) -> Option<String> {
+    manifest_app_id(full_name, relative, xml, false)
+}
+
+pub(crate) fn manifest_app_id(full_name: &str, relative: &str, xml: &str, unique: bool) -> Option<String> {
     let family = package_family(full_name)?;
     let doc = roxmltree::Document::parse(&xml).ok()?;
-    let app_id = doc.descendants().find(|n| {
+    let mut entries = doc.descendants().filter(|n| {
         n.is_element() && n.tag_name().name() == "Application" && n.attribute("Executable").is_some_and(|exe| exe.replace('/', "\\").eq_ignore_ascii_case(&relative))
-    })?.attribute("Id")?;
+    });
+    let app_id = entries.next()?.attribute("Id")?;
+    if unique && (app_id.is_empty() || entries.next().is_some()) {
+        return None;
+    }
     Some(format!("{family}!{app_id}"))
 }
 

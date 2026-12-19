@@ -85,7 +85,7 @@ pub(crate) mod parts_status;
 mod panel;
 pub(crate) mod panel_parts;
 mod plan;
-mod popup_win;
+pub(crate) mod popup_win;
 mod recent_apps;
 mod reorder;
 mod right;

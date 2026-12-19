@@ -52,6 +52,9 @@
   <sub>इसे एक अकेले व्यक्ति द्वारा विकसित किया जा रहा है। यदि rustyfiles आपका रोज़मर्रा का फ़ाइल प्रबंधक बन जाता है, तो किसी भी प्रकार का सहयोग मददगार होगा।</sub>
 </p>
 
+> [!WARNING]
+> **Microsoft Defender और कुछ अन्य एंटीवायरस प्रोग्राम डाउनलोड को ट्रोजन बता सकते हैं। यह एक गलत चेतावनी (false positive) है।** अगर Defender या आपका ब्राउज़र डाउनलोड की गई फ़ाइल हटा देता है, तो [SourceForge मिरर](https://sourceforge.net/projects/rustyfiles/) आज़माएँ: कई लोगों ने बताया है कि वही रिलीज़ वहाँ से बिना चेतावनी के डाउनलोड हो जाती है। विवरण: [#1200](https://github.com/gelenmedya/rustyfiles/issues/1200)।
+
 > [!IMPORTANT]
 > **rustyfiles को केवल इस रिपॉजिटरी के [Releases](https://github.com/gelenmedya/rustyfiles/releases),
 > [rustyfiles.com](https://rustyfiles.com) (जो यहाँ लिंक करता है) या इसके [Scoop बकेट](https://github.com/gelenmedya/scoop-rustyfiles) से ही प्राप्त करें।**
@@ -328,7 +331,7 @@ macOS 26 (Tahoe) के साथ Apple silicon और Intel। Windows ऐप �
 
 ## इंस्टॉलेशन (Installation)
 
-> **rustyfiles को केवल इस रिपॉजिटरी के Releases, [rustyfiles.com](https://rustyfiles.com), winget या Scoop से ही डाउनलोड करें।** rustyfiles.org और इसी तरह की अन्य साइटें हमारी नहीं हैं: rustyfiles.org एक छिपे हुए क्रिप्टोकरेंसी माइनर ([#1204](https://github.com/gelenmedya/rustyfiles/issues/1204)) के साथ एक प्रति वितरित करता है।
+> **rustyfiles को केवल इस रिपॉजिटरी के Releases, [rustyfiles.com](https://rustyfiles.com) या Scoop से ही डाउनलोड करें।** rustyfiles.org और इसी तरह की अन्य साइटें हमारी नहीं हैं: rustyfiles.org एक छिपे हुए क्रिप्टोकरेंसी माइनर ([#1204](https://github.com/gelenmedya/rustyfiles/issues/1204)) के साथ एक प्रति वितरित करता है।
 
 **Windows.** [rustyfiles-win-Setup.exe डाउनलोड करें](https://github.com/gelenmedya/rustyfiles/releases/latest/download/rustyfiles-win-Setup.exe)
 (लगभग 50 MB) और इसे खोलें। यदि Windows कहता है «Windows protected your PC», तो **अधिक जानकारी (More info)** पर क्लिक करें और फिर

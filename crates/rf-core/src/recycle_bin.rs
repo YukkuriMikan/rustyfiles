@@ -176,7 +176,14 @@ pub fn delete_facts(items: impl IntoIterator<Item = (bool, u64)>) -> DeleteFacts
 
 /// The shell's side of the bin, as the deletion needs it.
 pub trait BinBackend {
-    /// The keys ([`key_of`]) of everything in the bin now.
+    /// How a parsing path is told apart from the others in this bin. The default lower-cases it
+    /// ([`key_of`]), which is right where the file system does not tell `Report.txt` from
+    /// `report.txt` (Windows). A bin on a case-sensitive file system keeps the path as it is:
+    /// there the two are different items, and one key for both would delete both.
+    fn key(&self, parsing_path: &str) -> String {
+        key_of(parsing_path)
+    }
+    /// The keys ([`BinBackend::key`]) of everything in the bin now.
     fn list_keys(&self) -> anyhow::Result<Vec<String>>;
     /// Deletes exactly these items for good. May delete fewer (an item in use); an error says why nothing, or not everything, went.
     fn delete_keys(&self, keys: &[String]) -> anyhow::Result<()>;
@@ -220,7 +227,7 @@ impl std::error::Error for TimedOut {}
 /// Deletes `keys` through `backend` and checks the result against the bin's listing before and after.
 /// With no keys nothing is asked of the backend. Keys the bin does not have (gone already) are not counted as requested.
 pub fn delete_through(backend: &dyn BinBackend, keys: &[String]) -> DeleteReport {
-    let mut asked: Vec<String> = keys.iter().map(|k| key_of(k)).collect();
+    let mut asked: Vec<String> = keys.iter().map(|k| backend.key(k)).collect();
     asked.sort();
     asked.dedup();
     let mut r = DeleteReport::default();
@@ -228,7 +235,7 @@ pub fn delete_through(backend: &dyn BinBackend, keys: &[String]) -> DeleteReport
         return r;
     }
     let before: HashSet<String> = match backend.list_keys() {
-        Ok(v) => v.into_iter().map(|k| key_of(&k)).collect(),
+        Ok(v) => v.into_iter().map(|k| backend.key(&k)).collect(),
         Err(e) => {
             r.requested = asked.len();
             r.left = asked.len();
@@ -252,7 +259,7 @@ pub fn delete_through(backend: &dyn BinBackend, keys: &[String]) -> DeleteReport
     }
     match backend.list_keys() {
         Ok(v) => {
-            let after: HashSet<String> = v.into_iter().map(|k| key_of(&k)).collect();
+            let after: HashSet<String> = v.into_iter().map(|k| backend.key(&k)).collect();
             let asked_set: HashSet<&String> = asked.iter().collect();
             r.left = asked.iter().filter(|k| after.contains(*k)).count();
             r.deleted = r.requested - r.left;
@@ -530,6 +537,29 @@ mod tests {
         let bin = FakeBin::new(&["a", "b"]);
         let r = delete_through(&bin, &s(&["a", "A", "a"]));
         assert_eq!((r.requested, r.deleted), (1, 1));
+    }
+
+    #[test]
+    fn a_case_sensitive_bin_tells_case_variants_apart() {
+        // On Linux `Report.txt` and `report.txt` in the trash are two items: deleting the one
+        // must not ask for, count, or report the other as gone.
+        struct ExactBin(FakeBin);
+        impl BinBackend for ExactBin {
+            fn key(&self, parsing_path: &str) -> String {
+                parsing_path.to_string()
+            }
+            fn list_keys(&self) -> anyhow::Result<Vec<String>> {
+                self.0.list_keys()
+            }
+            fn delete_keys(&self, keys: &[String]) -> anyhow::Result<()> {
+                self.0.delete_keys(keys)
+            }
+        }
+        let bin = ExactBin(FakeBin::new(&["/Trash/files/Report.txt", "/Trash/files/report.txt"]));
+        let r = delete_through(&bin, &s(&["/Trash/files/Report.txt"]));
+        assert_eq!(r, DeleteReport { requested: 1, deleted: 1, left: 0, collateral: 0, error: None, unknown: false });
+        assert_eq!(*bin.0.items.borrow(), s(&["/Trash/files/report.txt"]), "the case variant stays");
+        assert_eq!(*bin.0.calls.borrow(), vec![s(&["/Trash/files/Report.txt"])], "asked for exactly that key, case kept");
     }
 
     #[test]

@@ -1108,5 +1108,6 @@
 "%lld folders could not be read": "%lld պանակ չհաջողվեց կարդալ",
 "Status": "Վիճակ",
 "Online-only": "Միայն առցանց",
-"Available on this device": "Հասանելի է այս սարքում"
+"Available on this device": "Հասանելի է այս սարքում",
+"Show Original": "Ցույց տալ բնօրինակը"
 }

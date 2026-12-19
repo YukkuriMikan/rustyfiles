@@ -98,6 +98,12 @@ mod pin_label_tests {
 }
 
 pub fn drive_name(d: &Drive) -> String {
+    // Linux has no drive letters: the root file system ("/") has no label, and "Local Disk (C:)" named a drive that is not
+    // there. It is called what the desktop's own file managers call it.
+    #[cfg(target_os = "linux")]
+    if d.label.is_empty() && d.root == std::path::Path::new("/") {
+        return crate::t!("Dosya sistemi").to_string();
+    }
     if d.label.is_empty() {
         let kind = match d.kind {
             DriveKind::Removable => crate::t!("USB Sürücü"),
@@ -160,6 +166,8 @@ const RECENT_SHOWN: usize = 30;
 /// PC (issue 421: "show also files you've recently downloaded or copied to the PC, like many Android file managers do"), newest first.
 fn load_recent(limit: usize) -> Vec<Recent> {
     let mut all = windows_recent(limit);
+    #[cfg(target_os = "linux")]
+    all.extend(desktop_recent(limit));
     if RECENT_ARRIVALS.load(std::sync::atomic::Ordering::Relaxed) {
         all.extend(recent_downloads(limit));
         all.extend(arrivals());
@@ -468,6 +476,31 @@ fn windows_recent(limit: usize) -> Vec<Recent> {
     out
 }
 
+/// Linux: the desktop's recent items (`recently-used.xbel`, written by the programs that open files), as Windows' Recent
+/// folder is read above; only the places that still exist.
+#[cfg(target_os = "linux")]
+fn desktop_recent(limit: usize) -> Vec<Recent> {
+    let mut out = Vec::new();
+    for (target, used_ms) in rf_win::recent::items(limit * 3) {
+        if !recent_probe_allowed(&target) {
+            continue;
+        }
+        let Ok(meta) = std::fs::metadata(&target) else { continue };
+        out.push(Recent {
+            name: target.file_name().map_or_else(|| target.display().to_string(), |n| n.to_string_lossy().into_owned()),
+            target,
+            used_ms,
+            is_dir: meta.is_dir(),
+            size: (!meta.is_dir()).then(|| meta.len()),
+            created_ms: meta.created().ok().map(ms_of),
+        });
+        if out.len() >= limit {
+            break;
+        }
+    }
+    out
+}
+
 /// The two lists show the same files at the same times: nothing to draw again.
 fn same_recent(a: &[Recent], b: &[Recent]) -> bool {
     a.len() == b.len()
@@ -560,7 +593,10 @@ fn load_cloud_and_wsl() -> Vec<Pinned> {
         }
     }
     // (issue 3259: only G: and H: were looked at, so a folder on D:, or a virtual drive with another letter, was never listed)
+    #[cfg(windows)]
     let installed = windows_registry::CURRENT_USER.open(r"Software\Google\DriveFS").is_ok();
+    #[cfg(not(windows))]
+    let installed = false;
     let network: Vec<char> = rf_win::drives::mapped_drives().into_iter().map(|(l, _)| l).collect();
     let present: Vec<char> = ('A'..='Z').filter(|&l| !network.contains(&l) && rf_win::drives::letter_present(l)).collect();
     for path in google_drive_candidates(&present, dirs::home_dir().as_deref(), installed) {
@@ -579,6 +615,7 @@ fn load_cloud_and_wsl() -> Vec<Pinned> {
         add(r.name, r.path, L::Cloud, shell_icon);
     }
     // WSL distributions registered for this user
+    #[cfg(windows)]
     if let Ok(lxss) = windows_registry::CURRENT_USER.open(r"Software\Microsoft\Windows\CurrentVersion\Lxss") {
         if let Ok(keys) = lxss.keys() {
             for k in keys {
@@ -981,7 +1018,7 @@ impl Places {
             // thread and not in the piece the sidebar waits for
             let pin_paths: Vec<PathBuf> = pinned.iter().chain(user_folders.iter().map(|(_, f)| f)).flat_map(|p| crate::nav_touch::label_paths(&p.path)).collect();
             let pin_names = cx.background_spawn(async move { rf_win::localized::warm(pin_paths) });
-            let _ = this.update(cx, |p, cx| {
+            let gone = this.update(cx, |p, cx| {
                 // Demo hook (#3065): with RUSTYFILES_EJECT_FAKE=1 a made-up removable Z: drive is listed until it is force-stopped,
                 // and comes back once it is reconnected (the same switch the Dock's eject panel uses).
                 if std::env::var_os("RUSTYFILES_EJECT_FAKE").is_some() {
@@ -1009,10 +1046,6 @@ impl Places {
                     .map(|d| d.letter)
                     .filter(|l| !drives.iter().any(|d| d.letter == *l) && !rf_win::drives::letter_present(*l))
                     .collect();
-                for letter in gone {
-                    log::info!("places: {letter}: is gone; panes on it go Home");
-                    crate::workspace::release_drive(letter, cx);
-                }
                 p.pinned = pinned;
                 p.user_folders = user_folders;
                 p.drives = drives;
@@ -1023,7 +1056,22 @@ impl Places {
                 p.loaded = true;
                 p.remember_read();
                 cx.notify();
+                gone
             });
+            // The panes on a drive that is gone go Home AFTER the places are updated, not inside that update: a pane that goes Home
+            // asks the places for its lists, and an entity cannot be updated while it is being updated. Inside, rustyfiles ended
+            // with "cannot update Places while it is already being updated" when a Cryptomator vault locked with a tab in it
+            // (issue 3706); any drive that went away under an open tab took the same way.
+            if let Ok(gone) = gone
+                && !gone.is_empty()
+            {
+                let _ = cx.update(|cx| {
+                    for letter in gone {
+                        log::info!("places: {letter}: is gone; panes on it go Home");
+                        crate::workspace::release_drive(letter, cx);
+                    }
+                });
+            }
             let (recent, cloud) = extras.await;
             let _ = this.update(cx, |p, cx| {
                 // (the cloud entries can take seconds: the watch may have read the recent items again meanwhile)
@@ -1128,15 +1176,26 @@ struct DriveReading {
     name: Option<(String, String)>,
 }
 
-/// Puts the readings just taken on their drives. True when one of them changed. Pure.
+/// What of a drive's space is actually shown: the free, used and total numbers as they are
+/// written, and the bar's fill to a tenth of a percent. The exact byte counts are kept on the
+/// drive either way; only a change in what is shown is worth a redraw of every window.
+fn shown_space(free: u64, total: u64) -> (String, String, String, u64) {
+    let used = total.saturating_sub(free);
+    let permille = if total > 0 { used.saturating_mul(1000) / total } else { 0 };
+    (rf_core::format::size(free), rf_core::format::size(used), rf_core::format::size(total), permille)
+}
+
+/// Puts the readings just taken on their drives. True when what is shown of one of them changed:
+/// a system drive's free bytes move a little on nearly every reading, and that alone redrew every
+/// window every ten seconds although no number or bar on the screen had changed. Pure.
 fn put_space(drives: &mut [Drive], read: &[DriveReading]) -> bool {
     let mut changed = false;
     for reading in read {
         let Some(d) = drives.iter_mut().find(|d| d.letter == reading.letter) else { continue };
-        if (d.free, d.total) != (reading.free, reading.total) {
-            (d.free, d.total) = (reading.free, reading.total);
+        if shown_space(d.free, d.total) != shown_space(reading.free, reading.total) {
             changed = true;
         }
+        (d.free, d.total) = (reading.free, reading.total);
         if let Some((label, fs)) = &reading.name
             && (&d.label, &d.fs) != (label, fs)
         {
@@ -1171,6 +1230,18 @@ mod space_tests {
         assert!(!put_space(&mut drives, &[reading('C', 80, 500), reading('D', 7, 9)]));
         // (a drive that left the list meanwhile is skipped)
         assert!(!put_space(&mut drives, &[reading('E', 1, 2)]));
+    }
+
+    /// A system drive's free bytes move a little on nearly every reading: when no shown number
+    /// and no bar fill changes, nothing is redrawn, but the exact reading is still kept.
+    #[test]
+    fn a_small_move_of_free_bytes_redraws_nothing() {
+        let total = 500_000_000_000;
+        let mut drives = vec![drive('C', 100_000_000_000, total)];
+        assert!(!put_space(&mut drives, &[reading('C', 100_000_000_000 - 4096, total)]));
+        assert_eq!(drives[0].free, 100_000_000_000 - 4096);
+        // a move the numbers show does redraw
+        assert!(put_space(&mut drives, &[reading('C', 99_000_000_000, total)]));
     }
 
     /// Issue 2710: a drive formatted in another program shows the name and the file system it has

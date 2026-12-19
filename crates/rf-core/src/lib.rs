@@ -1,5 +1,6 @@
 //! rf-core: platform-independent model for rustyfiles (entries, sorting, filtering, navigation).
 
+pub mod cliphist;
 pub mod ical;
 pub mod addrcmd;
 pub mod entry;
@@ -14,6 +15,7 @@ pub mod navtree;
 pub mod openrules;
 pub mod organize;
 pub mod panecompare;
+pub mod treecompare;
 pub mod previewpane;
 pub mod freedesktop_trash;
 pub mod recycle_bin;

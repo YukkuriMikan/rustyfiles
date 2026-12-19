@@ -1040,7 +1040,7 @@ dependencies = [
  "log",
  "quick-xml 0.42.0",
  "serde",
- "zip 9.9.0",
+ "zip",
 ]
 
 [[package]]
@@ -3961,7 +3961,7 @@ dependencies = [
 
 [[package]]
 name = "gpustress"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "windows",
 ]
@@ -7612,7 +7612,7 @@ dependencies = [
 
 [[package]]
 name = "rf-app"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -7637,6 +7637,7 @@ dependencies = [
  "rf-core",
  "rf-dialog",
  "rf-elevate",
+ "rf-linux",
  "rf-nearby",
  "rf-player",
  "rf-win",
@@ -7658,7 +7659,7 @@ dependencies = [
 
 [[package]]
 name = "rf-archive"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "anyhow",
  "bzip2",
@@ -7676,13 +7677,13 @@ dependencies = [
  "sevenz-rust2",
  "tar",
  "windows",
- "zip 9.9.0",
+ "zip",
  "zstd",
 ]
 
 [[package]]
 name = "rf-convert"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "anyhow",
  "calamine",
@@ -7703,12 +7704,12 @@ dependencies = [
  "symphonia",
  "ttf-parser",
  "webp-lossy",
- "zip 9.9.0",
+ "zip",
 ]
 
 [[package]]
 name = "rf-core"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "anyhow",
  "chardetng",
@@ -7726,7 +7727,7 @@ dependencies = [
 
 [[package]]
 name = "rf-dialog"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "embed-resource",
  "serde",
@@ -7737,7 +7738,7 @@ dependencies = [
 
 [[package]]
 name = "rf-elevate"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "embed-resource",
  "rayon",
@@ -7746,7 +7747,7 @@ dependencies = [
 
 [[package]]
 name = "rf-glass"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "crossbeam-channel",
  "log",
@@ -7757,7 +7758,7 @@ dependencies = [
 
 [[package]]
 name = "rf-jxl"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "image",
  "jxl-image-rs-integration",
@@ -7767,37 +7768,46 @@ dependencies = [
 
 [[package]]
 name = "rf-launcher"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
+ "anyhow",
  "embed-resource",
  "windows",
+ "windows-registry",
 ]
 
 [[package]]
 name = "rf-linux"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "anyhow",
  "chrono",
  "crc32fast",
  "dirs 6.0.0",
+ "encoding_rs",
  "image",
  "libc",
  "log",
  "md-5 0.10.6",
  "parking_lot",
  "png 0.18.1",
+ "rayon",
  "rf-convert",
  "rf-core",
+ "roxmltree 0.20.0",
+ "russh",
+ "russh-sftp",
  "serde",
  "serde_json",
  "sha1 0.10.7",
  "sha2 0.10.9",
+ "tokio",
+ "zip",
 ]
 
 [[package]]
 name = "rf-nearby"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -7817,7 +7827,7 @@ dependencies = [
 
 [[package]]
 name = "rf-player"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "anyhow",
  "fast_image_resize",
@@ -7834,15 +7844,19 @@ dependencies = [
 
 [[package]]
 name = "rf-shellguard"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "embed-resource",
  "windows",
 ]
 
 [[package]]
+name = "rf-startup"
+version = "1.3.1"
+
+[[package]]
 name = "rf-win"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -7866,6 +7880,7 @@ dependencies = [
  "rf-core",
  "rf-glass",
  "rf-shellguard",
+ "rf-startup",
  "roxmltree 0.20.0",
  "russh",
  "russh-sftp",
@@ -7880,7 +7895,7 @@ dependencies = [
  "windows-collections",
  "windows-core",
  "windows-registry",
- "zip 9.9.0",
+ "zip",
 ]
 
 [[package]]
@@ -8164,7 +8179,7 @@ version = "0.105.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2eedbb371a442ed16337a70bcbe143a1a4a2ecea6b0339dd0a62aa763a10604a"
 dependencies = [
- "zip 9.9.0",
+ "zip",
 ]
 
 [[package]]
@@ -8196,7 +8211,7 @@ dependencies = [
 
 [[package]]
 name = "rustdecoder"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "crc32fast",
  "flate2",
@@ -9886,12 +9901,6 @@ dependencies = [
 
 [[package]]
 name = "typed-path"
-version = "0.12.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "54ec2755506471f54baf5e4bb5499d8e510cc1caf271270e778a736bd2d7336c"
-
-[[package]]
-name = "typed-path"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9ce898823d8cd0f028662d2f349694b1af0a5cc9be83f1d213a00d3147445e1e"
@@ -10026,6 +10035,7 @@ dependencies = [
  "ureq-proto",
  "utf8-zero",
  "webpki-roots",
+ "winreg",
 ]
 
 [[package]]
@@ -10220,7 +10230,7 @@ dependencies = [
  "waitpid-any",
  "windows",
  "xml",
- "zip 8.6.0",
+ "zip",
 ]
 
 [[package]]
@@ -11741,20 +11751,6 @@ dependencies = [
 
 [[package]]
 name = "zip"
-version = "8.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d04a6b5381502aa6087c94c669499eb1602eb9c5e8198e534de571f7154809b"
-dependencies = [
- "crc32fast",
- "flate2",
- "indexmap",
- "memchr",
- "typed-path 0.12.4",
- "zopfli",
-]
-
-[[package]]
-name = "zip"
 version = "9.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "07db37dec4a7c468df4723fba4cadb4822d1d0f10dbea367100b6a6881b2a9c9"
@@ -11772,7 +11768,7 @@ dependencies = [
  "nix 0.32.0",
  "pbkdf2",
  "sha1 0.11.0",
- "typed-path 0.13.0",
+ "typed-path",
  "windows-sys 0.61.2",
  "zeroize",
  "zopfli",

@@ -1108,5 +1108,6 @@
 "%lld folders could not be read": "%lld carpetas no se han podido leer",
 "Status": "Estado",
 "Online-only": "Solo en línea",
-"Available on this device": "Disponible en este dispositivo"
+"Available on this device": "Disponible en este dispositivo",
+"Show Original": "Mostrar original"
 }

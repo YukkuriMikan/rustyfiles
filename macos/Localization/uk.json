@@ -1108,5 +1108,6 @@
 "%lld folders could not be read": "%lld тек не вдалося прочитати",
 "Status": "Стан",
 "Online-only": "Лише онлайн",
-"Available on this device": "Доступно на цьому пристрої"
+"Available on this device": "Доступно на цьому пристрої",
+"Show Original": "Показати оригінал"
 }

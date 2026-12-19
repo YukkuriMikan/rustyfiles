@@ -211,6 +211,14 @@ pub fn link_of_iana(iana: u32) -> &'static str {
     }
 }
 
+/// The real link in a list of connection profiles (each with whether it reaches the internet): Ethernet or Wi-Fi,
+/// never a tunnel and never one that reaches nothing. A link that reaches the internet stands first, so a tunnel on
+/// Wi-Fi is not read as the idle cable beside it. It is the link a tunnel profile stands on (issue 3891).
+pub fn physical_at(links: &[(Link, bool)]) -> Option<usize> {
+    let real = |l: &Link| matches!(l, Link::Ethernet | Link::WiFi { .. });
+    links.iter().position(|(l, internet)| *internet && real(l)).or_else(|| links.iter().position(|(l, _)| real(l)))
+}
+
 // ------------------------------------------------------------------ the thread
 
 enum Msg {
@@ -307,7 +315,29 @@ fn read() -> NetworkSnapshot {
     }
     let reach = if level == NetworkConnectivityLevel::LocalAccess { Reach::Local } else { Reach::Internet };
     let route = profile.NetworkAdapter().and_then(|a| a.NetworkAdapterId()).map(|id| route_of(&adapter_name(&id))).unwrap_or_default();
-    NetworkSnapshot { available: true, link: link_of(&profile), reach, address: address_of(&profile), gateway: route.0, dns: route.1, speed_mbps: route.2 }
+    let mut link = link_of(&profile);
+    let mut speed_mbps = route.2;
+    if link == Link::Other {
+        // A tunnel (issue 3891: Cloudflare One) sits on a real link: the tile stands for that link, and the tunnel
+        // adapter's nominal speed (100 Gbps) is not the speed of the link under it. The gateway and the name
+        // servers stay the tunnel profile's own.
+        if let Ok(profiles) = NetworkInformation::GetConnectionProfiles() {
+            let profiles: Vec<ConnectionProfile> = profiles.into_iter().collect();
+            let links: Vec<(Link, bool)> = profiles
+                .iter()
+                .map(|p| {
+                    let level = level_of(p);
+                    let link = if level == NetworkConnectivityLevel::None { Link::Disconnected } else { link_of(p) };
+                    (link, level != NetworkConnectivityLevel::None && level != NetworkConnectivityLevel::LocalAccess)
+                })
+                .collect();
+            if let Some(at) = physical_at(&links) {
+                link = links[at].0.clone();
+                speed_mbps = profiles[at].NetworkAdapter().and_then(|a| a.NetworkAdapterId()).map(|id| route_of(&adapter_name(&id)).2).unwrap_or_default();
+            }
+        }
+    }
+    NetworkSnapshot { available: true, link, reach, address: address_of(&profile), gateway: route.0, dns: route.1, speed_mbps }
 }
 
 /// An address of Windows' table of adapters as text.
@@ -540,5 +570,18 @@ mod tests {
         assert_eq!(link_of_iana(131), "other");
         assert_eq!(link_of_iana(53), "other");
         assert_eq!(link_of_iana(0), "other");
+    }
+
+    #[test]
+    fn a_tunnel_stands_on_the_first_real_link() {
+        // issue 3891: the internet profile is the tunnel, the Ethernet profile under it is the link the tile stands for
+        assert_eq!(physical_at(&[(Link::Other, true), (Link::Ethernet, true)]), Some(1));
+        assert_eq!(physical_at(&[(Link::Other, true), (Link::WiFi { name: "x".into(), bars: 4 }, true)]), Some(1));
+        assert_eq!(physical_at(&[(Link::Disconnected, false), (Link::Ethernet, false)]), Some(1));
+        // a cable that only reaches the local network does not stand in for the Wi-Fi the tunnel rides on
+        assert_eq!(physical_at(&[(Link::Ethernet, false), (Link::WiFi { name: "x".into(), bars: 4 }, true)]), Some(1));
+        assert_eq!(physical_at(&[(Link::Other, true)]), None);
+        assert_eq!(physical_at(&[(Link::Other, true), (Link::Cellular, true)]), None);
+        assert_eq!(physical_at(&[]), None);
     }
 }

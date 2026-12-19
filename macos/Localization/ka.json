@@ -1108,5 +1108,6 @@
 "%lld folders could not be read": "%lld საქაღალდის წაკითხვა ვერ მოხერხდა",
 "Status": "სტატუსი",
 "Online-only": "მხოლოდ ონლაინ",
-"Available on this device": "ხელმისაწვდომია ამ მოწყობილობაზე"
+"Available on this device": "ხელმისაწვდომია ამ მოწყობილობაზე",
+"Show Original": "ორიგინალის ჩვენება"
 }

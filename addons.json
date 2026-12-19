@@ -39,42 +39,42 @@
     {
       "id": "hypertask",
       "name": "HyperTask",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "license": "MIT",
       "by": "rustyfiles",
       "source": "https://github.com/gelenmedya/hypertask",
       "files": {
         "x64": {
-          "url": "https://github.com/gelenmedya/hypertask/releases/download/v0.2.0/hypertask-0.2.0-x64.zip",
-          "sha256": "1110461e7fb888751c25f36d30f8ee69b1842988a26b546055b22579504718be",
-          "size": 10305494
+          "url": "https://github.com/gelenmedya/hypertask/releases/download/v0.3.0/hypertask-0.3.0-x64.zip",
+          "sha256": "190418fbc4d6ac6d4bd418b87cf335697d1065abcaa6664b05046e606e03c321",
+          "size": 14276621
         },
         "arm64": {
-          "url": "https://github.com/gelenmedya/hypertask/releases/download/v0.2.0/hypertask-0.2.0-arm64.zip",
-          "sha256": "3070629603d32ce98a019df49b97523d6d4a0b6c255b3e01b3e11fca40026e67",
-          "size": 9794400
+          "url": "https://github.com/gelenmedya/hypertask/releases/download/v0.3.0/hypertask-0.3.0-arm64.zip",
+          "sha256": "cd79106bcbdd9282978d555a3dd1aa9108d2c6abb5d2c2c060ab55d5c933969e",
+          "size": 13490761
         }
       },
-      "icon": "https://raw.githubusercontent.com/gelenmedya/hypertask/main/assets/hypertask.ico"
+      "icon": "https://raw.githubusercontent.com/gelenmedya/hypertask/main/assets/hypertask-256.png"
     },
     {
       "id": "inalterm",
       "name": "inalterm",
-      "version": "0.1.4",
+      "version": "0.1.7",
       "license": "MIT",
       "by": "rustyfiles",
       "source": "https://github.com/gelenmedya/inalterm",
       "experimental": true,
       "files": {
         "x64": {
-          "url": "https://github.com/gelenmedya/inalterm/releases/download/v0.1.4/inalterm-0.1.4-x64.zip",
-          "sha256": "9f886e5c2b1ba2f974e8957c16ef0a25a55ff55df2091745de60a85253c2c65d",
-          "size": 14767844
+          "url": "https://github.com/gelenmedya/inalterm/releases/download/v0.1.7/inalterm-0.1.7-x64.zip",
+          "sha256": "9a444ecd8548e32051881497135f03d42beb66b849a86e5ecc2aff08ee548c06",
+          "size": 16665109
         },
         "arm64": {
-          "url": "https://github.com/gelenmedya/inalterm/releases/download/v0.1.4/inalterm-0.1.4-arm64.zip",
-          "sha256": "a6e197cf6cffb62a1ab34c1b1a6d7db32a469bd73213e87085b25e6e4c57f698",
-          "size": 14315788
+          "url": "https://github.com/gelenmedya/inalterm/releases/download/v0.1.7/inalterm-0.1.7-arm64.zip",
+          "sha256": "a04d8bdb707f0fd9621d666347a9106e9a1449977875c07de7348f75b1485107",
+          "size": 15769084
         }
       },
       "icon": "https://raw.githubusercontent.com/gelenmedya/inalterm/main/crates/inalterm/assets/icon.svg"
@@ -95,6 +95,31 @@
         }
       },
       "icon": "https://raw.githubusercontent.com/MertBak/battray/v2.7.0/docs/icon.png"
+    },
+    {
+      "id": "rustyeq",
+      "name": "rustyeq",
+      "version": "0.4.2",
+      "license": "MIT",
+      "by": "rustyfiles",
+      "experimental": true,
+      "source": "https://github.com/gelenmedya/rustyeq",
+      "files": {
+        "x64": {
+          "url": "https://github.com/gelenmedya/rustyeq/releases/download/v0.4.2/rustyeq-0.4.2-x64.zip",
+          "sha256": "0e3415d3bd34f51633a11fbdd421eb31253b0353ce84bce62f2e30f3fc0ecdde",
+          "size": 9815556
+        },
+        "arm64": {
+          "url": "https://github.com/gelenmedya/rustyeq/releases/download/v0.4.2/rustyeq-0.4.2-arm64.zip",
+          "sha256": "93ee2a6de7e254b070c7d408e67a336bd6eae726f964410ff54a41c89cb7420b",
+          "size": 9259886
+        }
+      },
+      "icon": "https://raw.githubusercontent.com/gelenmedya/rustyeq/v0.4.2/crates/eq-app/assets/rustyeq.ico",
+      "summary": "A tone control for all of Windows: bass, treble, width and a parametric curve, with its own audio engine",
+      "description": "Bass, treble, stereo width and as many bands on a fully parametric curve as you like, for everything Windows plays. Its own audio engine, written from scratch in Rust, runs inside Windows' audio path, so it adds no latency, and a change of tone crossfades without a click. Corrections for about 6,000 headphones (AutoEq) and 1,100 loudspeakers (spinorama.org) by name, by-ear tests for speakers and rooms, undo, and an MCP server for AI assistants. Works with Equalizer APO too, if you use it.",
+      "usage": "Open it with the Open button, then press \"Install rustyeq's engine\": Windows asks for administrator rights, and its sound stops for a moment while the audio service restarts. The engine menu (the dot in rustyeq's header) installs it on other outputs or removes it. The store updates this copy."
     }
   ]
 }

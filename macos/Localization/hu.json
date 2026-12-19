@@ -1108,5 +1108,6 @@
 "%lld folders could not be read": "%lld mappa nem olvasható",
 "Status": "Állapot",
 "Online-only": "Csak online",
-"Available on this device": "Elérhető ezen az eszközön"
+"Available on this device": "Elérhető ezen az eszközön",
+"Show Original": "Eredeti megjelenítése"
 }

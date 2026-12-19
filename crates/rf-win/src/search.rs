@@ -51,91 +51,11 @@ pub struct SearchStats {
     pub cancelled: bool,
 }
 
-/// Lowercases and drops the combining dot above (U+0307) that `"İ".to_lowercase()` yields, so
-/// "İ" and "i" compare equal.
-/// Case-folded for matching. Dotless ı counts as i (and İ, lowered to i + combining dot, loses
-/// the dot), so "IŞIK", "ışık" and "Işık" find each other, as Windows' own comparison does.
-/// The other Turkish letters count as their plain ones too (ş = s, ğ = g, ü = u, ö = o, ç = c,
-/// and the circumflexed â î û): "sarki" finds "Şarkı", as people type on a keyboard without them.
-fn fold(s: &str) -> Vec<char> {
-    s.to_lowercase()
-        .chars()
-        .filter(|&c| c != '\u{307}')
-        .map(|c| match c {
-            'ı' | 'î' => 'i',
-            'ş' => 's',
-            'ğ' => 'g',
-            'ü' | 'û' => 'u',
-            'ö' => 'o',
-            'ç' => 'c',
-            'â' => 'a',
-            c => c,
-        })
-        .collect()
-}
-
-pub(crate) enum Matcher {
-    All,
-    Substr(Vec<char>),
-    Glob(Vec<char>),
-    /// `ext:pdf` words in the text: the extension is one of those, and the name matches what the other words ask.
-    Ext(Box<Matcher>, rf_core::namefilter::NameFilter),
-}
-
-impl Matcher {
-    pub(crate) fn new(pattern: &str) -> Self {
-        if rf_core::namefilter::has_ext_word(pattern) {
-            let f = rf_core::namefilter::parse(pattern);
-            return Matcher::Ext(Box::new(Matcher::new(&f.name)), f);
-        }
-        let p = fold(pattern.trim());
-        if p.is_empty() {
-            Matcher::All
-        } else if p.iter().any(|&c| c == '*' || c == '?') {
-            Matcher::Glob(p)
-        } else {
-            Matcher::Substr(p)
-        }
-    }
-
-    pub(crate) fn is_match(&self, name: &str) -> bool {
-        match self {
-            Matcher::All => true,
-            Matcher::Substr(p) => {
-                let n = fold(name);
-                n.len() >= p.len() && n.windows(p.len()).any(|w| w == p.as_slice())
-            }
-            Matcher::Glob(p) => glob_match(p, &fold(name)),
-            Matcher::Ext(m, f) => f.ext_ok(name) && m.is_match(name),
-        }
-    }
-}
-
-/// `*` = any run (including empty), `?` = exactly one char. Iterative with backtracking.
-fn glob_match(p: &[char], n: &[char]) -> bool {
-    let (mut pi, mut ni) = (0, 0);
-    let (mut star, mut mark) = (usize::MAX, 0);
-    while ni < n.len() {
-        if pi < p.len() && p[pi] == '*' {
-            star = pi;
-            mark = ni;
-            pi += 1;
-        } else if pi < p.len() && (p[pi] == '?' || p[pi] == n[ni]) {
-            pi += 1;
-            ni += 1;
-        } else if star != usize::MAX {
-            pi = star + 1;
-            mark += 1;
-            ni = mark;
-        } else {
-            return false;
-        }
-    }
-    while pi < p.len() && p[pi] == '*' {
-        pi += 1;
-    }
-    pi == p.len()
-}
+// the matching itself is shared with the Linux build, which has no FindFirstFileExW to walk with
+mod matcher;
+pub(crate) use matcher::Matcher;
+#[cfg(test)]
+use matcher::{fold, glob_match};
 
 /// Enumerates `dir`, calling `f` per raw find record (including "." and ".."). Err = Win32 error code.
 pub(crate) fn for_each_raw(dir: &Path, mut f: impl FnMut(&WIN32_FIND_DATAW)) -> Result<(), u32> {
@@ -404,6 +324,13 @@ mod tests {
         assert_eq!(sizes.iter().sum::<usize>(), 450);
         assert!(sizes.iter().all(|&s| s <= BATCH) && sizes.len() >= 3);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn arabic_and_plain_spellings_match() {
+        assert!(Matcher::new("الكتاب").is_match("ٱلْكِتَاب.pdf"));
+        assert!(Matcher::new("sarki").is_match("Şarkı.mp3"));
+        assert!(Matcher::new("cafe").is_match("cafe\u{0301}.pdf"));
     }
 
     #[test]

@@ -163,12 +163,14 @@ fn on_tray(e: rf_win::tray::TrayEvent, cx: &mut App) {
         TrayEvent::Open => {
             // bring an open main window forward (not whichever window comes first: that can be a pop-up), or open one (restoring
             // the last session)
-            let first = crate::workspace::main_windows(cx).into_iter().next();
-            match first {
-                Some(w) => {
-                    let _ = w.update(cx, |_, window, _| window.activate_window());
+            // (restored too if it was minimised, as a second start brings it)
+            if !crate::workspace::bring_forward_open_window(cx) {
+                match crate::workspace::main_windows(cx).into_iter().next() {
+                    Some(w) => {
+                        let _ = w.update(cx, |_, window, _| window.activate_window());
+                    }
+                    None => crate::open_main_window(None, None, None, cx),
                 }
-                None => crate::open_main_window(None, None, None, cx),
             }
         }
         TrayEvent::NewWindow => {

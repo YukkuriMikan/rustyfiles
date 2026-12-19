@@ -17,6 +17,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::glass_watch::{self, PopupGlass};
+#[cfg(target_os = "linux")]
+use crate::gpui_platform_windows;
 use crate::liquid::{self, Glide};
 use crate::t;
 use crate::theme::{self, Palette};
@@ -43,12 +45,21 @@ pub struct Choice {
     pub label: SharedString,
     pub selected: bool,
     pub disabled: bool,
+    /// A row that stands out from the others (the built-in font among the installed ones): its label is written in this
+    /// typeface, in the accent colour, with a small "Built in" mark after it.
+    pub featured: Option<SharedString>,
     pub run: Rc<dyn Fn(&mut Window, &mut App)>,
 }
 
 impl Choice {
     pub fn new(label: impl Into<SharedString>, selected: bool, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        Self { label: label.into(), selected, disabled: false, run: Rc::new(run) }
+        Self { label: label.into(), selected, disabled: false, featured: None, run: Rc::new(run) }
+    }
+
+    /// Makes the row stand out: its label in the typeface `face`, accent coloured, with the "Built in" mark.
+    pub fn featured(mut self, face: impl Into<SharedString>) -> Self {
+        self.featured = Some(face.into());
+        self
     }
 
     /// Marks this choice as unavailable (dimmed, unclickable, skipped by keyboard navigation).
@@ -525,6 +536,27 @@ impl Render for SelectView {
                 .whitespace_nowrap()
                 .when(disabled, |d| d.text_color(p.text_tertiary))
                 .child(c.label.clone());
+            // a featured row: its own typeface, the accent colour, and a mark after the name
+            let label = match &c.featured {
+                Some(face) if !disabled => h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_2()
+                    .items_center()
+                    .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().font_family(face.clone()).font_weight(FontWeight::SEMIBOLD).text_color(p.accent).child(c.label.clone()))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .px_1p5()
+                            .rounded_full()
+                            .bg(p.accent.opacity(0.14))
+                            .text_xs()
+                            .text_color(p.accent)
+                            .child(crate::t!("Yerleşik")),
+                    )
+                    .into_any_element(),
+                _ => label.into_any_element(),
+            };
             list = list.child(if liquid {
                 // the tick at the leading edge, the others make room for it; no fill of its own: the capsule behind is the highlight
                 row.px_3()

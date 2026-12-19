@@ -1108,5 +1108,6 @@
 "%lld folders could not be read": "%lld फ़ोल्डर पढ़े नहीं जा सके",
 "Status": "स्थिति",
 "Online-only": "केवल ऑनलाइन",
-"Available on this device": "इस डिवाइस पर उपलब्ध"
+"Available on this device": "इस डिवाइस पर उपलब्ध",
+"Show Original": "मूल दिखाएँ"
 }

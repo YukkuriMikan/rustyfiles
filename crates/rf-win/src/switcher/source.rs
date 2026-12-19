@@ -242,6 +242,20 @@ pub fn exe_of(pid: u32) -> Option<PathBuf> {
     crate::tasklist::exe_of(pid)
 }
 
+/// Whether `h` is on the current Windows virtual desktop (`false` if unknown, so launches do not jump to another desktop).
+pub fn is_on_current_virtual_desktop(h: isize) -> bool {
+    use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
+    use windows::Win32::UI::Shell::{IVirtualDesktopManager, VirtualDesktopManager};
+    if h == 0 {
+        return false;
+    }
+    crate::shell::ensure_com();
+    let Ok(mgr) = (unsafe { CoCreateInstance::<_, IVirtualDesktopManager>(&VirtualDesktopManager, None, CLSCTX_ALL) }) else {
+        return false;
+    };
+    matches!(unsafe { mgr.IsWindowOnCurrentVirtualDesktop(hwnd(h)) }, Ok(b) if b.as_bool())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -281,5 +295,10 @@ mod tests {
         mark_shell_window(0);
         unmark_shell_window(0);
         assert!(!is_shell_window(0));
+    }
+
+    #[test]
+    fn zero_handle_is_not_on_current_virtual_desktop() {
+        assert!(!is_on_current_virtual_desktop(0));
     }
 }
