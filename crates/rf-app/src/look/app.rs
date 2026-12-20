@@ -147,6 +147,14 @@ fn handle(msg: Msg, cx: &mut App) {
             super::system::app_source(cx);
             LookManager::compare(a, b, cx);
         }
+        Msg::SeekVideo(path, by) => {
+            let path = super::native(path);
+            LookManager::with_active(cx, |v, _, cx| {
+                if v.path == path && v.other.is_none() {
+                    v.seek_video(by, cx);
+                }
+            });
+        }
         Msg::Close => LookManager::close(cx),
         Msg::Reload => {
             cx.set_global(LookSettings::load());

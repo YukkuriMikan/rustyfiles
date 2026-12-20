@@ -31,6 +31,8 @@ pub enum Msg {
     Toggle(PathBuf),
     /// Seçim değişti: açıksa bu dosyaya geç, değilse bir şey yapma.
     Follow(PathBuf),
+    /// Only seek if the preview is still displaying this file when the message arrives.
+    SeekVideo(PathBuf, i8),
     /// Two files side by side (Space on two selected files): left, right.
     Compare(PathBuf, PathBuf),
     Close,
@@ -52,6 +54,7 @@ impl Msg {
             Msg::Show(p, o) => format!("{PREFIX}show|{}|{}", opts(o), p.display()),
             Msg::Toggle(p) => format!("{PREFIX}toggle|{}", p.display()),
             Msg::Follow(p) => format!("{PREFIX}follow|{}", p.display()),
+            Msg::SeekVideo(p, by) => format!("{PREFIX}seek-video|{by}|{}", p.display()),
             // (U+001F, which no Windows path holds, parts the two)
             Msg::Compare(a, b) => format!("{PREFIX}compare|{}{PAIR}{}", a.display(), b.display()),
             Msg::Close => format!("{PREFIX}close"),
@@ -84,6 +87,14 @@ impl Msg {
             }
             "toggle" => Msg::Toggle(PathBuf::from(arg)),
             "follow" => Msg::Follow(PathBuf::from(arg)),
+            "seek-video" => {
+                let (step, path) = arg.split_once('|')?;
+                let by = step.parse::<i8>().ok()?;
+                if path.is_empty() || !matches!(by.unsigned_abs(), 1 | 10 | 60) {
+                    return None;
+                }
+                Msg::SeekVideo(PathBuf::from(path), by)
+            }
             "compare" => {
                 let (a, b) = arg.split_once(PAIR)?;
                 Msg::Compare(PathBuf::from(a), PathBuf::from(b))
@@ -181,6 +192,8 @@ mod tests {
             Msg::Show(p.clone(), ShowOpts { topmost: true, pin: false }),
             Msg::Toggle(p.clone()),
             Msg::Follow(p.clone()),
+            Msg::SeekVideo(p.clone(), -60),
+            Msg::SeekVideo(p.clone(), 1),
             Msg::Compare(p.clone(), PathBuf::from(r"D:\yedek\ş|x.mp4")),
             Msg::Close,
             Msg::Reload,
@@ -194,6 +207,8 @@ mod tests {
         assert_eq!(Msg::decode(r"C:\klasör"), None);
         // a pair without its second path is no message
         assert_eq!(Msg::decode("\u{1}dl:compare|C:\\a.txt"), None);
+        assert_eq!(Msg::decode("\u{1}dl:seek-video|7|x.mp4"), None);
+        assert_eq!(Msg::decode("\u{1}dl:seek-video|10|"), None);
         assert_eq!(Msg::decode(""), Some(Msg::Wake));
     }
 

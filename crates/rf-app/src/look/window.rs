@@ -486,6 +486,10 @@ impl LookWindow {
         }));
     }
 
+    pub(super) fn seek_video(&mut self, by: i8, cx: &mut Context<Self>) {
+        self.viewer.seek_video(by, cx);
+    }
+
     pub(crate) fn set_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_loss = FocusLoss::default();
         self.path = path;

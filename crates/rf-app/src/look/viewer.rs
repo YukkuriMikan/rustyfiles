@@ -132,6 +132,10 @@ pub trait Viewer: 'static {
     fn on_key(&mut self, _key: &str, _mods: &Modifiers, _window: &mut Window, _cx: &mut App) -> bool {
         false
     }
+    /// A video seek forwarded by the file list while it still has keyboard focus.
+    fn seek_video(&mut self, _seconds: i8, _cx: &mut App) -> bool {
+        false
+    }
     fn cleanup(&mut self) {}
 }
 

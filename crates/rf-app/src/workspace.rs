@@ -2363,6 +2363,35 @@ impl Workspace {
                 });
             }
         }));
+        // DirectLook normally leaves focus in the file list. Intercept before Alt+Left
+        // navigates the history or Shift+Right changes the file being previewed.
+        let ws = cx.entity().downgrade();
+        subs.push(cx.intercept_keystrokes(move |ev, window, cx| {
+            if window.window_handle().window_id() != window_id
+                || !crate::folder_view::QUICK_LOOK_OPEN.load(std::sync::atomic::Ordering::Relaxed)
+            {
+                return;
+            }
+            let key = &ev.keystroke;
+            let Some(by) = crate::look::viewers::video::seek_seconds(&key.key, &key.modifiers) else { return };
+            let Some(ws) = ws.upgrade() else { return };
+            let ws = ws.read(cx);
+            if ws.picker.is_some() || crate::keymap_editor::capturing(cx).is_some() {
+                return;
+            }
+            let tab = ws.active_tab().read(cx);
+            if !tab.focus.is_focused(window) || tab.renaming.is_some() {
+                return;
+            }
+            let Some((path, entry)) = tab.preview_target() else { return };
+            if crate::icons::category(&entry) == crate::icons::Category::Video
+                && (rf_player::can_open(&path) || rf_win::preview_host::is_playable(&path))
+                && LOOK_FOLLOWED.lock().unwrap().as_ref() == Some(&path)
+            {
+                crate::look::ipc::send(crate::look::ipc::Msg::SeekVideo(path, by), false);
+                cx.stop_propagation();
+            }
+        }));
         // Settings → "tc_keys": F5, F6, F7 and Insert of Total Commander, taken before the bindings (F5 is Refresh, F6 the pane switch)
         // only while the setting is on and the file list has the keyboard; off, nothing changes
         let ws = cx.entity().downgrade();

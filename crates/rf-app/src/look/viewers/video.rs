@@ -181,6 +181,68 @@ fn open_media(path: &std::path::Path) -> Opened {
     }
 }
 
+/// A bare arrow navigates the folder. Consume only the three single-modifier chords.
+pub(crate) fn seek_seconds(key: &str, mods: &Modifiers) -> Option<i8> {
+    let step = match (mods.shift, mods.control, mods.alt, mods.platform, mods.function) {
+        (true, false, false, false, false) => 1,
+        (false, true, false, false, false) => 10,
+        (false, false, true, false, false) => 60,
+        _ => return None,
+    };
+    match key {
+        "left" => Some(-step),
+        "right" => Some(step),
+        _ => None,
+    }
+}
+
+/// A decoder can still be reporting the position before the last keypress. Accumulate
+/// repeats from the requested time until its clock catches up, including in long videos.
+fn seek_target(pos: f64, dur: f64, by: i8, pending: Option<(f64, Duration)>) -> Option<f64> {
+    if !dur.is_finite() || dur <= 0.0 || !pos.is_finite() {
+        return None;
+    }
+    let base = match pending {
+        Some((target, age)) if age < SEEK_HOLD && (pos - target).abs() > 0.5 => target,
+        _ => pos,
+    };
+    Some((base + f64::from(by)).clamp(0.0, dur))
+}
+
+#[cfg(test)]
+mod seek_tests {
+    use super::*;
+
+    #[test]
+    fn only_modified_horizontal_arrows_seek() {
+        for (mods, step) in [
+            (Modifiers { shift: true, ..Default::default() }, 1),
+            (Modifiers { control: true, ..Default::default() }, 10),
+            (Modifiers { alt: true, ..Default::default() }, 60),
+        ] {
+            assert_eq!(seek_seconds("left", &mods), Some(-step));
+            assert_eq!(seek_seconds("right", &mods), Some(step));
+            assert_eq!(seek_seconds("down", &mods), None);
+        }
+        assert_eq!(seek_seconds("right", &Modifiers::default()), None);
+        assert_eq!(seek_seconds("left", &Modifiers { control: true, shift: true, ..Default::default() }), None);
+        assert_eq!(seek_seconds("left", &Modifiers { alt: true, platform: true, ..Default::default() }), None);
+    }
+
+    #[test]
+    fn seeks_respect_bounds_and_repeat_before_the_decoder_reports_back() {
+        assert_eq!(seek_target(0.25, 90.0, -1, None), Some(0.0));
+        assert_eq!(seek_target(40.0, 90.0, 60, None), Some(90.0));
+        assert_eq!(seek_target(0.0, 0.0, 1, None), None);
+        assert_eq!(seek_target(70.5, 300.0, -10, None), Some(60.5));
+        let pending = Some((101.0, Duration::from_millis(50)));
+        assert_eq!(seek_target(100.0, 7200.0, 1, pending), Some(102.0));
+        assert_eq!(seek_target(100.0, 7200.0, -1, pending), Some(100.0));
+        assert_eq!(seek_target(101.25, 7200.0, 1, pending), Some(102.25));
+        assert_eq!(seek_target(104.0, 7200.0, 1, Some((101.0, SEEK_HOLD))), Some(105.0));
+    }
+}
+
 impl Viewer for VideoViewer {
     fn name(&self) -> &'static str {
         "video"
@@ -210,6 +272,24 @@ impl Viewer for VideoViewer {
     }
     fn render(&mut self, _window: &mut Window, _cx: &mut App) -> AnyElement {
         self.view.as_ref().map_or_else(|| div().into_any_element(), |v| v.clone().into_any_element())
+    }
+    fn on_key(&mut self, key: &str, mods: &Modifiers, _: &mut Window, cx: &mut App) -> bool {
+        seek_seconds(key, mods).is_some_and(|by| self.seek_video(by, cx))
+    }
+    fn seek_video(&mut self, by: i8, cx: &mut App) -> bool {
+        let Some(view) = &self.view else { return false };
+        view.update(cx, |v, cx| {
+            if !v.video || v.failed.is_some() || v.scrub.is_some() {
+                return false;
+            }
+            let (_, pos, dur) = v.play_state();
+            let pending = v.seek_hold.map(|(fraction, at)| (fraction * dur, at.elapsed()));
+            let Some(target) = seek_target(pos, dur, by, pending) else { return false };
+            v.seek_fraction(target / dur);
+            v.show_controls(cx);
+            cx.notify();
+            true
+        })
     }
     fn cleanup(&mut self) {
         self.view = None;
