@@ -1603,6 +1603,7 @@ pub struct Settings {
     pub details_name_only: bool,
     /// Minimum right-click width of a name, in digit advances. Zero keeps the original label hit area.
     pub right_click_name_chars: u8,
+    pub tile_padding_select: bool,
     pub select_previous_on_up: bool,
     pub decimal_sizes: bool,
     /// With binary sizes: KiB, MiB, GiB instead of Explorer's KB, MB, GB (a request on Discord, 2026-11-23).
@@ -2458,6 +2459,7 @@ impl Default for Settings {
             row_selection_box: true,
             details_name_only: false,
             right_click_name_chars: 11,
+            tile_padding_select: false,
             select_previous_on_up: true,
             decimal_sizes: false,
             binary_prefixes: false,

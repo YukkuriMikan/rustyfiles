@@ -310,6 +310,9 @@ fn table(i: u16) -> Option<&'static HashMap<u32, &'static str>> {
             .collect();
         // Keep fork-only labels out of the generated locale files. Prefer an upstream translation when available.
         if LOCALES[i as usize].0 == "ja-JP" {
+            translations.entry(key_id("Simge görünümünde öğenin boşluğuna sol tıklayarak seç")).or_insert("アイコン表示で項目内の余白を左クリックして選択");
+            translations.entry(key_id("Simge veya adın yanındaki boşluğa tıklamak öğeyi seçer. Sürüklemek seçim kutusu çizer. Sağ tıklama değişmez."))
+                .or_insert("アイコンや名前の横の余白をクリックすると、その項目を選択します。ドラッグは範囲選択のままで、右クリックの動作も変わりません。");
             translations.entry(key_id("Sağ tıklama için en az ad genişliği (karakter)")).or_insert("名前の右クリック最小幅（文字数）");
             translations.entry(key_id("Ayrıntılar ve simge görünümünde kısa adların sağ tıklama alanını genişletir. Kapalıyken adın kendi genişliği kullanılır."))
                 .or_insert("詳細表示とアイコン表示で、短い名前を右クリックできる範囲を広げます。オフにすると元の幅に戻ります。");

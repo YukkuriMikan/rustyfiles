@@ -881,6 +881,29 @@ struct Marquee {
     start: Point<Pixels>,
     cur: Point<Pixels>,
     base: HashSet<u32>,
+    // Only a release in the same tile of the same listing can turn a padding press into a click.
+    tile_click: Option<(u64, usize)>,
+}
+
+impl Marquee {
+    fn beyond_threshold(&self, at: Point<Pixels>) -> bool {
+        let d = at - self.start;
+        d.x.abs() > px(2.) || d.y.abs() > px(2.)
+    }
+
+    fn move_to(&mut self, at: Point<Pixels>) -> bool {
+        self.cur = at;
+        let dragged = self.beyond_threshold(at);
+        if dragged {
+            // A box dragged back to its origin must not become a click again.
+            self.tile_click = None;
+        }
+        dragged
+    }
+
+    fn clicks_tile(&self, generation: u64, vi: usize, at: Point<Pixels>) -> bool {
+        self.tile_click == Some((generation, vi)) && !self.beyond_threshold(at)
+    }
 }
 
 pub enum FolderEvent {
@@ -6943,18 +6966,28 @@ impl FolderView {
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                     if tile && !this.hits_name(ei, ev.position) {
-                        // Bubble to the list's background handler, which also starts a Ctrl/Shift selection box.
                         this.name_hit = false;
                         this.hover_pick = None;
                         this.slow_click = None;
                         this.drag_origin = None;
+                        // Padding still starts a selection box, even on a selected tile. Defer the pick until release.
+                        if ev.click_count == 1 && !ev.modifiers.modified() && cx.global::<crate::settings::Settings>().tile_padding_select {
+                            cx.stop_propagation();
+                            this.on_background_left_down(ev, Some(vi), window, cx);
+                        }
                         return;
                     }
                     this.on_row_mouse_down(vi, ev, window, cx);
                 }),
             )
             .on_mouse_up(MouseButton::Left, cx.listener(move |this, ev: &MouseUpEvent, _, cx| {
-                if !tile || this.hits_name(ei, ev.position) {
+                if tile && !ev.modifiers.modified() && this.marquee.as_ref().is_some_and(|m| {
+                    m.clicks_tile(this.view_gen, vi, this.content_point(ev.position))
+                }) {
+                    this.select_only(vi);
+                    this.reveal_item(vi);
+                    cx.notify();
+                } else if !tile || this.hits_name(ei, ev.position) {
                     this.on_row_mouse_up(vi, ev, cx);
                 }
             }))
@@ -7587,7 +7620,7 @@ impl FolderView {
             self.drag_origin = None;
             self.slow_click = None;
             self.hover_pick = None;
-            self.marquee = Some(Marquee { start, cur: start, base });
+            self.marquee = Some(Marquee { start, cur: start, base, tile_click: None });
             self.update_marquee(ev.position, cx);
             return;
         }
@@ -7614,14 +7647,34 @@ impl FolderView {
         point(pos.x - b.origin.x - off.x, pos.y - b.origin.y - off.y)
     }
 
-    fn begin_marquee(&mut self, ev: &MouseDownEvent) {
+    fn on_background_left_down(&mut self, ev: &MouseDownEvent, tile: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        // Settings → "Double-click an empty area to go up": when both clicks were made on the empty area of
+        // this listing (a double click that opened this folder does not also leave it)
+        let second = is_second_click(ev.click_count);
+        let double = second && completes_double(self.first_click.as_ref(), self.load_serial, None);
+        self.first_click = (!second).then(|| FirstClick { load: self.load_serial, name: None });
+        if !second {
+            self.col_pick = None;
+        } else if !double && self.finish_col_pick(cx) {
+            return;
+        }
+        if double && cx.global::<crate::settings::Settings>().double_click_up {
+            self.up(cx);
+            return;
+        }
+        if tile.is_none() && !(ev.modifiers.control || ev.modifiers.shift) && !self.selected.is_empty() {
+            self.selected.clear();
+            self.focus_walk = false;
+            cx.notify();
+        }
         self.removal_gap = None;
         if self.error.is_some() {
             return;
         }
         let p = self.content_point(ev.position);
         let base = if ev.modifiers.control || ev.modifiers.shift { self.selected.clone() } else { HashSet::new() };
-        self.marquee = Some(Marquee { start: p, cur: p, base });
+        self.marquee = Some(Marquee { start: p, cur: p, base, tile_click: tile.map(|vi| (self.view_gen, vi)) });
     }
 
     /// The pointer moved while a selection box is being drawn, wherever it is now: over the list, over another part of the window
@@ -7670,12 +7723,15 @@ impl FolderView {
     fn update_marquee(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
         let cur = self.content_point(pos);
         let Some(m) = self.marquee.as_mut() else { return };
-        m.cur = cur;
+        let dragged = m.move_to(cur);
+        if m.tile_click.is_some() {
+            return;
+        }
         let (x0, x1) = (f32::from(m.start.x.min(cur.x)), f32::from(m.start.x.max(cur.x)));
         let (y0, y1) = (f32::from(m.start.y.min(cur.y)), f32::from(m.start.y.max(cur.y)));
         let mut sel = m.base.clone();
         let n = self.visible.len();
-        if n > 0 && (y1 - y0 > 2.0 || x1 - x0 > 2.0) {
+        if n > 0 && dragged {
             match self.view_mode {
                 ViewMode::Details => {
                     let pad = 4.0;
@@ -10652,27 +10708,7 @@ impl FolderView {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, ev: &MouseDownEvent, window, cx| {
-                            window.focus(&this.focus, cx);
-                            // Settings → "Double-click an empty area to go up": when both clicks were made on the empty area of
-                            // this listing (a double click that opened this folder does not also leave it)
-                            let second = is_second_click(ev.click_count);
-                            let double = second && completes_double(this.first_click.as_ref(), this.load_serial, None);
-                            this.first_click = (!second).then(|| FirstClick { load: this.load_serial, name: None });
-                            if !second {
-                                this.col_pick = None;
-                            } else if !double && this.finish_col_pick(cx) {
-                                return;
-                            }
-                            if double && cx.global::<crate::settings::Settings>().double_click_up {
-                                this.up(cx);
-                                return;
-                            }
-                            if !(ev.modifiers.control || ev.modifiers.shift) && !this.selected.is_empty() {
-                                this.selected.clear();
-                                this.focus_walk = false;
-                                cx.notify();
-                            }
-                            this.begin_marquee(ev);
+                            this.on_background_left_down(ev, None, window, cx);
                         }),
                     )
                     .on_mouse_down(
@@ -14482,7 +14518,21 @@ mod insert_key_tests {
 
 #[cfg(test)]
 mod marquee_tests {
-    use super::{marquee_reach, marquee_scroll_speed};
+    use super::{Marquee, marquee_reach, marquee_scroll_speed, point, px};
+
+    #[test]
+    fn padding_click_requires_the_same_tile_and_never_survives_a_drag() {
+        let start = point(px(40.), px(50.));
+        let mut m = Marquee { start, cur: start, base: Default::default(), tile_click: Some((7, 2)) };
+        assert!(!m.move_to(point(px(42.), px(48.))));
+        assert!(m.clicks_tile(7, 2, m.cur));
+        assert!(!m.clicks_tile(7, 3, start));
+        assert!(!m.clicks_tile(8, 2, start));
+        assert!(!m.clicks_tile(7, 2, point(px(37.), px(50.))));
+        assert!(m.move_to(point(px(40.), px(53.))));
+        assert!(!m.move_to(start));
+        assert!(!m.clicks_tile(7, 2, start));
+    }
 
     const AREA: (f32, f32, f32, f32) = (240., 130., 1000., 650.);
 
