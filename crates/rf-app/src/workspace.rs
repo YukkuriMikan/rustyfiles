@@ -2380,7 +2380,7 @@ impl Workspace {
                 return;
             }
             let tab = ws.active_tab().read(cx);
-            if !tab.focus.is_focused(window) || tab.renaming.is_some() {
+            if !tab.focus.is_focused(window) || tab.renaming.is_some() || tab.selected.len() == 2 {
                 return;
             }
             let Some((path, entry)) = tab.preview_target() else { return };

@@ -203,7 +203,7 @@ fn seek_target(pos: f64, dur: f64, by: i8, pending: Option<(f64, Duration)>) -> 
         return None;
     }
     let base = match pending {
-        Some((target, age)) if age < SEEK_HOLD && (pos - target).abs() > 0.5 => target,
+        Some((target, age)) if age < SEEK_HOLD && (pos < target - 0.5 || pos > target + age.as_secs_f64() + 0.2) => target,
         _ => pos,
     };
     Some((base + f64::from(by)).clamp(0.0, dur))
@@ -211,7 +211,7 @@ fn seek_target(pos: f64, dur: f64, by: i8, pending: Option<(f64, Duration)>) -> 
 
 #[cfg(test)]
 mod seek_tests {
-    use super::*;
+    use super::{Duration, Modifiers, SEEK_HOLD, seek_seconds, seek_target};
 
     #[test]
     fn only_modified_horizontal_arrows_seek() {
@@ -239,6 +239,7 @@ mod seek_tests {
         assert_eq!(seek_target(100.0, 7200.0, 1, pending), Some(102.0));
         assert_eq!(seek_target(100.0, 7200.0, -1, pending), Some(100.0));
         assert_eq!(seek_target(101.25, 7200.0, 1, pending), Some(102.25));
+        assert_eq!(seek_target(101.625, 7200.0, 1, Some((101.0, Duration::from_millis(625)))), Some(102.625));
         assert_eq!(seek_target(104.0, 7200.0, 1, Some((101.0, SEEK_HOLD))), Some(105.0));
     }
 }
@@ -282,8 +283,15 @@ impl Viewer for VideoViewer {
             if !v.video || v.failed.is_some() || v.scrub.is_some() {
                 return false;
             }
-            let (_, pos, dur) = v.play_state();
-            let pending = v.seek_hold.map(|(fraction, at)| (fraction * dur, at.elapsed()));
+            // rf-player updates its clock on seek, before the next UI frame. Only the
+            // asynchronous backends need a pending destination for rapid key repeats.
+            let (pos, dur, pending) = if let Some(player) = &v.player {
+                let state = player.state();
+                (state.position, state.duration, None)
+            } else {
+                let (_, pos, dur) = v.play_state();
+                (pos, dur, v.seek_hold.map(|(fraction, at)| (fraction * dur, at.elapsed())))
+            };
             let Some(target) = seek_target(pos, dur, by, pending) else { return false };
             v.seek_fraction(target / dur);
             v.show_controls(cx);
