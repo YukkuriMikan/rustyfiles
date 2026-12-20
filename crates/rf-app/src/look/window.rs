@@ -2,7 +2,7 @@
 //! durunca gizlenir), eylem düğmeleri, tam ekran, sabitleme.
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as L;
 use gpui_kit::component::{Icon, TitleBar, h_flex, v_flex};
@@ -35,6 +35,21 @@ impl BarAway {
         }
         self.0 = self.0.saturating_add(1);
         self.0 >= BAR_AWAY_LOOKS
+    }
+}
+
+/// Count one uninterrupted absence, independent of timer ticks and of other preview windows.
+#[derive(Default)]
+struct FocusLoss(Option<Instant>);
+
+impl FocusLoss {
+    fn due(&mut self, now: Instant, away: bool, pinned: bool, settings: &LookSettings) -> bool {
+        if !away || pinned || (!settings.look_close_on_lost_focus && settings.look_close_after_minutes == 0) {
+            self.0 = None;
+            return false;
+        }
+        let since = *self.0.get_or_insert(now);
+        settings.look_close_on_lost_focus || now.duration_since(since) >= Duration::from_secs(u64::from(settings.look_close_after_minutes) * 60)
     }
 }
 
@@ -74,6 +89,8 @@ pub struct LookWindow {
     _watch_task: Option<Task<()>>,
     focus: FocusHandle,
     _hide: Option<Task<()>>,
+    focus_loss: FocusLoss,
+    focus_watch: Option<Task<()>>,
     /// The file being opened off the UI thread (a slow place, see `load_in_background`).
     _loading: Option<Task<()>>,
     /// Stops the reads of the file opened off the UI thread when it goes: another file, or the window closed (issue 2301).
@@ -207,14 +224,13 @@ impl LookWindow {
         let mut subs = vec![cx.observe_window_activation(window, |this: &mut Self, window, cx| {
             if window.is_window_active() {
                 // tıklanınca ya da öne gelince tuşlar (Esc, Boşluk, F11…) bu pencereye gelsin
+                this.focus_watch = None;
+                this.focus_loss = FocusLoss::default();
                 window.focus(&this.focus, cx);
-                return;
-            }
-            if this.pinned {
-                return;
-            }
-            if cx.global::<LookSettings>().look_close_on_lost_focus {
+            } else if this.focus_loss.due(Instant::now(), true, this.pinned, cx.global::<LookSettings>()) {
                 window.remove_window();
+            } else {
+                this.watch_focus_loss(None, window, cx);
             }
         })];
         // Windows' light / dark switch: the tooltips and the other toolkit widgets follow it (issue 954)
@@ -244,34 +260,6 @@ impl LookWindow {
             window.focus(&focus, cx);
         }
         let hwnd = hwnd_of(window);
-        // Opened without the keyboard ("focus on open" off), the window is never active, so it never stops being active either and
-        // "close when another window is activated" did nothing (issue 235). Until it has been in front once, the window that was in
-        // front when it opened (the file manager) is watched instead: another one coming forward closes it.
-        if !cx.global::<LookSettings>().look_focus_on_open {
-            let opener = rf_win::window::foreground();
-            cx.spawn_in(window, async move |this, cx| {
-                loop {
-                    cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
-                    let front = rf_win::window::foreground();
-                    if front == hwnd {
-                        // in front once: the activation observer above takes over
-                        return;
-                    }
-                    let gone = front != 0 && front != opener;
-                    let close = this
-                        .update(cx, |this, cx| gone && !this.pinned && cx.global::<LookSettings>().look_close_on_lost_focus)
-                        .unwrap_or(false);
-                    if this.upgrade().is_none() {
-                        return;
-                    }
-                    if close {
-                        let _ = cx.update(|window, _| window.remove_window());
-                        return;
-                    }
-                }
-            })
-            .detach();
-        }
         let title = file_title(&path);
         let mut v = Self {
             path,
@@ -293,6 +281,8 @@ impl LookWindow {
             _watch_task: None,
             focus,
             _hide: None,
+            focus_loss: FocusLoss::default(),
+            focus_watch: None,
             _loading: None,
             _load_abort: None,
             _subs: subs,
@@ -303,8 +293,40 @@ impl LookWindow {
         };
         let b = window.bounds();
         v.programmatic = (f32::from(b.size.width), f32::from(b.size.height));
+        // Until the preview first takes the keyboard, navigating in the opener still counts as
+        // viewing the preview (issue 235). Switching away from the opener starts the same timer.
+        if !cx.global::<LookSettings>().look_focus_on_open {
+            v.watch_focus_loss(Some(rf_win::window::foreground()), window, cx);
+        }
         v.apply(prepared, false, window, cx);
         v
+    }
+
+    fn watch_focus_loss(&mut self, opener: Option<isize>, window: &mut Window, cx: &mut Context<Self>) {
+        // The activation observer cancels this task on focus. Re-read the settings on each tick
+        // so changing the delay or disabling it also affects an already open preview.
+        let interval = if opener.is_some() { Duration::from_millis(250) } else { Duration::from_secs(1) };
+        self.focus_watch = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(interval).await;
+                let watching = this.update_in(cx, |v, window, cx| {
+                    let front = rf_win::window::foreground();
+                    if window.is_window_active() || (front != 0 && front == v.hwnd) {
+                        v.focus_loss = FocusLoss::default();
+                        return false;
+                    }
+                    let away = opener.is_none_or(|source| front != 0 && front != source);
+                    if v.focus_loss.due(Instant::now(), away, v.pinned, cx.global::<LookSettings>()) {
+                        window.remove_window();
+                        return false;
+                    }
+                    true
+                });
+                if !matches!(watching, Ok(true)) {
+                    break;
+                }
+            }
+        }));
     }
 
     /// Dosyayı yeniden okur ve gösterir. `resize`: yeni dosya, pencere içeriğe göre boyutlanır.
@@ -465,6 +487,7 @@ impl LookWindow {
     }
 
     pub(crate) fn set_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_loss = FocusLoss::default();
         self.path = path;
         self.other = None;
         // Another picture in the same window keeps the window as it is: stepping through a folder resized (and re-centred) it on every
@@ -474,6 +497,7 @@ impl LookWindow {
 
     /// Shows two files side by side; the next `set_path` goes back to one.
     pub(crate) fn set_pair(&mut self, left: PathBuf, right: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_loss = FocusLoss::default();
         self.path = left;
         self.other = Some(right);
         self.reload_viewer(true, window, cx);
@@ -936,7 +960,41 @@ impl Render for LookWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::{BAR_AWAY_LOOKS, BarAway, should_reload, size_changes};
+    use super::{BAR_AWAY_LOOKS, BarAway, Duration, FocusLoss, Instant, LookSettings, should_reload, size_changes};
+
+    #[test]
+    fn close_after_ten_continuous_minutes_away_unless_pinned() {
+        let mut loss = FocusLoss::default();
+        let settings = LookSettings::default();
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        assert!(!loss.due(at(0), true, false, &settings));
+        assert!(!loss.due(at(599), true, false, &settings));
+        assert!(!loss.due(at(600), false, false, &settings));
+        assert!(!loss.due(at(610), true, false, &settings));
+        assert!(!loss.due(at(1210), true, true, &settings));
+        assert!(!loss.due(at(1220), true, false, &settings));
+        assert!(!loss.due(at(1819), true, false, &settings));
+        assert!(loss.due(at(1820), true, false, &settings));
+    }
+
+    #[test]
+    fn live_delay_changes_off_and_immediate_close() {
+        let mut loss = FocusLoss::default();
+        let mut settings = LookSettings::default();
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        assert!(!loss.due(at(0), true, false, &settings));
+        settings.look_close_after_minutes = 2;
+        assert!(loss.due(at(120), true, false, &settings));
+        settings.look_close_after_minutes = 0;
+        assert!(!loss.due(at(1200), true, false, &settings));
+        settings.look_close_after_minutes = 1;
+        assert!(!loss.due(at(1201), true, false, &settings));
+        settings.look_close_on_lost_focus = true;
+        assert!(!loss.due(at(1202), true, true, &settings));
+        assert!(loss.due(at(1203), true, false, &settings));
+    }
 
     #[test]
     fn the_bar_goes_after_the_pointer_was_away_a_few_looks_in_a_row() {

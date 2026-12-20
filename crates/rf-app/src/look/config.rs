@@ -29,6 +29,8 @@ pub struct LookSettings {
     /// Boşluğu basılı tutup bırakınca kapan.
     pub look_hold_to_close: bool,
     pub look_close_on_lost_focus: bool,
+    /// Delay after losing focus. Zero disables the timer; the existing immediate-close switch takes priority.
+    pub look_close_after_minutes: u16,
     pub look_show_reload: bool,
     pub look_auto_reload: bool,
     pub look_focus_on_open: bool,
@@ -62,6 +64,7 @@ impl Default for LookSettings {
             look_show_in_taskbar: false,
             look_hold_to_close: true,
             look_close_on_lost_focus: false,
+            look_close_after_minutes: 10,
             look_show_reload: false,
             look_auto_reload: false,
             look_focus_on_open: false,
@@ -198,12 +201,14 @@ mod tests {
         let mut s = LookSettings::default();
         s.look_topmost = false;
         s.look_volume = 0.5;
+        s.look_close_after_minutes = 3;
         s.save_to(&p).unwrap();
         assert_eq!(LookSettings::load_from(&p), s);
         // eski/eksik/bilinmeyen alanlar: varsayılanla doldurulur, dosya bozuk sayılmaz
         std::fs::write(&p, "look_topmost = false\nbilinmeyen = 3\n").unwrap();
         let l = LookSettings::load_from(&p);
         assert!(!l.look_topmost && l.look_transition);
+        assert_eq!(l.look_close_after_minutes, 10);
         // dosya yok: varsayılan
         assert_eq!(LookSettings::load_from(&dir.join("yok.toml")), LookSettings::default());
         let _ = std::fs::remove_dir_all(&dir);

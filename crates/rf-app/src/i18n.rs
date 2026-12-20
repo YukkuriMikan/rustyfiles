@@ -310,6 +310,10 @@ fn table(i: u16) -> Option<&'static HashMap<u32, &'static str>> {
             .collect();
         // Keep fork-only labels out of the generated locale files. Prefer an upstream translation when available.
         if LOCALES[i as usize].0 == "ja-JP" {
+            translations.entry(key_id("Odak kaybından sonra otomatik kapatma (dakika)"))
+                .or_insert("フォーカスを失ってから自動で閉じるまで（分）");
+            translations.entry(key_id("Odak geri geldiğinde süre sıfırlanır. Sabitlenmiş pencereler açık kalır. Yukarıdaki seçenek açıksa pencere hemen kapanır."))
+                .or_insert("フォーカスが戻ると時間をリセットします。ピン留め中は閉じません。上の設定がオンの場合はすぐに閉じます。");
             translations.entry(key_id("Simge görünümünde öğenin boşluğuna sol tıklayarak seç")).or_insert("アイコン表示で項目内の余白を左クリックして選択");
             translations.entry(key_id("Simge veya adın yanındaki boşluğa tıklamak öğeyi seçer. Sürüklemek seçim kutusu çizer. Sağ tıklama değişmez."))
                 .or_insert("アイコンや名前の横の余白をクリックすると、その項目を選択します。ドラッグは範囲選択のままで、右クリックの動作も変わりません。");

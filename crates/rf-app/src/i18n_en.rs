@@ -1657,6 +1657,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Görev çubuğunda göster", "Show in the taskbar"),
     ("Açılınca pencereyi odakla", "Focus the window when it opens"),
     ("Kapalıyken klavye Explorer'da kalır: oklarla dosyalar arasında gezinilir", "When off, the keyboard stays in Explorer: arrow keys move between files"),
+    ("Odak kaybından sonra otomatik kapatma (dakika)", "Auto-close after losing focus (minutes)"),
+    ("Odak geri geldiğinde süre sıfırlanır. Sabitlenmiş pencereler açık kalır. Yukarıdaki seçenek açıksa pencere hemen kapanır.", "Returning to the preview resets the timer. Pinned previews stay open. The option above closes previews immediately."),
     ("Başka pencereye geçince kapat", "Close when another window is activated"),
     ("Sabitlenmiş pencereler açık kalır", "Pinned windows stay open"),
     ("Geçiş animasyonu", "Transition animation"),

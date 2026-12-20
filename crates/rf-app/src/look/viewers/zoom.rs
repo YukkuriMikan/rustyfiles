@@ -14,12 +14,13 @@ pub fn step(zoom: f32, fit: f32, notches: f32) -> f32 {
     let mut snaps = [fit, 1.0];
     snaps.sort_by(|a, b| if up { a.total_cmp(b) } else { b.total_cmp(a) });
     let target = snaps.into_iter().find(|s| *s > lo + 1e-6 && *s < hi - 1e-6).unwrap_or(next);
-    target.clamp(MIN.min(fit), MAX)
+    // A small image can fit above 300%. One wheel notch must not jump back to 300%.
+    target.clamp(MIN.min(fit), MAX.max(fit).max(zoom))
 }
 
-/// Sığdırma: resim alana sığar, küçük resim büyütülmez.
+/// Fit the whole image on the limiting axis, including when both dimensions can grow.
 pub fn fit_zoom(image: (f32, f32), area: (f32, f32)) -> f32 {
-    (area.0 / image.0.max(1.0)).min(area.1 / image.1.max(1.0)).min(1.0)
+    (area.0 / image.0.max(1.0)).min(area.1 / image.1.max(1.0))
 }
 
 /// Yakınlaştırma değişince imlecin altındaki resim noktası yerinde kalsın diye yeni konum.
@@ -68,9 +69,21 @@ mod tests {
     }
 
     #[test]
-    fn fit_never_upscales() {
-        assert_eq!(fit_zoom((100.0, 50.0), (800.0, 600.0)), 1.0);
+    fn fit_follows_both_axes_above_and_below_actual_size() {
+        assert_eq!(fit_zoom((100.0, 50.0), (800.0, 600.0)), 8.0);
+        assert_eq!(fit_zoom((100.0, 50.0), (800.0, 200.0)), 4.0);
+        assert_eq!(fit_zoom((50.0, 100.0), (800.0, 600.0)), 6.0);
+        assert_eq!(fit_zoom((100.0, 50.0), (100.0, 60.0)), 1.0);
         assert!((fit_zoom((4000.0, 2000.0), (800.0, 600.0)) - 0.2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn wheel_stays_continuous_above_the_manual_limit_even_after_resize() {
+        assert_eq!(step(8.0, 8.0, 1.0), 8.0);
+        assert!((step(8.0, 8.0, -1.0) - 8.0 / 1.1).abs() < 1e-6);
+        assert_eq!(step(7.5, 8.0, 1.0), 8.0);
+        assert!((step(7.0, 2.0, -1.0) - 7.0 / 1.1).abs() < 1e-6);
+        assert_eq!(step(1.05, 8.0, -1.0), 1.0);
     }
 
     #[test]
