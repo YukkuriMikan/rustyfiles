@@ -1595,6 +1595,29 @@ fn remapped_place(at: Option<(usize, Option<u32>)>, visible: &[u32]) -> Option<u
     Some(entry.and_then(|ei| visible.iter().position(|&i| i == ei)).unwrap_or_else(|| index.min(last)))
 }
 
+// A marquee can select items without ever setting the keyboard cursor. Take the neighbours
+// in display order before a watcher patch renumbers entries (#2130).
+fn selection_neighbours(visible: &[u32], selected: &HashSet<u32>, cursor: Option<usize>, gap: Option<usize>) -> Option<(Option<u32>, Option<u32>)> {
+    let at = if selected.is_empty() {
+        gap?.min(visible.len())
+    } else {
+        cursor.filter(|&c| visible.get(c).is_some_and(|i| selected.contains(i)))
+            .or_else(|| visible.iter().position(|i| selected.contains(i)))?
+    };
+    let before = visible[..at].iter().rev().copied().find(|i| !selected.contains(i));
+    let after = visible[at..].iter().copied().find(|i| !selected.contains(i));
+    Some((before, after))
+}
+
+fn step_from_gap(gap: usize, len: usize, delta: isize) -> Option<usize> {
+    let last = len.checked_sub(1)?;
+    match delta {
+        -1 => Some(gap.saturating_sub(1).min(last)),
+        1 => Some(gap.min(last)),
+        _ => None,
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum FilterEnter {
     SelectFirst,
@@ -1776,6 +1799,8 @@ pub struct FolderView {
     sortx: sort_ext::SortxState,
     cursor: Option<usize>,
     anchor: Option<usize>,
+    /// Insertion point of a selection that disappeared. The next arrow chooses its side once.
+    removal_gap: Option<usize>,
     /// The cursor was moved with Ctrl+arrows and no selection change has happened since: the focus outline may rest on an
     /// unselected item and `cursor_entry()` follows it (see `move_focus`). Cleared by every other selection change.
     focus_walk: bool,
@@ -2286,6 +2311,7 @@ impl FolderView {
             sortx: Default::default(),
             cursor: None,
             anchor: None,
+            removal_gap: None,
             focus_walk: false,
             parent_focus: false,
             parent_row_h: px(0.),
@@ -2729,6 +2755,7 @@ impl FolderView {
             self.selected.clear();
         }
         self.cursor = None;
+        self.removal_gap = None;
         self.focus_walk = false;
         self.parent_focus = true;
         cx.notify();
@@ -3733,6 +3760,7 @@ impl FolderView {
             self.selected.clear();
             self.cursor = None;
             self.anchor = None;
+            self.removal_gap = None;
             self.focus_walk = false;
             self.error = None;
             self.load_ms = None;
@@ -4579,6 +4607,14 @@ impl FolderView {
             self.selected.iter().map(|&i| self.entries[i as usize].name.clone()).collect();
         let cursor_name = self.cursor.and_then(|c| self.visible.get(c)).map(|&i| self.entries[i as usize].name.clone());
         let anchor_name = self.anchor.and_then(|a| self.visible.get(a)).map(|&i| self.entries[i as usize].name.clone());
+        let (old_cursor, old_anchor) = (self.cursor, self.anchor);
+        let neighbours = if self.tc_on || self.photos() || self.renaming.is_some() {
+            None
+        } else {
+            let name = |i: u32| self.entries[i as usize].name.clone();
+            selection_neighbours(&self.visible, &self.selected, self.cursor, self.removal_gap)
+                .map(|(before, after)| (before.map(name), after.map(name)))
+        };
         let renaming_name = self.renaming.as_ref().map(|(i, _)| self.entries[*i as usize].name.clone());
         // (a grouping by a property keeps each file's group by name until the groups are made again)
         self.props_before_swap();
@@ -4625,14 +4661,22 @@ impl FolderView {
             );
         }
         // the cursor's file renamed or deleted in the background: keep the place, not lose it
-        let old_cursor = self.cursor;
         self.cursor = cursor_name
             .and_then(|n| self.visible.iter().position(|&i| self.entries[i as usize].name == n))
             .or_else(|| old_cursor.filter(|_| !self.visible.is_empty()).map(|c| c.min(self.visible.len() - 1)));
-        let old_anchor = self.anchor;
         self.anchor = anchor_name
             .and_then(|n| self.visible.iter().position(|&i| self.entries[i as usize].name == n))
             .or_else(|| old_anchor.filter(|_| !self.visible.is_empty()).map(|a| a.min(self.visible.len() - 1)));
+        // A cancelled or partial deletion leaves a selection. Only a real disappearance
+        // creates a gap. Follow its surviving neighbours across further watcher updates.
+        if self.selected.is_empty() && !self.visible.is_empty() && let Some((before, after)) = neighbours {
+            let locate = |name: Arc<str>| self.visible.iter().position(|&i| self.entries[i as usize].name == name);
+            self.removal_gap = after.and_then(locate).or_else(|| before.and_then(locate).map(|i| i + 1));
+            if let Some(gap) = self.removal_gap {
+                self.cursor = Some(gap.min(self.visible.len() - 1));
+                self.anchor = self.cursor;
+            }
+        }
         if let Some(n) = renaming_name {
             match self.entries.iter().position(|e| e.name == n) {
                 Some(i) => {
@@ -4857,6 +4901,7 @@ impl FolderView {
     }
 
     fn install_view(&mut self, view: View) {
+        self.removal_gap = None;
         // (installed only when it matches the current entries: see try_install_view)
         let cursor_at = self.cursor.map(|c| (c, self.visible.get(c).copied()));
         let anchor_at = self.anchor.map(|a| (a, self.visible.get(a).copied()));
@@ -5524,6 +5569,7 @@ impl FolderView {
     }
 
     fn select_only(&mut self, vi: usize) {
+        self.removal_gap = None;
         self.selected.clear();
         self.focus_walk = false;
         if let Some(&ei) = self.visible.get(vi) {
@@ -5613,6 +5659,12 @@ impl FolderView {
     /// The visible index a move of `delta` lands on (the grouped Grid's vertical step included).
     fn next_index(&mut self, delta: isize) -> Option<usize> {
         let last = self.visible.len().checked_sub(1)? as isize;
+        if let Some(gap) = self.removal_gap.take()
+            && self.selected.is_empty() && !self.tc_on
+            && let Some(next) = step_from_gap(gap, self.visible.len(), delta)
+        {
+            return Some(next);
+        }
         Some(match self.cursor {
             None => {
                 // (Home / End come as extreme deltas: with nothing focused yet they still go to the first / last item)
@@ -6967,6 +7019,7 @@ impl FolderView {
     }
 
     fn on_row_mouse_down(&mut self, vi: usize, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.removal_gap = None;
         cx.stop_propagation();
         crate::hover_tip::press(cx);
         // (a press on an item of a window that is not in front leaves it there until the press is not a drag: issue 169)
@@ -7562,6 +7615,7 @@ impl FolderView {
     }
 
     fn begin_marquee(&mut self, ev: &MouseDownEvent) {
+        self.removal_gap = None;
         if self.error.is_some() {
             return;
         }
@@ -8860,6 +8914,7 @@ impl FolderView {
     }
 
     fn on_background_right_down(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.removal_gap = None;
         cx.stop_propagation();
         crate::hover_tip::press(cx);
         self.hover_pick = None;
@@ -13392,6 +13447,7 @@ impl Render for FolderView {
                 }
                 ViewMode::Grid => this.key_move(-this.side_step(), cx),
                 ViewMode::Columns => this.up(cx),
+                ViewMode::Details if this.removal_gap.is_some() && this.selected.is_empty() => this.key_move(-1, cx),
                 ViewMode::Details => {}
             }))
             .on_action(cx.listener(|this, _: &SelectRight, _, cx| match this.view_mode {
@@ -13400,6 +13456,7 @@ impl Render for FolderView {
                     this.home_arrow(HomeMove::Right, cx);
                 }
                 ViewMode::Grid => this.key_move(this.side_step(), cx),
+                ViewMode::Details if this.removal_gap.is_some() && this.selected.is_empty() => this.key_move(1, cx),
                 ViewMode::Columns => {
                     if let Some(ei) = this.cursor_entry().filter(|&ei| this.entries[ei as usize].is_dir()) {
                         this.open_entry(ei, cx);
@@ -14210,7 +14267,33 @@ mod filter_enter_tests {
 mod extend_selection_tests {
     use std::collections::HashSet;
 
-    use super::{add_between, extend_range, remapped_place, select_between};
+    use super::{add_between, extend_range, remapped_place, select_between, selection_neighbours, step_from_gap};
+
+    #[test]
+    fn a_removed_selection_keeps_its_neighbours_even_without_a_keyboard_cursor() {
+        let visible = [9, 2, 7, 4, 0, 1];
+        let selected = HashSet::from([7, 4]);
+        for cursor in [None, Some(2), Some(3), Some(5)] {
+            assert_eq!(selection_neighbours(&visible, &selected, cursor, None), Some((Some(2), Some(0))));
+        }
+        // A second refresh can arrive before the first arrow.
+        let kept = [9, 2, 0, 1];
+        assert_eq!(selection_neighbours(&kept, &HashSet::new(), None, Some(2)), Some((Some(2), Some(0))));
+        assert_eq!(selection_neighbours(&kept, &HashSet::new(), Some(2), None), None);
+        assert_eq!(selection_neighbours(&visible, &HashSet::from([9, 4]), Some(3), None), Some((Some(7), Some(0))));
+    }
+
+    #[test]
+    fn the_first_arrow_after_removal_picks_the_adjacent_item_without_wrapping() {
+        assert_eq!(step_from_gap(2, 4, -1), Some(1));
+        assert_eq!(step_from_gap(2, 4, 1), Some(2));
+        assert_eq!(step_from_gap(2, 4, 7), None);
+        for delta in [-1, 1] {
+            assert_eq!(step_from_gap(0, 4, delta), Some(0));
+            assert_eq!(step_from_gap(4, 4, delta), Some(3));
+            assert_eq!(step_from_gap(0, 0, delta), None);
+        }
+    }
 
     #[test]
     fn ctrl_shift_adds_a_second_run_to_the_first() {
