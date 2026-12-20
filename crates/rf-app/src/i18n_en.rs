@@ -1315,6 +1315,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Ayrıntılar ve Izgara görünümünde. Çift tıklamak ya da üzerindeyken Enter üst klasöre çıkar; seçilmez, sayılmaz, sürüklenmez.", "In the Details and Grid views. A double-click, or Enter while it has the keyboard, goes up a folder; it is never selected, counted or dragged."),
     ("Satırın boş yerinden seçim kutusu başlat", "Start a selection box from a row's empty space"),
     ("Ayrıntılar görünümünde yalnızca ad ve simgeyle seç", "Select only by name or icon in Details view"),
+    ("Sağ tıklama için en az ad genişliği (karakter)", "Minimum name width for right-clicks (characters)"),
+    ("Ayrıntılar ve simge görünümünde kısa adların sağ tıklama alanını genişletir. Kapalıyken adın kendi genişliği kullanılır.", "Extends the right-click area of short names in Details and Icons views. Turn off to use the actual name width."),
     ("Satırın geri kalanı boş alan gibi davranır. Seçim kutusu yalnızca ada veya simgeye değdiğinde öğeyi seçer.", "The rest of the row acts as empty space. A selection box must touch the name or icon to select the item."),
     ("Ayrıntılar ve Sütunlar görünümünde. Kapalıyken öğe, satırının neresinden tutulursa tutulsun sürüklenir.", "In the Details and Columns views. Off: an item is dragged from anywhere on its row."),
     ("Yukarı çıkınca önceki klasörü seç", "Select the previous folder when going up"),

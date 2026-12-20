@@ -1601,6 +1601,8 @@ pub struct Settings {
     /// the item is dragged from anywhere on its row, as before 0.9.9 (asked for on Discord, 2026-11-24: "It feels off").
     pub row_selection_box: bool,
     pub details_name_only: bool,
+    /// Minimum right-click width of a name, in digit advances. Zero keeps the original label hit area.
+    pub right_click_name_chars: u8,
     pub select_previous_on_up: bool,
     pub decimal_sizes: bool,
     /// With binary sizes: KiB, MiB, GiB instead of Explorer's KB, MB, GB (a request on Discord, 2026-11-23).
@@ -2208,6 +2210,8 @@ impl SidebarRecyclePlace {
     }
 }
 
+pub(crate) const MAX_RIGHT_CLICK_CHARS: u8 = 24;
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -2453,6 +2457,7 @@ impl Default for Settings {
             parent_row: false,
             row_selection_box: true,
             details_name_only: false,
+            right_click_name_chars: 11,
             select_previous_on_up: true,
             decimal_sizes: false,
             binary_prefixes: false,

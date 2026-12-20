@@ -203,7 +203,7 @@ const FIELD_NAMES: &[&str] = &[
     "rename_several_in_place", "select_on_hover", "tabs_fit_names", "list_columns_first", 
     "list_item_width", "ctrl_wheel_layouts", "ctrl_wheel_scrolls", "pinch_zoom", "recent_arrivals", "tab_shows_path", 
     "catch_explorer_windows", "theme_folder", "tab_terminal_button", "type_to_filter", 
-    "filter_arrow_navigation", "type_to_search", "double_click_up", "parent_row", "row_selection_box",
+    "filter_arrow_navigation", "type_to_search", "double_click_up", "parent_row", "right_click_name_chars", "row_selection_box",
     "select_previous_on_up", "decimal_sizes", "binary_prefixes", "calculate_folder_sizes", 
     "preview_folder_size_on_request", "folder_sizes_on_network", "folder_sizes_everything", 
     "duplicates_min_mb", "folder_size_on_disk", "fast_file_ops", "copy_disk_kinds", "fast_recycle", 
@@ -264,7 +264,7 @@ const FIELDS_ON: &[(Sub, &[&str])] = &[
     (Sub::TwinPane, &["dual_pane_close", "dual_pane_new_tabs", "dual_pane_paths", "pane_nav_buttons", "dual_pane_split", "dual_pane_tab_card", "dual_pane_tab_titles", "dual_pane_vertical", "reveal_single_pane"]),
     (Sub::FilesView, &["alternating_rows", "columns", "compact_items", "files_first", "heatmap", "hide_shortcut_arrows", "hide_shortcut_extensions", "list_columns_first", "list_item_width", "list_thumbnails", "parent_row", "show_checkboxes", "show_dot_files", "show_extensions", "show_hidden", "show_overlays", "show_system_files", "show_thumbnails", "thumb_app_badge", "tile_name_lines", "tile_size_line", "video_badge", "video_badge_corner", "windows_placeholder_icons", "windows_preview_icons"]),
     (Sub::FilesLayout, &["columns", "ctrl_wheel_layouts", "ctrl_wheel_scrolls", "pinch_zoom", "default_grid_size", "default_group", "default_row_size", "default_sort", "default_sort_desc", "default_sort_then", "default_view", "files_first", "folders_first", "list_columns_first", "list_item_width", "sync_layout"]),
-    (Sub::FilesBehaviour, &["address_commands", "address_real_names", "backspace_to_parent", "double_click_up", "filter_arrow_navigation", "item_hover_details", "open_folders_in_new_tab", "row_selection_box", "select_on_hover", "select_previous_on_up", "show_hidden", "single_click", "tc_keys", "tc_confirm_ops", "this_pc_opens_home", "type_to_filter", "type_to_search"]),
+    (Sub::FilesBehaviour, &["address_commands", "address_real_names", "backspace_to_parent", "double_click_up", "filter_arrow_navigation", "item_hover_details", "open_folders_in_new_tab", "right_click_name_chars", "row_selection_box", "select_on_hover", "select_previous_on_up", "show_hidden", "single_click", "tc_keys", "tc_confirm_ops", "this_pc_opens_home", "type_to_filter", "type_to_search"]),
     (Sub::FilesDelete, &["confirm_delete", "delete_to_bin", "fast_recycle", "fix_name_characters", "rename_several_in_place", "warn_extension_change"]),
     (Sub::FilesCopy, &["copy_disk_kinds", "copy_speed_limit", "copy_verify", "fast_file_ops", "plain_drag", "spring_folders", "wsl_drop_zone"]),
     (Sub::FilesArchives, &["archives_open_in", "browse_archives", "convert_defaults", "extract_taken", "open_after_extract", "quick_compress", "quick_extract"]),
@@ -303,6 +303,18 @@ const FIELDS_ON: &[(Sub, &[&str])] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn right_click_width_defaults_to_eleven_and_can_be_disabled_and_reset() {
+        let mut s: Settings = toml::from_str("row_selection_box = true").unwrap();
+        assert_eq!(s.right_click_name_chars, 11);
+        s.right_click_name_chars = 0;
+        let saved = toml::to_string(&s).unwrap();
+        let mut loaded: Settings = toml::from_str(&saved).unwrap();
+        assert_eq!(loaded.right_click_name_chars, 0);
+        reset_fields(&mut loaded, Sub::FilesBehaviour);
+        assert_eq!(loaded.right_click_name_chars, 11);
+    }
 
     /// Every field is accounted for exactly as named: on a page, kept always, kept private, or reset-all only. A new field of
     /// `Settings` fails here until it is put in one of the lists (and, where it belongs, on its page).

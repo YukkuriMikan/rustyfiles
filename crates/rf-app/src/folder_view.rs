@@ -840,12 +840,41 @@ fn group_id(g: GroupBy, e: &Entry, ctx: &DayCtx, table: &mut GroupTable) -> u32 
 struct NameTargets {
     icon: Option<Bounds<Pixels>>,
     label: Option<Bounds<Pixels>>,
+    size_line: Option<Bounds<Pixels>>,
 }
 
 impl NameTargets {
     fn touches(&self, area: Bounds<Pixels>) -> bool {
-        self.icon.is_some_and(|b| b.intersects(&area)) || self.label.is_some_and(|b| b.intersects(&area))
+        [self.icon, self.label, self.size_line].into_iter().flatten().any(|b| b.intersects(&area))
     }
+
+    // Only the right button gets an extended target. Its parent clips it to the name column or tile (#2553).
+    fn extended_label(&self, at: Point<Pixels>, minimum: Pixels, centered: bool) -> bool {
+        let Some(label) = self.label else { return false };
+        let extra = (minimum - label.size.width).max(px(0.));
+        let left = label.origin.x - if centered { extra / 2. } else { px(0.) };
+        // The Details spacer spans the whole row. In a tile keep the gap between picture and text free.
+        (!centered || (at.y >= label.top() && at.y < label.bottom()))
+            && at.x >= left && at.x < left + label.size.width + extra
+    }
+}
+
+#[derive(Clone, Copy)]
+enum NamePart {
+    Icon,
+    Picture(Pixels, Pixels),
+    Label,
+    SizeLine,
+}
+
+fn right_click_name_width(window: &Window, cx: &App) -> Pixels {
+    let count = cx.global::<crate::settings::Settings>().right_click_name_chars.min(crate::settings::MAX_RIGHT_CLICK_CHARS);
+    if count == 0 {
+        return px(0.);
+    }
+    let digits: SharedString = "0".repeat(count as usize).into();
+    let run = window.text_style().to_run(digits.len());
+    window.text_system().shape_line(digits, crate::settings::list_text_px(window), &[run], None).width
 }
 
 struct Marquee {
@@ -6257,6 +6286,10 @@ impl FolderView {
     }
 
     fn render_grid_rows(&mut self, range: std::ops::Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        // Retain measured tiles while the selection box scrolls past them, as in Details (#2784).
+        if self.marquee.is_none() {
+            self.name_targets.clear();
+        }
         let hover_select = cx.global::<crate::settings::Settings>().select_on_hover;
         let alternating = cx.global::<crate::settings::Settings>().alternating_rows;
         let p = Palette::for_window(window);
@@ -6488,6 +6521,14 @@ impl FolderView {
         let visual = download_marked(link_marked(visual, visual_px, e.link, overlay), self.part_frac(ei));
         let rename_input = self.renaming.as_ref().filter(|(i, _)| *i == ei).map(|(_, inp)| inp.clone());
         let renaming_here = rename_input.is_some();
+        let tile = self.grid_style == GridStyle::Tiles && !renaming_here;
+        let label_box = |d: Div| {
+            if tile {
+                Self::track_name_part(d.max_w_full(), ei, NamePart::Label, cx)
+            } else {
+                d.w_full()
+            }
+        };
         let label: AnyElement = match rename_input {
             // Auto-growing multi-line rename box in Grid Tiles (issue 1700): floats over the bottom of the tile
             // (and any row below) without shifting neighbouring tiles.
@@ -6571,8 +6612,7 @@ impl FolderView {
                 .into_any_element(),
             // a right-to-left name is split into its two lines here (issue 115: wrapped by GPUI, a long Persian name came out one
             // letter per line)
-            None if crate::rtl::has_rtl(&e.name) => div()
-                .w_full()
+            None if crate::rtl::has_rtl(&e.name) => label_box(div())
                 .text_size(list_text)
                 .line_height(px(self.name_line))
                 .text_center()
@@ -6582,8 +6622,7 @@ impl FolderView {
                     div().w_full().whitespace_nowrap().overflow_hidden().text_ellipsis().child(crate::rtl::display_text(&line))
                 }))
                 .into_any_element(),
-            None => div()
-                .w_full()
+            None => label_box(div())
                 .text_size(list_text)
                 .line_height(px(self.name_line))
                 .text_center()
@@ -6610,7 +6649,8 @@ impl FolderView {
         let size_line = (style == GridStyle::Tiles && !renaming_here && crate::settings::tile_size_line())
             .then(|| if e.is_dir() { card_dir_size.clone() } else { Some(format::size(e.size)) })
             .flatten()
-            .map(|s| div().w_full().text_xs().line_height(px(self.name_line)).text_center().text_color(p.text_tertiary).whitespace_nowrap().child(s));
+            .map(|s| div().map(|d| if tile { Self::track_name_part(d.max_w_full(), ei, NamePart::SizeLine, cx) } else { d.w_full() })
+                .text_xs().line_height(px(self.name_line)).text_center().text_color(p.text_tertiary).whitespace_nowrap().child(s));
         let name_text = crate::rtl::display_text(&self.row_label(e, ext_display, renamed.as_ref()));
         // the mark of a compared split tab (Shift+F2) in the cell's own space, beside the name: in a corner it covered the name or
         // the picture (issue 1889). Only a Photos picture, which fills its whole cell, keeps it in the corner (see `finish_cell`).
@@ -6629,6 +6669,10 @@ impl FolderView {
         let list_check = (show_checkboxes && style == GridStyle::List).then(|| self.selection_check(vi, selected, "cellgrp", &p, cx));
         let corner_check = (show_checkboxes && !renaming_here && style != GridStyle::List).then(|| self.selection_check(vi, selected, "cellgrp", &p, cx));
         // (the rename box replaces the name line; the picture stays where it was: it was an empty box, discussion 610)
+        let picture_box = |size| {
+            let d = div().size(size).relative().flex().items_center().justify_center();
+            if tile { Self::track_name_part(d, ei, NamePart::Picture(pic.0, pic.1), cx) } else { d }
+        };
         let base = if style != GridStyle::Tiles && renaming_here {
             // the rename box replaces the name line
             let inp = self.renaming.as_ref().map(|(_, i)| i.clone()).unwrap();
@@ -6676,14 +6720,14 @@ impl FolderView {
             match style {
             // (compact: the 4 px around the picture, the gap under it and half the cell's padding go, see COMPACT_TILE_SAVE)
             GridStyle::Tiles if crate::settings::compact_items() => {
-                v_flex().px_1().py(px(2.)).items_center().child(div().size(visual_px).relative().flex().items_center().justify_center().child(visual).when_some(tag_dot, |d, c| d.child(crate::tags::corner_dot(c, p.card_bg)))).child(beside_name(label, mark)).children(size_line)
+                v_flex().px_1().py(px(2.)).items_center().child(picture_box(visual_px).child(visual).when_some(tag_dot, |d, c| d.child(crate::tags::corner_dot(c, p.card_bg)))).child(beside_name(label, mark)).children(size_line)
             }
             // (Photos has no tile of this kind: its pictures are `photo_cell`s, what is not a picture is drawn as Tiles)
             GridStyle::Tiles | GridStyle::Photos => v_flex()
                 .p_1()
                 .gap_1()
                 .items_center()
-                .child(div().size(visual_px + px(4.)).relative().flex().items_center().justify_center().child(visual).when_some(tag_dot, |d, c| d.child(crate::tags::corner_dot(c, p.card_bg))))
+                .child(picture_box(visual_px + px(4.)).child(visual).when_some(tag_dot, |d, c| d.child(crate::tags::corner_dot(c, p.card_bg))))
                 .child(beside_name(label, mark))
                 .children(size_line),
             GridStyle::Cards => h_flex()
@@ -6810,6 +6854,7 @@ impl FolderView {
     #[allow(clippy::too_many_arguments)]
     fn finish_cell(&self, base: Div, vi: usize, ei: u32, part: Option<usize>, g: &GridCellCtx, corner_check: Option<Stateful<Div>>, mark_in_corner: bool, renaming_here: bool, a11y: (String, Option<String>), cx: &mut Context<Self>) -> Stateful<Div> {
         let GridCellCtx { hover_select, p, tile_w, row_h, hover, .. } = *g;
+        let tile = self.grid_style == GridStyle::Tiles && !renaming_here;
         let e = &self.entries[ei as usize];
         let selected = self.selected.contains(&ei);
         let is_cursor = self.cursor == Some(vi);
@@ -6844,14 +6889,38 @@ impl FolderView {
             .when(!selected && part.is_some() && self.grid_hover.is_some_and(|(h, _)| h == vi), |d| d.bg(hover))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.on_row_mouse_down(vi, ev, window, cx)),
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    if tile && !this.hits_name(ei, ev.position) {
+                        // Bubble to the list's background handler, which also starts a Ctrl/Shift selection box.
+                        this.name_hit = false;
+                        this.hover_pick = None;
+                        this.slow_click = None;
+                        this.drag_origin = None;
+                        return;
+                    }
+                    this.on_row_mouse_down(vi, ev, window, cx);
+                }),
             )
-            .on_mouse_up(MouseButton::Left, cx.listener(move |this, ev: &MouseUpEvent, _, cx| this.on_row_mouse_up(vi, ev, cx)))
+            .on_mouse_up(MouseButton::Left, cx.listener(move |this, ev: &MouseUpEvent, _, cx| {
+                if !tile || this.hits_name(ei, ev.position) {
+                    this.on_row_mouse_up(vi, ev, cx);
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.on_row_right_down(vi, ev.position, window, cx)),
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    if !tile || this.hits_name(ei, ev.position) || this.name_targets.get(&ei).is_some_and(|t| {
+                        t.extended_label(this.content_point(ev.position), right_click_name_width(window, cx), true)
+                    }) {
+                        this.on_row_right_down(vi, ev.position, window, cx);
+                    }
+                }),
             )
-            .on_mouse_down(MouseButton::Middle, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.middle_open(vi, ev.modifiers.shift, ev.position, cx)))
+            .on_mouse_down(MouseButton::Middle, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                if !tile || this.hits_name(ei, ev.position) {
+                    this.middle_open(vi, ev.modifiers.shift, ev.position, cx);
+                }
+            }))
             .when_some(self.path_of(ei), |d, path| file_drop_target(d, path, e.is_dir(), &p, Some(cx.entity().downgrade())))
             // Settings → "Select files and folders on hover"; in a sliced row the tile's fill follows the whole tile.
             .on_hover(cx.listener(move |this, on: &bool, window, cx| {
@@ -7603,6 +7672,7 @@ impl FolderView {
                 }
                 ViewMode::Grid => {
                     let (pt, pl) = (8.0, 6.0);
+                    let area = Bounds::from_corners(point(px(x0), px(y0)), point(px(x1), px(y1)));
                     let cw = f32::from(self.grid_tile_w() + GRID_GAP);
                     let rh = f32::from(self.grid_row_h());
                     let cols = self.grid_cols.max(1);
@@ -7642,7 +7712,9 @@ impl FolderView {
                             if let Some(GridUnit::Tiles { start, len, .. }) = units.0.get(u) {
                                 for c in c0..=c1.min(len - 1) {
                                     if let Some(&ei) = self.visible.get(start + c) {
-                                        sel.insert(ei);
+                                        if self.grid_style != GridStyle::Tiles || self.name_targets.get(&ei).is_some_and(|t| t.touches(area)) {
+                                            sel.insert(ei);
+                                        }
                                     }
                                 }
                             }
@@ -7656,7 +7728,10 @@ impl FolderView {
                             for c in c0..=c1 {
                                 let vi = r * cols + c;
                                 if vi < n {
-                                    sel.insert(self.visible[vi]);
+                                    let ei = self.visible[vi];
+                                    if self.grid_style != GridStyle::Tiles || self.name_targets.get(&ei).is_some_and(|t| t.touches(area)) {
+                                        sel.insert(ei);
+                                    }
                                 }
                             }
                         }
@@ -9758,15 +9833,31 @@ impl FolderView {
     }
 
     // Use the clipped label and icon as laid out, including font, scaling and hidden extensions (#2784).
-    fn name_target(d: Div, vi: usize, ei: u32, icon: bool, hover: bool, hand: bool, cx: &Context<Self>) -> AnyElement {
+    fn track_name_part(d: Div, ei: u32, part: NamePart, cx: &Context<Self>) -> Div {
         let view = cx.entity();
         d.relative().child(canvas(move |mut bounds, _, cx| {
             view.update(cx, |this, _| {
                 bounds.origin = this.content_point(bounds.origin);
                 let targets = this.name_targets.entry(ei).or_default();
-                if icon { targets.icon = Some(bounds); } else { targets.label = Some(bounds); }
+                match part {
+                    NamePart::Icon => targets.icon = Some(bounds),
+                    NamePart::Picture(w, h) => {
+                        // The image is fitted and centered inside a square. The letterbox is background.
+                        bounds.origin.x += (bounds.size.width - w) / 2.;
+                        bounds.origin.y += (bounds.size.height - h) / 2.;
+                        bounds.size.width = w;
+                        bounds.size.height = h;
+                        targets.icon = Some(bounds);
+                    }
+                    NamePart::Label => targets.label = Some(bounds),
+                    NamePart::SizeLine => targets.size_line = Some(bounds),
+                }
             });
         }, |_, _, _, _| {}).absolute().inset_0().size_full())
+    }
+
+    fn name_target(d: Div, vi: usize, ei: u32, icon: bool, hover: bool, hand: bool, cx: &Context<Self>) -> AnyElement {
+        Self::track_name_part(d, ei, if icon { NamePart::Icon } else { NamePart::Label }, cx)
         .id((if icon { "details-icon" } else { "details-label" }, vi))
         .when(hand, |d| d.cursor_pointer())
         .when(hover, |d| d.on_hover(cx.listener(move |this, on: &bool, _, cx| this.hover_row(vi, *on, cx))))
@@ -9801,6 +9892,7 @@ impl FolderView {
         let checkboxes = prefs.show_checkboxes;
         let hover_select = prefs.select_on_hover;
         let names_only = prefs.details_name_only;
+        let extend_names = !names_only && prefs.right_click_name_chars > 0;
         // Keep rows that scrolled out of view until the selection box is released (#2784).
         if self.marquee.is_none() {
             self.name_targets.clear();
@@ -10086,6 +10178,8 @@ impl FolderView {
                         .child(name.clone());
                     let plain = if names_only {
                         Self::name_target(plain, vi, ei, false, hover_select, hand, cx)
+                    } else if extend_names {
+                        Self::track_name_part(plain, ei, NamePart::Label, cx).into_any_element()
                     } else { plain.into_any_element() };
                     if arriving.iter().any(|n| n.eq_ignore_ascii_case(&e.name)) {
                         // still being written into: an arrow that breathes beside the name, until the transfer is over
@@ -10211,7 +10305,7 @@ impl FolderView {
                         .children(compare_marks.as_ref().and_then(|m| self.compare_mark_of(m, ei)).map(|m| compare::badge(m, vi)))
                         // (not while the rename box is there: it took half the column with the box, which then showed only part
                         // of the name and scrolled it, issue 449)
-                        // Right-clicking the blank space to the right of the name opens the folder's background menu, like File Explorer (issue 2553).
+                        // Keep the background menu beyond the minimum target. Inside it the row handles the press and drag (#2553).
                         .when(!renaming_row, |d| {
                             d.child(
                                 div()
@@ -10219,7 +10313,14 @@ impl FolderView {
                                     .h_full()
                                     .on_mouse_down(
                                         MouseButton::Right,
-                                        cx.listener(|this, ev: &MouseDownEvent, window, cx| this.on_background_right_down(ev.position, window, cx)),
+                                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                            if extend_names && this.name_targets.get(&ei).is_some_and(|t| {
+                                                t.extended_label(this.content_point(ev.position), right_click_name_width(window, cx), false)
+                                            }) {
+                                                return;
+                                            }
+                                            this.on_background_right_down(ev.position, window, cx);
+                                        }),
                                     ),
                             )
                         })
@@ -13970,12 +14071,48 @@ mod row_press_tests {
     fn details_box_must_reach_the_icon_or_the_visible_label() {
         use super::{Bounds, NameTargets, point, px};
         let rect = |x, y, r, b| Bounds::from_corners(point(px(x), px(y)), point(px(r), px(b)));
-        let targets = NameTargets { icon: Some(rect(18., 7., 34., 23.)), label: Some(rect(42., 5., 93., 25.)) };
+        let targets = NameTargets { icon: Some(rect(18., 7., 34., 23.)), label: Some(rect(42., 5., 93., 25.)), ..Default::default() };
         assert!(targets.touches(rect(20., 10., 20., 10.)));
         assert!(targets.touches(rect(92., 0., 120., 90.)));
         assert!(!targets.touches(rect(35., 0., 41., 90.)));
         assert!(!targets.touches(rect(94., 0., 400., 90.)));
         assert!(!targets.touches(rect(0., 0., 400., 4.)));
+    }
+
+    #[test]
+    fn a_short_name_gets_a_minimum_right_click_width_without_widening_marquee_hits() {
+        use super::{Bounds, NameTargets, point, px};
+        let at = |x, y| point(px(x), px(y));
+        let label = Bounds::from_corners(at(50., 104.), at(66., 120.));
+        let targets = NameTargets { label: Some(label), ..Default::default() };
+        let minimum = px(11. * 7.);
+        assert!(targets.extended_label(at(126., 111.), minimum, false));
+        assert!(!targets.extended_label(at(127., 111.), minimum, false));
+        assert!(!targets.extended_label(at(49., 111.), minimum, false));
+        assert!(!targets.extended_label(at(80., 111.), px(0.), false));
+        assert!(targets.extended_label(at(65., 111.), px(7.), false));
+        assert!(targets.extended_label(at(20., 111.), minimum, true));
+        assert!(targets.extended_label(at(96., 111.), minimum, true));
+        assert!(!targets.extended_label(at(97., 111.), minimum, true));
+        assert!(!targets.extended_label(at(80., 102.), minimum, true));
+        assert!(!targets.touches(Bounds::from_corners(at(75., 105.), at(90., 119.))));
+    }
+
+    #[test]
+    fn a_selection_box_can_start_in_tile_padding_without_selecting_the_tile() {
+        use super::{Bounds, NameTargets, point, px};
+        let rect = |x, y, r, b| Bounds::from_corners(point(px(x), px(y)), point(px(r), px(b)));
+        let targets = NameTargets {
+            icon: Some(rect(14., 6., 110., 102.)),
+            label: Some(rect(54., 108., 70., 126.)),
+            size_line: Some(rect(45., 126., 79., 141.)),
+        };
+        assert!(!targets.touches(rect(112., 12., 180., 76.)));
+        assert!(!targets.touches(rect(4., 103., 180., 107.)));
+        assert!(!targets.touches(rect(80., 112., 123., 144.)));
+        assert!(targets.touches(rect(109., 48., 135., 74.)));
+        assert!(targets.touches(rect(69., 108., 90., 121.)));
+        assert!(targets.touches(rect(65., 128., 84., 144.)));
     }
 
     use super::{ViewMode, row_press_band};

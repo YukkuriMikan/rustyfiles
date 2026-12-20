@@ -305,9 +305,16 @@ fn table(i: u16) -> Option<&'static HashMap<u32, &'static str>> {
             log::warn!("i18n: {} unreadable: {e}", LOCALES[i as usize].0);
             HashMap::new()
         });
-        raw.into_iter()
+        let mut translations: HashMap<u32, &'static str> = raw.into_iter()
             .filter_map(|(k, v)| Some((u32::from_str_radix(&k, 16).ok()?, &*Box::leak(v.into_boxed_str()))))
-            .collect()
+            .collect();
+        // Keep fork-only labels out of the generated locale files. Prefer an upstream translation when available.
+        if LOCALES[i as usize].0 == "ja-JP" {
+            translations.entry(key_id("Sağ tıklama için en az ad genişliği (karakter)")).or_insert("名前の右クリック最小幅（文字数）");
+            translations.entry(key_id("Ayrıntılar ve simge görünümünde kısa adların sağ tıklama alanını genişletir. Kapalıyken adın kendi genişliği kullanılır."))
+                .or_insert("詳細表示とアイコン表示で、短い名前を右クリックできる範囲を広げます。オフにすると元の幅に戻ります。");
+        }
+        translations
     }))
 }
 
