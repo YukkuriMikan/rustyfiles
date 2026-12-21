@@ -563,6 +563,23 @@ pub fn on_primary() -> bool {
     on_monitor(m.rect)
 }
 
+/// Whether the window in front is a full screen application on its own monitor (issue 4248). The HyperSearch
+/// hotkey asks this so it stays closed over a game on any monitor and not only the primary one. The decision
+/// is the same one the dock uses so a maximised window and a screenshot overlay never count.
+pub fn foreground_is_fullscreen() -> bool {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint};
+    let Some(fg) = foreground() else { return false };
+    let center = POINT { x: fg.rect.left + fg.rect.width() / 2, y: fg.rect.top + fg.rect.height() / 2 };
+    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    // SAFETY: a plain read of the monitor rectangle. A monitor that went meanwhile answers false.
+    if !unsafe { GetMonitorInfoW(MonitorFromPoint(center, MONITOR_DEFAULTTONEAREST), &mut mi) }.as_bool() {
+        return false;
+    }
+    let m = mi.rcMonitor;
+    is_fullscreen(Some(&fg), Rect::new(m.left, m.top, m.right, m.bottom))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

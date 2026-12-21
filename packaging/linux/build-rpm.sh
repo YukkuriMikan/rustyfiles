@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Builds an RPM of rustyfiles (Linux x86_64) from this tree.
+# Builds an RPM of rustyfiles from this tree, for the machine it runs on (x86_64 or aarch64).
 # Usage: packaging/linux/build-rpm.sh
-# Output: target/linux-rpm/rpmbuild/RPMS/x86_64/rustyfiles-<version>-1[.dist].x86_64.rpm
+# Output: target/linux-rpm/rpmbuild/RPMS/<arch>/rustyfiles-<version>-1[.dist].<arch>.rpm
 #
 # Needs rpmbuild (package rpm-build on Fedora/RHEL) and a working cargo release build.
 set -euo pipefail

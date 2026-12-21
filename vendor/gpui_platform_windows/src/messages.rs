@@ -11,3 +11,4 @@ pub(crate) const WM_GPUI_START_EXTERNAL_DRAG: u32 = WM_GPUI_PRESENTABILITY_CHANG
 pub(crate) const WM_GPUI_SHOW_WINDOW_MENU: u32 = WM_GPUI_START_EXTERNAL_DRAG + 1;
 /// The window reads its size and place again and tells the app (see `reentry`).
 pub(crate) const WM_GPUI_REPLAY_BOUNDS: u32 = WM_GPUI_SHOW_WINDOW_MENU + 1;
+pub(crate) const WM_GPUI_START_WINDOW_DRAG: u32 = WM_GPUI_REPLAY_BOUNDS + 1;

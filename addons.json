@@ -58,6 +58,31 @@
       "icon": "https://raw.githubusercontent.com/gelenmedya/hypertask/main/assets/hypertask-256.png"
     },
     {
+      "id": "hypersnip",
+      "name": "hypersnip",
+      "version": "0.1.8",
+      "license": "MIT",
+      "by": "rustyfiles",
+      "experimental": true,
+      "source": "https://github.com/gelenmedya/hypersnip",
+      "files": {
+        "x64": {
+          "url": "https://github.com/gelenmedya/hypersnip/releases/download/v0.1.8/hypersnip-0.1.8-x64.zip",
+          "sha256": "332254c7ddf2eb5c94264bb0297e1429025737ccd9273c54a5bd7eccd05ea5b8",
+          "size": 13115953
+        },
+        "arm64": {
+          "url": "https://github.com/gelenmedya/hypersnip/releases/download/v0.1.8/hypersnip-0.1.8-arm64.zip",
+          "sha256": "fc7ef65e92ff94130472ecf34dc407ab3d3bcfe29ae005cfcaf2e9e780fff648",
+          "size": 12428636
+        }
+      },
+      "icon": "https://raw.githubusercontent.com/gelenmedya/hypersnip/main/assets/hypersnip-256.png",
+      "summary": "Screen snips you can mark up before you copy them: arrows, shapes, text, numbers, blur and pixelate, spotlight, crop",
+      "description": "A region, the window under the pointer or the whole screen, over every monitor. Before it is copied or saved, the snip stays editable: arrows, lines, rectangles, ellipses, text, pencil, marker, numbered markers, censoring (pixelate, blur or solid), spotlight, crop and a colour picker, with undo. The picture is drawn at the screen's real pixels and saved as PNG, JPEG or WebP. It grows from rustyfiles' built-in snip; pinning, history and text recognition come next.",
+      "usage": "Its settings (the Settings button, or Open in older rustyfiles versions) hold: where snips are saved, the format, a snip after a few seconds, a hotkey of its own, a switch that copies an area as soon as it is drawn, and what follows a snip: its notice, a Windows notification (a click on it opens the snip again) or nothing. After choosing an area, pick a tool on the bar beside it, then Copy or Save."
+    },
+    {
       "id": "inalterm",
       "name": "inalterm",
       "version": "0.1.7",

@@ -105,6 +105,49 @@ pub fn shell_copy(sources: &[PathBuf], dest_dir: &Path, flags: u32) -> anyhow::R
     })
 }
 
+/// Deletes `paths` with the shell's engine alone, to the Recycle Bin (`recycle`) or for good, without progress UI, prompts or an
+/// undo record: the comparison for our own Recycle Bin and permanent delete in the speed test. Returns (item, its place in the bin)
+/// for what went to the Recycle Bin, so the test can take its own items out of the user's bin again.
+pub fn shell_delete_quiet(paths: &[PathBuf], recycle: bool) -> anyhow::Result<Vec<(PathBuf, PathBuf)>> {
+    use windows::Win32::UI::Shell::FOF_NO_UI;
+    let op_kind = if recycle { Op::RecycleDelete } else { Op::PermanentDelete };
+    needs_shell(op_kind)?;
+    let flags = FOF_NO_UI.0 as u32 | if recycle { FOF_ALLOWUNDO.0 as u32 | FOFX_RECYCLEONDELETE.0 } else { 0 };
+    let paths = paths.to_vec();
+    let tracker = quiet_tracker();
+    let t = tracker.clone();
+    engine(op_kind, move |life| {
+        let op = new_op(flags)?;
+        for p in &paths {
+            unsafe { op.DeleteItem(&item(p)?, None)? };
+            life.beat();
+        }
+        anyhow::ensure!(perform_tracked(&op, t, life)?, "the delete was aborted");
+        Ok(())
+    })?;
+    let done = tracker.results.lock().unwrap().clone();
+    Ok(done)
+}
+
+/// Moves `sources` into `dest_dir` with the shell's engine alone, without progress UI, prompts or an undo record: the comparison
+/// for our own move in the speed test.
+pub fn shell_move_quiet(sources: &[PathBuf], dest_dir: &Path) -> anyhow::Result<()> {
+    use windows::Win32::UI::Shell::FOF_NO_UI;
+    needs_shell(Op::Move)?;
+    let (sources, dest_dir) = (sources.to_vec(), dest_dir.to_path_buf());
+    engine(Op::Move, move |life| {
+        let op = new_op(FOF_NO_UI.0 as u32 | FOF_NOCONFIRMMKDIR.0 as u32)?;
+        let dest = item(&dest_dir)?;
+        for s in &sources {
+            let it = item(s)?;
+            life.beat();
+            unsafe { op.MoveItem(&it, &dest, PCWSTR::null(), None)? };
+        }
+        anyhow::ensure!(perform_tracked(&op, quiet_tracker(), life)?, "the move was aborted");
+        Ok(())
+    })
+}
+
 /// Copy or move into `dest_dir`. Pasting into the same folder makes "x - Kopya" names.
 pub fn transfer(kind: Transfer, sources: &[PathBuf], dest_dir: &Path) -> anyhow::Result<bool> {
     let same_dir = sources.iter().all(|s| s.parent() == Some(dest_dir));

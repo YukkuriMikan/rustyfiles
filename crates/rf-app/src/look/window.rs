@@ -657,7 +657,10 @@ impl LookWindow {
                     });
                 }
             })))
-            .child(self.button("look-share", L::Share, t!("Paylaş").into(), false, p).on_click(cx.listener(|v, _, window, cx| v.share(window, cx))))
+            // (Windows' share sheet: Linux has none, and the button did nothing there)
+            .children((!cfg!(target_os = "linux")).then(|| {
+                self.button("look-share", L::Share, t!("Paylaş").into(), false, p).on_click(cx.listener(|v, _, window, cx| v.share(window, cx)))
+            }))
             .child(
                 self.button("look-openwith", L::SquareArrowOutUpRight, t!("Birlikte aç").into(), false, p)
                     .on_click(cx.listener(|v, _, _, _| v.open_with())),

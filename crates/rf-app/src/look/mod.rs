@@ -225,6 +225,24 @@ impl LookManager {
         Self::report_windows(cx);
     }
 
+    /// Windows is about to eject drive `letter`: the previews of files on it close (the file, its folder's watch and the decoders
+    /// are handles on the drive), the pinned ones too (issue 4225).
+    pub fn release_drive(letter: char, cx: &mut App) {
+        if Self::current_path(cx).is_some_and(|p| crate::workspace::on_drive(&p, letter)) {
+            Self::close(cx);
+        }
+        let pinned = std::mem::take(&mut Self::global(cx).pinned);
+        let mut kept = Vec::new();
+        for h in pinned {
+            let gone = h.update(cx, |v, w, _| crate::workspace::on_drive(&v.path, letter).then(|| w.remove_window())).ok().flatten().is_some();
+            if !gone {
+                kept.push(h);
+            }
+        }
+        Self::global(cx).pinned = kept;
+        Self::report_windows(cx);
+    }
+
     pub fn reload(cx: &mut App) {
         Self::with_active(cx, |v, w, cx| v.reload(w, cx));
     }

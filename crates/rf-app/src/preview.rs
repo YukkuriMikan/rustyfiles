@@ -102,6 +102,8 @@ pub struct Preview {
     changed_at: std::time::Instant,
     _hold_task: Option<Task<()>>,
     _autoplay_task: Option<Task<()>>,
+    /// Debounced settings write after the picture's height in the right pane is dragged (issue 1133).
+    _picture_save: Option<Task<()>>,
     /// The pane sits at the bottom of the window: the size of its box (width, height), set by the window every frame.
     /// None = at the right (the tall and narrow layout, which is all that was there before).
     wide: Option<(f32, f32)>,
@@ -118,6 +120,35 @@ pub struct Preview {
 
 /// How long the previous picture may stand in for one that is still loading.
 const HOLD: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// Drag payload of the line under the picture at the right of the list (issue 1133).
+#[derive(Clone)]
+struct ResizePicture;
+
+struct PictureResizeGhost;
+impl Render for PictureResizeGhost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+/// A thin invisible strip over the picture's bottom edge (with a hairline through its middle) that starts a resize. The pointer
+/// shows the row-resize cursor over it, and the press is the handle's alone so it does not start a selection or scroll the pane.
+fn picture_resize_handle(p: &Palette) -> impl IntoElement {
+    div()
+        .id("preview-picture-resize")
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom(px(-rf_core::previewpane::SPLITTER / 2.))
+        .h(px(rf_core::previewpane::SPLITTER))
+        .cursor_row_resize()
+        .flex()
+        .items_center()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_drag(ResizePicture, |_, _, _, cx| cx.new(|_| PictureResizeGhost))
+        .child(div().w_full().h(px(1.)).bg(p.divider))
+}
 
 struct PlayerUi {
     path: PathBuf,
@@ -311,6 +342,7 @@ impl Preview {
             changed_at: std::time::Instant::now(),
             _hold_task: None,
             _autoplay_task: None,
+            _picture_save: None,
             wide: None,
             trace: Default::default(),
             ts_video: None,
@@ -1460,6 +1492,24 @@ impl Preview {
             .into_any_element()
     }
 
+    /// Live resize of the picture at the right (issue 1133); the height is kept in the settings and written 400 ms after the drag
+    /// settles, as the pane's width is.
+    fn set_picture_height(&mut self, h: f32, cx: &mut Context<Self>) {
+        let h = rf_core::previewpane::stored_picture_height(Some(h), rf_core::previewpane::PICTURE_DEFAULT_H);
+        if cx.global::<crate::settings::Settings>().preview_picture_height.is_some_and(|cur| (cur - h).abs() < 0.5) {
+            return;
+        }
+        cx.update_global::<crate::settings::Settings, _>(|s, _| s.preview_picture_height = Some(h));
+        self._picture_save = Some(cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(400)).await;
+            let _ = cx.update(|cx| {
+                let snapshot = cx.global::<crate::settings::Settings>().clone();
+                std::thread::spawn(move || snapshot.save());
+            });
+        }));
+        cx.notify();
+    }
+
     /// The pane as it is for one item (what `render` shows under the bar of a pair).
     fn render_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::for_window(window);
@@ -1493,13 +1543,16 @@ impl Preview {
         let fill = !cx.global::<crate::settings::Settings>().preview_details
             && !self.text.as_ref().is_some_and(|(tp, _)| *tp == path)
             && !self.extra.as_ref().is_some_and(|(xp, _)| *xp == path);
+        // The picture's height at the right: dragged from the line under it (issue 1133); a document page starts taller than a picture.
+        let picture_default = if handler { rf_core::previewpane::PICTURE_HANDLER_DEFAULT_H } else { rf_core::previewpane::PICTURE_DEFAULT_H };
+        let picture_h = rf_core::previewpane::stored_picture_height(cx.global::<crate::settings::Settings>().preview_picture_height, picture_default);
         let visual_box: AnyElement = if video_on {
             // our player draws the video here (its own window, kept over this box)
             let me = cx.entity().downgrade();
             let hp = path.clone();
             div()
                 .w_full()
-                .h(px(232.))
+                .h(px(if fill { 232. } else { picture_h }))
                 .flex_shrink_0()
                 .rounded(theme::RADIUS)
                 .bg(gpui_kit::black())
@@ -1519,7 +1572,7 @@ impl Preview {
             let hp = real.unwrap_or_else(|| path.clone());
             div()
                 .w_full()
-                .map(|d| if fill { d.flex_1().min_h(px(232.)) } else { d.h(px(420.)) })
+                .map(|d| if fill { d.flex_1().min_h(px(232.)) } else { d.h(px(picture_h)) })
                 .rounded(theme::RADIUS)
                 .bg(p.hover)
                 .child(
@@ -1537,7 +1590,11 @@ impl Preview {
             // as many pixels as the pane shows (issue 805: a fixed 384 px picture was blown up in a wide pane or on a 150 % screen)
             let want = {
                 let st = cx.global::<crate::settings::Settings>();
-                let logical = if st.preview_position.is_right() { st.preview_width } else { st.preview_height.max(st.preview_width) };
+                let logical = if st.preview_position.is_right() {
+                    st.preview_width.max(picture_h)
+                } else {
+                    st.preview_height.max(st.preview_width)
+                };
                 pane_picture_px(logical * window.scale_factor())
             };
             let thumb = self.thumb_or_hold(&dir, &e, want, cx);
@@ -1551,15 +1608,17 @@ impl Preview {
             } else {
                 None
             };
+            // The picture keeps a 12 px breathing room inside its box, as it did before the box could be dragged taller.
+            let image_h = (picture_h - 12.).max(0.);
             let visual: AnyElement = match (thumb, windows_icon) {
-                (Some(im), _) => img(im).w_full().map(|i| if fill { i.h_full() } else { i.h(px(220.)) }).object_fit(ObjectFit::Contain).into_any_element(),
+                (Some(im), _) => img(im).w_full().map(|i| if fill { i.h_full() } else { i.h(px(image_h)) }).object_fit(ObjectFit::Contain).into_any_element(),
                 (None, Some(icon)) => img(icon).size(px(128.)).object_fit(ObjectFit::Contain).into_any_element(),
                 (None, None) if preview_win_icons => div().size(px(96.)).flex_shrink_0().into_any_element(),
                 (None, None) => Icon::new(icons::icon_for(cat)).size(px(96.)).flex_shrink_0().text_color(theme::kind_color(cat, p.dark)).into_any_element(),
             };
             div()
                 .w_full()
-                .map(|d| if fill { d.flex_1().min_h(px(232.)) } else { d.h(px(232.)) })
+                .map(|d| if fill { d.flex_1().min_h(px(232.)) } else { d.h(px(picture_h)) })
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1570,8 +1629,28 @@ impl Preview {
         };
         // a text file whose text is shown: no big type icon above it, the text takes the room (issue 800)
         let text_only = !playable && !icons::has_thumbnail(&e) && self.text.as_ref().is_some_and(|(tp, _)| *tp == path);
+        // A horizontal line under the picture starts a drag that makes the picture taller or shorter (issue 1133). Where the picture
+        // fills the pane (no file details) there is no line: it already takes the pane's whole height.
+        let resizable_picture = !fill && !text_only;
         col = col
-            .when(!text_only, |c| c.child(visual_box))
+            .when(!text_only, |c| {
+                if !resizable_picture {
+                    c.child(visual_box)
+                } else {
+                    c.child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .flex_shrink_0()
+                            .on_drag_move(cx.listener(|this, e: &DragMoveEvent<ResizePicture>, _, cx| {
+                                let h = rf_core::previewpane::picture_height_from_drag(f32::from(e.event.position.y), f32::from(e.bounds.top()));
+                                this.set_picture_height(h, cx);
+                            }))
+                            .child(visual_box)
+                            .child(picture_resize_handle(&p)),
+                    )
+                }
+            })
             .when(playable, |c| c.child(self.render_player_bar(&p, video, cx)))
             .child(
                 div()

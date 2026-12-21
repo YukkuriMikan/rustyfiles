@@ -239,17 +239,8 @@ enum GitStatus {
     /// nil when the folder is not in a Git work tree.
     static func read(_ dir: URL) -> [String: String]? {
         guard GitRepo.repoRoot(dir) != nil, FileManager.default.isExecutableFile(atPath: AppSettings.gitProgram) else { return nil }
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: AppSettings.gitProgram)
-        p.arguments = ["status", "--porcelain=v1", "-z", "--untracked-files=normal", "--", "."]
-        p.currentDirectoryURL = dir
-        let out = Pipe()
-        p.standardOutput = out
-        p.standardError = FileHandle.nullDevice
-        guard (try? p.run()) != nil else { return nil }
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        guard p.terminationStatus == 0 else { return nil }
+        let (st, data, _) = GitRepo.runData(["status", "--porcelain=v1", "-z", "--untracked-files=normal", "--", "."], in: dir)
+        guard st == 0 else { return nil }
         // paths are relative to the work tree's root; ask where we are in it
         let prefix = gitPrefix(dir)
         var result: [String: String] = [:]
@@ -274,17 +265,8 @@ enum GitStatus {
     }
 
     private static func gitPrefix(_ dir: URL) -> String {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: AppSettings.gitProgram)
-        p.arguments = ["rev-parse", "--show-prefix"]
-        p.currentDirectoryURL = dir
-        let out = Pipe()
-        p.standardOutput = out
-        p.standardError = FileHandle.nullDevice
-        guard (try? p.run()) != nil else { return "" }
-        let s = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        p.waitUntilExit()
-        return s
+        let (st, out, _) = GitRepo.run(["rev-parse", "--show-prefix"], in: dir)
+        return st == 0 ? out.trimmingCharacters(in: .whitespacesAndNewlines) : ""
     }
 
     private static func describe(_ code: String) -> String {

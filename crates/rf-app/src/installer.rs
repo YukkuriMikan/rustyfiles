@@ -538,6 +538,17 @@ pub fn ask_first_start(cx: &mut gpui_kit::App) {
     .detach();
 }
 
+
+/// The first question's text. While Smart App Control is on it ends with a line about the Open / Save dialogs: it blocks their
+/// unsigned DLL inside browsers (issue 4165). The tick is left as it is; the user decides.
+fn first_start_message() -> String {
+    let base = crate::t!("Evet derseniz rustyfiles varsayılan dosya yöneticiniz olur: masaüstündeki klasörler, Win+E, Geri Dönüşüm Kutusu ve başka programların \"Klasörde göster\" komutu rustyfiles'ta açılır. İstediğiniz zaman Ayarlar'dan ya da Ana Sayfa'daki Hızlı kurulum'dan değiştirebilirsiniz.").to_string();
+    if rf_win::smart_app_control::is_on() {
+        format!("{base}\n\n{}", crate::t!("Akıllı Uygulama Denetimi açık: \"Aç / Kaydet pencerelerinde rustyfiles\" işaretliyken tarayıcılarda indirmeler engellenebilir (rustyfiles imzalanana kadar)."))
+    } else {
+        base
+    }
+}
 fn first_start_question(dialogs: bool, window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
     use crate::prompt::{Button, Check, Kind};
     let tick = std::rc::Rc::new(std::cell::Cell::new(dialogs));
@@ -551,10 +562,7 @@ fn first_start_question(dialogs: bool, window: &mut gpui_kit::Window, cx: &mut g
     let check = Check { label: crate::t!("Aç / Kaydet pencerelerinde rustyfiles").into(), note: "".into(), on: tick };
     crate::prompt::show_with_checks(
         crate::t!("Klasörler rustyfiles'ta açılsın mı?"),
-        Some(
-            crate::t!("Evet derseniz rustyfiles varsayılan dosya yöneticiniz olur: masaüstündeki klasörler, Win+E, Geri Dönüşüm Kutusu ve başka programların \"Klasörde göster\" komutu rustyfiles'ta açılır. İstediğiniz zaman Ayarlar'dan ya da Ana Sayfa'daki Hızlı kurulum'dan değiştirebilirsiniz.")
-                .to_string(),
-        ),
+        Some(first_start_message()),
         Vec::new(),
         vec![check],
         vec![yes, later],

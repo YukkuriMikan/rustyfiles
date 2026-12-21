@@ -32,8 +32,12 @@ pub const DIP_MS: u64 = 220;
 pub const SHAKE_AMP: f32 = 4.0;
 pub const SHAKE_SWINGS: f32 = 3.0;
 pub const SHAKE_MS: u64 = 360;
-/// How long the starting mark waits for the app's first window.
-pub const START_TIMEOUT_MS: u64 = 10_000;
+/// How long the starting mark waits for the app's first window. (An app that is started again and answers by bringing its window
+/// forward, or one whose window was closed before the dock saw it, has no first window to wait for: the mark must not outlast that.)
+pub const START_TIMEOUT_MS: u64 = 5_000;
+/// A second click on an app that is being started, this soon after the first, is the second half of a double click: it is answered and
+/// not sent again. Any later click is a request of its own.
+pub const DOUBLE_CLICK_MS: u64 = 300;
 /// How long one pulse of the starting mark takes.
 pub const MARK_PERIOD_MS: u64 = 900;
 /// How long the red mark of a failed start stays under the icon.
@@ -44,7 +48,7 @@ pub const FAILED_HOLD_MS: u64 = 1_600;
 pub enum Answer {
     /// Not running and not being started: start it.
     Start,
-    /// A start is under way (the app has no window yet): the click is answered, the app is not started a second time.
+    /// The second half of a double click on an app that is being started: the click is answered, the app is not started twice.
     StillStarting,
     /// Running, not in front: bring its window forward.
     Raise,
@@ -52,10 +56,12 @@ pub enum Answer {
     Minimize,
 }
 
-/// The answer to a click for what the model decides (`model::click_action`) and whether a start of this app is pending.
-pub fn answer(action: ClickAction, start_pending: bool) -> Answer {
+/// The answer to a click for what the model decides (`model::click_action`) and how long ago this app's start was clicked, if its
+/// mark is still on. A pending mark never swallows a click: the app may have no window because it was closed (a program in the
+/// notification area has none), and then the click is what asks for one.
+pub fn answer(action: ClickAction, start_clicked_ago_ms: Option<u64>) -> Answer {
     match action {
-        ClickAction::Start if start_pending => Answer::StillStarting,
+        ClickAction::Start if start_clicked_ago_ms.is_some_and(|ago| ago < DOUBLE_CLICK_MS) => Answer::StillStarting,
         ClickAction::Start => Answer::Start,
         ClickAction::Raise(_) => Answer::Raise,
         ClickAction::Minimize(_) => Answer::Minimize,
@@ -245,6 +251,12 @@ impl Feedback {
         self.entries.get(key).and_then(|e| e.starting).is_some_and(|since| start_state(since, now, false, false) == StartEnd::Pending)
     }
 
+    /// How long ago the start of this app was clicked, while its mark is on (`None`: no start is pending).
+    pub fn start_clicked_ago(&self, key: &str, now: u64) -> Option<u64> {
+        let since = self.entries.get(key).and_then(|e| e.starting)?;
+        (start_state(since, now, false, false) == StartEnd::Pending).then(|| now.saturating_sub(since))
+    }
+
     /// Whether any start is pending (any time-out is the render's to find).
     pub fn has_pending_start(&self) -> bool {
         self.entries.values().any(|e| e.starting.is_some())
@@ -323,16 +335,20 @@ mod tests {
     #[test]
     fn a_click_gets_the_answer_for_how_the_app_stands() {
         // not running, nothing pending: start it
-        assert_eq!(answer(ClickAction::Start, false), Answer::Start);
-        // not running and a start is pending: answered, not started again
-        assert_eq!(answer(ClickAction::Start, true), Answer::StillStarting);
+        assert_eq!(answer(ClickAction::Start, None), Answer::Start);
+        // not running, a start was clicked a moment ago (a double click): answered, not started twice
+        assert_eq!(answer(ClickAction::Start, Some(0)), Answer::StillStarting);
+        assert_eq!(answer(ClickAction::Start, Some(DOUBLE_CLICK_MS - 1)), Answer::StillStarting);
+        // the mark is still on, but the click is a later one (the window was closed before it was seen): the app is started again
+        assert_eq!(answer(ClickAction::Start, Some(DOUBLE_CLICK_MS)), Answer::Start);
+        assert_eq!(answer(ClickAction::Start, Some(START_TIMEOUT_MS - 1)), Answer::Start);
         // running and not in front
-        assert_eq!(answer(ClickAction::Raise(5), false), Answer::Raise);
+        assert_eq!(answer(ClickAction::Raise(5), None), Answer::Raise);
         // in front
-        assert_eq!(answer(ClickAction::Minimize(5), false), Answer::Minimize);
+        assert_eq!(answer(ClickAction::Minimize(5), None), Answer::Minimize);
         // (a pending start never applies to a running app: it ended with its window)
-        assert_eq!(answer(ClickAction::Raise(5), true), Answer::Raise);
-        assert_eq!(answer(ClickAction::Minimize(5), true), Answer::Minimize);
+        assert_eq!(answer(ClickAction::Raise(5), Some(1)), Answer::Raise);
+        assert_eq!(answer(ClickAction::Minimize(5), Some(1)), Answer::Minimize);
     }
 
     #[test]
@@ -467,7 +483,24 @@ mod tests {
     }
 
     #[test]
-    fn a_start_that_never_gets_a_window_times_out_after_ten_seconds() {
+    fn a_click_while_the_mark_is_on_is_a_request_of_its_own_except_the_second_half_of_a_double_click() {
+        // open, close at once (the window is never seen), click again: the app is started again, not answered and dropped
+        let mut f = Feedback::default();
+        f.click("pin:a", Answer::Start, 1_000, true);
+        assert_eq!(f.start_clicked_ago("pin:a", 1_000), Some(0));
+        assert_eq!(answer(ClickAction::Start, f.start_clicked_ago("pin:a", 1_100)), Answer::StillStarting, "double click");
+        assert_eq!(answer(ClickAction::Start, f.start_clicked_ago("pin:a", 2_000)), Answer::Start, "a second later");
+        assert_eq!(answer(ClickAction::Start, f.start_clicked_ago("pin:a", 5_900)), Answer::Start, "mark still on");
+        // once the mark is gone nothing is pending
+        assert_eq!(f.start_clicked_ago("pin:a", 1_000 + START_TIMEOUT_MS), None);
+        assert_eq!(answer(ClickAction::Start, f.start_clicked_ago("pin:a", 1_000 + START_TIMEOUT_MS)), Answer::Start);
+        f.window_seen("pin:a");
+        assert_eq!(f.start_clicked_ago("pin:a", 1_100), None);
+        assert_eq!(f.start_clicked_ago("pin:other", 1_100), None);
+    }
+
+    #[test]
+    fn a_start_that_never_gets_a_window_times_out() {
         let mut f = Feedback::default();
         f.click("pin:a", Answer::Start, 0, true);
         assert!(f.mark("pin:a", START_TIMEOUT_MS - 1, true).is_some());

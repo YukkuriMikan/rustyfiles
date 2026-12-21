@@ -282,7 +282,7 @@ pub fn show_for_items(
     extra: &[ExtraItem],
 ) -> anyhow::Result<MenuOutcome> {
     let cm = menu_for_items(owner, items)?;
-    run_menu(owner, &cm, working_dir(&ShellTarget::Items(items.to_vec())).as_deref(), items, screen, extended, true, extra)
+    run_menu(owner, &cm, working_dir(&ShellTarget::Items(items.to_vec())).as_deref(), items, screen, extended, true, extra, None)
 }
 
 /// Menu for one item (used by the sidebar).
@@ -293,9 +293,20 @@ pub fn show_for_one(
     extended: bool,
     extra: &[ExtraItem],
 ) -> anyhow::Result<MenuOutcome> {
+    show_for_one_with_new(owner, item, screen, extended, extra, None)
+}
+
+/// A folder's item menu has no shell New submenu. The sidebar can supply one for W, F.
+pub fn show_for_one_with_new(
+    owner: HWND,
+    item: &Path,
+    screen: (i32, i32),
+    extended: bool,
+    extra: &[ExtraItem],
+    new_labels: Option<(&str, &str)>,
+) -> anyhow::Result<MenuOutcome> {
     let cm = menu_for_one(owner, item)?;
-    // no inline rename from the sidebar
-    run_menu(owner, &cm, working_dir(&ShellTarget::One(item.to_path_buf())).as_deref(), &[item.to_path_buf()], screen, extended, false, extra)
+    run_menu(owner, &cm, working_dir(&ShellTarget::One(item.to_path_buf())).as_deref(), &[item.to_path_buf()], screen, extended, false, extra, new_labels)
 }
 
 /// Background (empty space) menu of a folder.
@@ -307,7 +318,7 @@ pub fn show_for_background(
     extra: &[ExtraItem],
 ) -> anyhow::Result<MenuOutcome> {
     let (cm, _site) = menu_for_background(owner, dir)?;
-    run_menu(owner, &cm, Some(dir), &[], screen, extended, false, extra)
+    run_menu(owner, &cm, Some(dir), &[], screen, extended, false, extra, None)
 }
 
 // ---------- the shell menu as data (rendered by the app's own Fluent menu) ----------
@@ -1097,6 +1108,24 @@ unsafe fn bitmap_bgra(hbm: windows::Win32::Graphics::Gdi::HBITMAP) -> Option<She
     Some(ShellIcon { width: w as u32, height: h as u32, bgra: buf, monochrome })
 }
 
+// QueryContextMenu owns 1..=0x7fff. Keep this command outside both its range and the extras.
+const SIDEBAR_NEW_FOLDER: u32 = EXTRA_BASE - 1;
+
+fn insert_sidebar_new(menu: windows::Win32::UI::WindowsAndMessaging::HMENU, new: &str, folder: &str) {
+    use windows::Win32::UI::WindowsAndMessaging::MF_POPUP;
+    let new = crate::wide::wide(&format!("{} (&W)", new.replace('&', "&&")));
+    let folder = crate::wide::wide(&format!("{} (&F)", folder.replace('&', "&&")));
+    // SAFETY: the parent owns the submenu after successful insertion. Until then we must free it.
+    unsafe {
+        let Ok(sub) = CreatePopupMenu() else { return };
+        if InsertMenuW(sub, 0, MF_BYPOSITION | MF_STRING, SIDEBAR_NEW_FOLDER as usize, PCWSTR(folder.as_ptr())).is_err()
+            || InsertMenuW(menu, u32::MAX, MF_BYPOSITION | MF_POPUP | MF_STRING, sub.0 as usize, PCWSTR(new.as_ptr())).is_err()
+        {
+            let _ = DestroyMenu(sub);
+        }
+    }
+}
+
 fn run_menu(
     owner: HWND,
     cm: &IContextMenu,
@@ -1106,6 +1135,7 @@ fn run_menu(
     extended: bool,
     can_rename: bool,
     extra: &[ExtraItem],
+    new_labels: Option<(&str, &str)>,
 ) -> anyhow::Result<MenuOutcome> {
     unsafe {
         let hmenu = CreatePopupMenu()?;
@@ -1115,6 +1145,9 @@ fn run_menu(
             return Err(e.into());
         }
         insert_extras(hmenu, extra);
+        if let Some((new, folder)) = new_labels {
+            insert_sidebar_new(hmenu, new, folder);
+        }
         crate::extpin::pin_loaded();
 
         let cm2: Option<IContextMenu2> = cm.cast().ok();
@@ -1149,6 +1182,8 @@ fn run_menu(
         let id = cmd.0 as u32;
         let result = if id == 0 {
             Ok(MenuOutcome::Dismissed)
+        } else if id == SIDEBAR_NEW_FOLDER && new_labels.is_some() {
+            Ok(MenuOutcome::NewFolder)
         } else if id >= EXTRA_BASE {
             Ok(MenuOutcome::Custom(id - EXTRA_BASE))
         } else {
@@ -1371,6 +1406,25 @@ mod tests {
         // nothing above them to keep: at the top, as before
         assert_eq!(extras_place(&[true, false, false]), (0, false, true));
         assert_eq!(extras_place(&[]), (0, false, false));
+    }
+
+    #[test]
+    fn the_native_sidebar_menu_has_a_dedicated_w_f_command() {
+        use windows::Win32::UI::WindowsAndMessaging::{GetMenuItemID, GetMenuStringW, GetSubMenu};
+        unsafe {
+            let menu = CreatePopupMenu().unwrap();
+            insert_sidebar_new(menu, "New", "Folder");
+            let sub = GetSubMenu(menu, 0).unwrap();
+            let label = |h| {
+                let mut buf = [0u16; 64];
+                let len = GetMenuStringW(h, 0, Some(&mut buf), MF_BYPOSITION);
+                String::from_utf16_lossy(&buf[..len as usize])
+            };
+            assert_eq!(label(menu), "New (&W)");
+            assert_eq!(label(sub), "Folder (&F)");
+            assert_eq!(GetMenuItemID(sub, 0), SIDEBAR_NEW_FOLDER);
+            DestroyMenu(menu).unwrap();
+        }
     }
 
     #[test]

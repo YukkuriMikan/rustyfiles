@@ -125,6 +125,10 @@ fn title_case(s: &str) -> String {
 
 fn format_date(ms: i64) -> String {
     use chrono::{DateTime, Local};
+    // 0 is an unknown time (a creation time the system does not give), not 1 January 1970
+    if ms == 0 {
+        return String::new();
+    }
     DateTime::from_timestamp_millis(ms)
         .map(|d| d.with_timezone(&Local).format("%Y-%m-%d").to_string())
         .unwrap_or_default()
@@ -521,6 +525,8 @@ mod tests {
         let day = 1_700_000_000_000; // 2023-11-14/15 depending on the zone
         assert!(fill_tokens("{date}", 1, day, 0).starts_with("2023-11-1"));
         assert_eq!(fill_tokens("{today}", 1, 0, 0), chrono::Local::now().format("%Y-%m-%d").to_string());
+        // 0 is an unknown time, not 1 January 1970
+        assert_eq!(fill_tokens("{created}_{date}_{n}", 1, 0, 0), "__1");
     }
 
     fn items(n: &[&str]) -> Vec<RenameItem> {
@@ -564,6 +570,9 @@ mod tests {
         let today = chrono::Local::now().format("%Y-%m-%d").to_string();
         assert!(r[0].starts_with("2020-09-1"), "{r:?}");
         assert!(r[0].contains(&format!("_{today}")), "{r:?}");
+        // an unknown creation time leaves the token empty, not 1970-01-01
+        let it = vec![RenameItem::new("a.txt", false, 1_700_000_000_000)];
+        assert_eq!(ok(compute(&it, &pat("{created}{name}", 1, 1))), ["a.txt"]);
     }
 
     #[test]

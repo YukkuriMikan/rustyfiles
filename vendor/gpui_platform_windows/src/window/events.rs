@@ -1,6 +1,5 @@
 use std::rc::Rc;
 
-use anyhow::Context as _;
 use gpui_util::ResultExt;
 use windows::{
     Win32::{
@@ -26,8 +25,9 @@ use crate::messages::WM_GPUI_GPU_DEVICE_LOST;
 use crate::messages::{
     WM_GPUI_FORCE_UPDATE_WINDOW, WM_GPUI_KEYBOARD_LAYOUT_CHANGED, WM_GPUI_PRESENTABILITY_CHANGED,
     WM_GPUI_REPLAY_BOUNDS, WM_GPUI_SHOW_WINDOW_MENU, WM_GPUI_START_EXTERNAL_DRAG,
+    WM_GPUI_START_WINDOW_DRAG,
 };
-use crate::util::{HiLoWord, configure_dwm_dark_mode, logical_point, system_appearance};
+use crate::util::{HiLoWord, logical_point};
 use crate::window::{
     CaptionButton, CaptionButtonPress, SMOOTH_SCROLL, Smooth, TouchFling, WindowsWindowInner,
     WindowsWindowState, is_window_presentable, start_file_drag,
@@ -255,6 +255,7 @@ impl WindowsWindowInner {
             WM_GPUI_PRESENTABILITY_CHANGED => self.handle_presentability_changed(wparam),
             WM_GPUI_FORCE_UPDATE_WINDOW
             | WM_GPUI_SHOW_WINDOW_MENU
+            | WM_GPUI_START_WINDOW_DRAG
             | WM_GPUI_START_EXTERNAL_DRAG => self.handle_gpui_events(handle, msg, wparam, lparam),
             #[cfg(feature = "d3d11")]
             WM_GPUI_GPU_DEVICE_LOST => self.handle_gpui_events(handle, msg, wparam, lparam),
@@ -341,9 +342,8 @@ impl WindowsWindowInner {
         }
 
         self.handle_size_change(true);
-        // A window that was minimized asked for no frames (see `Demand::request_for`): back on
-        // screen, it gets one.
-        self.want_frame();
+        // A window that was minimized is not sent frames: back on screen, it gets one.
+        self.request_vsync_frame();
         Some(0)
     }
 
@@ -435,7 +435,6 @@ impl WindowsWindowInner {
 
     fn handle_destroy_msg(&self) -> Option<isize> {
         self.destroyed.set(true);
-        // Windows also destroys owned windows when their owner is destroyed.
         self.unregister();
         // `WindowsWindow::drop` returns early for a destroyed window, so the drop target is
         // revoked here, while the HWND is still valid. Otherwise it keeps this window's state
@@ -446,11 +445,11 @@ impl WindowsWindowInner {
         // SAFETY: `WM_DESTROY` is delivered on the window's own thread, before the HWND goes.
         unsafe { crate::window::revoke_drag_drop(self.hwnd) };
         let callback = { self.state.callbacks.close.take() };
-        // Re-enable parent window if this was a modal dialog
-        if let Some(parent_hwnd) = self.parent_hwnd {
+        if let Some(owner) = self.modal_owner {
+            // SAFETY: The dialog is being destroyed before its native owner.
             unsafe {
-                let _ = EnableWindow(parent_hwnd, true);
-                let _ = SetForegroundWindow(parent_hwnd);
+                let _ = EnableWindow(owner, true);
+                let _ = SetForegroundWindow(owner);
             }
         }
 
@@ -733,7 +732,7 @@ impl WindowsWindowInner {
                         // So the very next frame already moves.
                         last: std::time::Instant::now() - std::time::Duration::from_millis(12),
                     }));
-                    self.want_frame();
+                    self.request_vsync_frame();
                 }
                 Some(0)
             }
@@ -998,7 +997,7 @@ impl WindowsWindowInner {
             smooth.modifiers = modifiers;
             // The next vblank's frame plays it. Nothing invalidates the window here: that drew an
             // extra frame between two vblanks for every notch, which the compositor then dropped.
-            self.want_frame();
+            self.request_vsync_frame();
             return Some(0);
         }
 
@@ -1263,6 +1262,9 @@ impl WindowsWindowInner {
         self.resources
             .executor
             .spawn(async move {
+                if !this.is_registered() {
+                    return;
+                }
                 // The modifiers are told from this task, not from the window procedure: Windows
                 // sends `WM_ACTIVATE` synchronously from inside `SetForegroundWindow`, and an
                 // application that brings its new window forward while it updates the app has the
@@ -1278,7 +1280,9 @@ impl WindowsWindowInner {
                     this.state.callbacks.input.set(Some(func));
                 }
                 this.state.a11y.update_window_focus(activated);
-                if let Some(mut func) = this.state.callbacks.active_status_change.take() {
+                if this.is_registered()
+                    && let Some(mut func) = this.state.callbacks.active_status_change.take()
+                {
                     func(activated);
                     this.state.callbacks.active_status_change.set(Some(func));
                 }
@@ -1780,13 +1784,13 @@ impl WindowsWindowInner {
 
             self.system_settings().update(wparam.0);
         } else {
-            self.handle_system_theme_changed(handle, lparam)?;
+            self.handle_system_theme_changed(lparam)?;
         };
 
         Some(0)
     }
 
-    fn handle_system_theme_changed(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
+    fn handle_system_theme_changed(&self, lparam: LPARAM) -> Option<isize> {
         // lParam is a pointer to a string that indicates the area containing the system parameter
         // that was changed.
         let parameter = PCWSTR::from_raw(lparam.0 as _);
@@ -1795,22 +1799,7 @@ impl WindowsWindowInner {
         {
             log::info!("System settings changed: {}", parameter_string);
             if parameter_string.as_str() == "ImmersiveColorSet" {
-                let new_appearance = system_appearance()
-                    .context("unable to get system appearance when handling ImmersiveColorSet")
-                    .log_err()?;
-
-                if new_appearance != self.state.appearance.get() {
-                    self.state.appearance.set(new_appearance);
-                    configure_dwm_dark_mode(
-                        handle,
-                        new_appearance,
-                        self.resources.windows_build_number,
-                    );
-                    if let Some(mut callback) = self.state.callbacks.appearance_changed.take() {
-                        callback();
-                        self.state.callbacks.appearance_changed.set(Some(callback));
-                    }
-                }
+                self.apply_appearance(self.resources.platform.upgrade()?.window_appearance());
             }
         }
         Some(0)
@@ -1837,10 +1826,6 @@ impl WindowsWindowInner {
         self.report_visibility();
         if wparam.0 == 1 {
             self.draw_window(handle, false);
-            // A window that was hidden asked for no frames (see `Demand::request_for`); what it
-            // has pending is drawn from here on. Asked outright: the window only becomes visible
-            // after this message, and the vsync thread skips it until it is.
-            self.resources.registry.demand().request();
         }
         None
     }
@@ -1896,11 +1881,35 @@ impl WindowsWindowInner {
             #[cfg(feature = "d3d11")]
             WM_GPUI_GPU_DEVICE_LOST => self.handle_device_lost(lparam),
             WM_GPUI_START_EXTERNAL_DRAG => self.handle_start_external_drag(handle),
+            WM_GPUI_START_WINDOW_DRAG => {
+                self.start_window_drag(handle, lparam.0 as u32);
+                Some(0)
+            }
             WM_GPUI_SHOW_WINDOW_MENU => {
                 self.show_system_menu(handle, lparam);
                 Some(0)
             }
             _ => unreachable!(),
+        }
+    }
+
+    fn start_window_drag(&self, handle: HWND, hit: u32) {
+        if self.state.is_fullscreen() || !is_window_presentable(handle) {
+            return;
+        }
+        // SAFETY: The HWND belongs to the receiving UI thread. Give the
+        // native frame the press without redispatching it through GPUI.
+        unsafe {
+            if GetKeyState(VK_LBUTTON.0.into()) >= 0 {
+                return;
+            }
+            let position = LPARAM(GetMessagePos() as isize);
+            if GetCapture() == handle {
+                ReleaseCapture().log_err();
+            }
+            if !self.destroyed.get() {
+                DefWindowProcW(handle, WM_NCLBUTTONDOWN, WPARAM(hit as usize), position);
+            }
         }
     }
 
@@ -2010,19 +2019,15 @@ impl WindowsWindowInner {
         // between) is treated as a forced render so it both clears
         // `skip_draws` and bypasses the view cache.
         self.state.force_render_pending.set(true);
-        self.want_frame();
+        self.request_vsync_frame();
         Some(0)
     }
 
     fn handle_dm_pointer_hit_test(&self, wparam: WPARAM) -> Option<isize> {
         self.state.direct_manipulation.on_pointer_hit_test(wparam);
+        // The touchpad's gesture is reported only when `update` runs in a frame.
+        self.request_vsync_frame();
         None
-    }
-
-    /// This window needs a frame (see `demand`). Nothing happens for a window that is not being
-    /// presented.
-    fn want_frame(&self) {
-        self.resources.registry.demand().request_for(self.hwnd);
     }
 
     /// Whether something the platform plays out frame by frame, which the core knows nothing of,
@@ -2031,7 +2036,6 @@ impl WindowsWindowInner {
     fn platform_wants_frames(&self) -> bool {
         self.state.smooth_scroll.borrow().is_some()
             || self.state.touch_fling.borrow().is_some()
-            || self.state.direct_manipulation.wants_frames()
             || self.state.force_render_pending.get()
             || self.state.renderer.borrow().is_holding_frames()
     }
@@ -2045,21 +2049,21 @@ impl WindowsWindowInner {
             }
             // Validate the region so a nested message pump doesn't keep
             // re-dispatching WM_PAINT for the still-invalid region in a busy
-            // loop until the in-progress draw unwinds. The vsync thread invalidates a window only
-            // for a frame that was asked for (see `demand`) and that ask is used up, so ask again:
-            // the deferred frame is drawn at the next vblank. A window that stops being
-            // presentable is not drawn again until it is shown, at which point it asks itself.
+            // loop until the in-progress draw unwinds. The vsync worker
+            // invalidates the window again for the requested frame, so the
+            // deferred frame still gets drawn, at most one vsync late. A window
+            // that stops being presentable keeps the request until it is shown.
             unsafe { ValidateRect(Some(handle), None).ok().log_err() };
-            self.want_frame();
+            self.request_vsync_frame();
             return Some(0);
         };
         let mut request_frame = self.state.callbacks.request_frame.take()?;
         #[cfg(test)]
         crate::demand::probe::PAINTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        // Validated before the draw, not after it. A frame that takes longer than a refresh period
-        // is still being drawn when the vsync thread invalidates the window for the next one; a
-        // `ValidateRect` at the end wiped that invalidation, the request behind it was already used
-        // up, and no frame came until the next input: a smooth wheel scroll then moved once per notch.
+        // Validate before the frame. If the vsync worker invalidates the window
+        // during the frame, for a frame requested meanwhile, that invalidation
+        // must survive to deliver another WM_PAINT.
+        // SAFETY: `handle` is this live window, which is handling a message.
         unsafe { ValidateRect(Some(handle), None).ok().log_err() };
 
         self.state.direct_manipulation.update();
@@ -2072,6 +2076,11 @@ impl WindowsWindowInner {
                 }
                 self.state.callbacks.input.set(Some(func));
             }
+        }
+        // Direct Manipulation advances a touchpad gesture only when `update`
+        // runs, so keep requesting frames while a gesture or its inertia runs.
+        if self.state.direct_manipulation.needs_updates() {
+            self.request_vsync_frame();
         }
 
         // One step of a smooth wheel scroll.
@@ -2115,7 +2124,7 @@ impl WindowsWindowInner {
         // What the platform plays out frame by frame needs the next frame asked for: the core
         // asks only for what it knows of.
         if self.platform_wants_frames() {
-            self.want_frame();
+            self.request_vsync_frame();
         }
 
         Some(0)

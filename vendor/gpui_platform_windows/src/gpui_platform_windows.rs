@@ -27,6 +27,7 @@ mod system_settings;
 mod touch_pan;
 mod util;
 mod vsync;
+mod vsync_worker;
 mod wic;
 mod window;
 mod wrapper;

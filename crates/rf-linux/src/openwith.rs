@@ -102,10 +102,11 @@ fn all_apps(dirs: &Dirs) -> Vec<Entry> {
 }
 
 /// The extension (".glb") "Open with" lists programs for: the items' own, when they all have the same one.
+/// Its case is kept (`.C` is C++, `.c` is C: see `mime_of`); extensions that differ only in case are one selection.
 pub fn ext_for_items(items: &[PathBuf]) -> Option<String> {
-    let ext = |p: &Path| p.extension().map(|e| format!(".{}", e.to_string_lossy().to_lowercase()));
+    let ext = |p: &Path| p.extension().map(|e| format!(".{}", e.to_string_lossy()));
     let first = ext(items.first()?)?;
-    items.iter().all(|p| ext(p).as_ref() == Some(&first)).then_some(first)
+    items.iter().all(|p| ext(p).is_some_and(|e| e.to_lowercase() == first.to_lowercase())).then_some(first)
 }
 
 /// Opens `items` with the program `id` (its `.desktop` file id, [`App::id`]) among those offered for `ext`.
@@ -123,6 +124,25 @@ pub fn invoke(ext: &str, id: &str, items: &[PathBuf]) -> anyhow::Result<()> {
         crate::shell::spawn_detached(Path::new(program), args, dir.as_deref())?;
     }
     Ok(())
+}
+
+/// The desktop's program for plain text (`text/plain`'s default, else the first one offered for it): what "Edit in text editor"
+/// (F4) starts when Settings names no editor, as Notepad is on Windows. Its name, for Settings.
+pub fn text_editor_name() -> Option<String> {
+    text_editor_in(&Dirs::from_env()).map(|e| e.name)
+}
+
+/// Opens `items` in the desktop's program for plain text ([`text_editor_name`]), whatever their own type is.
+pub fn open_in_text_editor(items: &[PathBuf]) -> anyhow::Result<()> {
+    let entry = text_editor_in(&Dirs::from_env()).ok_or_else(|| anyhow::anyhow!("no program for plain text"))?;
+    // (a program that takes one file at a time is started once for each: at most 20 of them, as Notepad on Windows)
+    let one_each = !(entry.exec.contains("%F") || entry.exec.contains("%U"));
+    let items = if one_each { &items[..items.len().min(20)] } else { items };
+    invoke(".txt", &entry.id, items)
+}
+
+fn text_editor_in(dirs: &Dirs) -> Option<Entry> {
+    apps_for(".txt", dirs).into_iter().next()
 }
 
 /// Where the desktop keeps its settings and data (XDG Base Directory), most important first.
@@ -162,11 +182,12 @@ pub(crate) struct Entry {
 
 /// The programs for `ext`, in the order they are offered.
 pub(crate) fn apps_for(ext: &str, dirs: &Dirs) -> Vec<Entry> {
-    let ext = ext.trim_start_matches('.').to_lowercase();
+    // (the case stays: a case-sensitive glob is a different type, `*.C` against `*.c`)
+    let ext = ext.trim_start_matches('.');
     if ext.is_empty() {
         return Vec::new();
     }
-    let Some(mime) = mime_of(&ext, &dirs.data) else { return Vec::new() };
+    let Some(mime) = mime_of(ext, &dirs.data) else { return Vec::new() };
     let types = with_parents(&mime, &dirs.data);
     let lists = MimeApps::read(dirs);
     let lang = std::env::var("LC_ALL").or_else(|_| std::env::var("LC_MESSAGES")).or_else(|_| std::env::var("LANG")).unwrap_or_default();
@@ -584,6 +605,8 @@ mod tests {
         let names: Vec<String> = apps_for(".RS", &dirs).into_iter().map(|e| e.name).collect();
         assert_eq!(names, ["Editor", "Pad", "IDE", "Viewer"]);
         assert!(apps_for(".unknown", &dirs).is_empty());
+        // (F4's text editor is plain text's first program: here the one the user added)
+        assert_eq!(text_editor_in(&dirs).map(|e| e.name).as_deref(), Some("Pad"));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -594,6 +617,32 @@ mod tests {
         std::fs::write(root.join("mime/globs2"), "#comment\n40:text/x-generic:*.c\n50:text/x-csrc:*.c\n50:text/x-c++src:*.C:cs\n").unwrap();
         assert_eq!(mime_of("c", std::slice::from_ref(&root)).as_deref(), Some("text/x-csrc"));
         assert_eq!(mime_of("C", std::slice::from_ref(&root)).as_deref(), Some("text/x-c++src"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The case of the extension reaches the glob lookup: a `.C` file is offered the C++ programs, not the C ones
+    /// (the lookup knew, but the extension was lower-cased on the way to it). Files whose extensions differ only
+    /// in case are still one selection.
+    #[test]
+    fn a_case_sensitive_extension_keeps_its_case_on_the_way_to_the_programs() {
+        let root = scratch("case-ext");
+        let data = root.join("data");
+        let apps = data.join("applications");
+        std::fs::create_dir_all(data.join("mime")).unwrap();
+        std::fs::create_dir_all(&apps).unwrap();
+        std::fs::write(data.join("mime/globs2"), "50:text/x-csrc:*.c\n50:text/x-c++src:*.C:cs\n").unwrap();
+        for (id, name) in [("c.desktop", "C Tool"), ("cpp.desktop", "C++ Tool")] {
+            std::fs::write(apps.join(id), format!("[Desktop Entry]\nType=Application\nName={name}\nExec={id} %f\n")).unwrap();
+        }
+        std::fs::write(apps.join("mimeinfo.cache"), "[MIME Cache]\ntext/x-csrc=c.desktop;\ntext/x-c++src=cpp.desktop;\n").unwrap();
+        let dirs = Dirs { config: vec![], data: vec![data] };
+        let offered = |file: &str| {
+            let ext = ext_for_items(&files(&[file])).unwrap();
+            apps_for(&ext, &dirs).into_iter().map(|e| e.name).collect::<Vec<_>>()
+        };
+        assert_eq!(offered("/x/main.C"), ["C++ Tool"]);
+        assert_eq!(offered("/x/main.c"), ["C Tool"]);
+        assert_eq!(ext_for_items(&files(&["/x/a.JPG", "/x/b.jpg"])).as_deref(), Some(".JPG"));
         let _ = std::fs::remove_dir_all(&root);
     }
 

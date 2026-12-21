@@ -69,15 +69,39 @@ impl Choice {
     }
 }
 
+struct OpenPopup {
+    window: AnyWindowHandle,
+    owner: AnyWindowHandle,
+    key: SharedString,
+    field: Bounds<Pixels>,
+    owner_origin: Point<Pixels>,
+}
+
 /// The open popup (one at a time), and which field closed one last: a click on the field that
 /// owns the open popup first deactivates the popup (closing it); that same click must not
 /// reopen it.
 #[derive(Default)]
 struct Host {
-    open: Option<AnyWindowHandle>,
+    open: Option<OpenPopup>,
     closed: Option<(SharedString, Instant)>,
 }
 impl Global for Host {}
+
+/// Whether a dropdown trigger or its parent window moved enough (> 1 logical px) that an anchored popup would detach.
+fn anchor_moved(open_field: Bounds<Pixels>, now_field: Bounds<Pixels>, open_origin: Point<Pixels>, now_origin: Point<Pixels>) -> bool {
+    (f32::from(open_field.origin.x) - f32::from(now_field.origin.x)).abs() > 1.0
+        || (f32::from(open_field.origin.y) - f32::from(now_field.origin.y)).abs() > 1.0
+        || (f32::from(open_field.size.width) - f32::from(now_field.size.width)).abs() > 1.0
+        || (f32::from(open_field.size.height) - f32::from(now_field.size.height)).abs() > 1.0
+        || (f32::from(open_origin.x) - f32::from(now_origin.x)).abs() > 1.0
+        || (f32::from(open_origin.y) - f32::from(now_origin.y)).abs() > 1.0
+}
+
+fn popup_moved_for(key: &SharedString, owner: AnyWindowHandle, field: Bounds<Pixels>, owner_origin: Point<Pixels>, cx: &App) -> bool {
+    cx.try_global::<Host>().and_then(|h| h.open.as_ref()).is_some_and(|p| {
+        p.owner == owner && p.key == *key && anchor_moved(p.field, field, p.owner_origin, owner_origin)
+    })
+}
 
 /// The field. `choices` is asked when it is clicked.
 pub fn select_box(id: impl Into<SharedString>, p: &Palette, label: impl Into<SharedString>, choices: impl Fn(&App) -> Vec<Choice> + 'static) -> AnyElement {
@@ -118,10 +142,25 @@ fn field(id: impl Into<SharedString>, p: &Palette, label: impl Into<SharedString
     } else {
         (base.px_3().rounded(theme::RADIUS_SM).bg(p.hover).border_1().border_color(p.border).hover(|s| s.border_color(p.text_tertiary)), L::ChevronsUpDown)
     };
+    let key_seen = key.clone();
     field
         .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(label.into()))
         .child(Icon::new(chevron).size(px(14.)).text_color(p.text_secondary))
-        .child(canvas(move |b, _, _| seen.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+        .child(
+            canvas(
+                move |b, window, cx| {
+                    seen.set(b);
+                    if popup_moved_for(&key_seen, window.window_handle(), b, window.bounds().origin, cx) {
+                        close_open(cx);
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        )
         .on_click(move |_, window, cx| {
             let key = key.clone();
             let just_closed = cx
@@ -263,6 +302,7 @@ fn open(key: SharedString, field: Bounds<Pixels>, choices: Vec<Choice>, window: 
         ..Default::default()
     };
     let opaque = matches!(background, WindowBackgroundAppearance::Opaque);
+    let key_open = key.clone();
     let opened = cx.open_window_sync(opts, move |w, cx| {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         if let Ok(h) = w.window_handle() {
@@ -271,21 +311,35 @@ fn open(key: SharedString, field: Bounds<Pixels>, choices: Vec<Choice>, window: 
                 crate::glass::keep_out_of_capture(h.hwnd.get());
             }
         }
-        cx.new(|cx| SelectView::new(key, choices, search, main, liquid.then_some(dark), opaque, w, cx))
+        cx.new(|cx| SelectView::new(key_open, choices, search, main, liquid.then_some(dark), opaque, w, cx))
     });
     match opened {
         Ok(h) => {
             // the app window keeps its active look while the popup has the keyboard
             gpui_platform_windows::KEEP_ACTIVE_LOOK.store(true, std::sync::atomic::Ordering::Relaxed);
-            cx.default_global::<Host>().open = Some(h.into());
+            cx.default_global::<Host>().open = Some(OpenPopup {
+                window: h.into(),
+                owner: main,
+                key,
+                field,
+                owner_origin: win.origin,
+            });
         }
         Err(e) => log::warn!("select popup: {e:#}"),
     }
 }
 
+/// Closes the open popup if it belongs to `owner` (used when a scrollable container moves).
+pub(crate) fn close_open_for(owner: AnyWindowHandle, cx: &mut App) {
+    if cx.try_global::<Host>().and_then(|h| h.open.as_ref()).is_some_and(|p| p.owner == owner) {
+        close_open(cx);
+    }
+}
+
 /// Closes the open popup (if any), after the current update.
 fn close_open(cx: &mut App) {
-    let Some(w) = cx.default_global::<Host>().open.take() else { return };
+    let Some(p) = cx.default_global::<Host>().open.take() else { return };
+    let w = p.window;
     gpui_platform_windows::KEEP_ACTIVE_LOOK.store(false, std::sync::atomic::Ordering::Relaxed);
     cx.defer(move |cx| {
         let _ = w.update(cx, |_, window, _| window.remove_window());
@@ -605,7 +659,7 @@ impl Render for SelectView {
 
 #[cfg(test)]
 mod tests {
-    use super::{Choice, filter, first_enabled_index, fold, initial_hl, nearest_enabled, next_enabled};
+    use super::{Choice, anchor_moved, filter, first_enabled_index, fold, initial_hl, nearest_enabled, next_enabled};
     use gpui_kit::SharedString;
 
     #[test]
@@ -679,5 +733,35 @@ mod tests {
         assert_eq!(initial_hl(&[], &choices), 0);
         assert_eq!(next_enabled(&[], &choices, 0, 1), None);
         assert_eq!(nearest_enabled(&[], &choices, 0, true), None);
+    }
+
+    #[test]
+    fn anchor_moved_ignores_subpixel_jitter_and_catches_scroll_or_move() {
+        use gpui_kit::{Bounds, point, px, size};
+        let field = Bounds::new(point(px(600.), px(220.)), size(px(180.), px(32.)));
+        let origin = point(px(100.), px(80.));
+        assert!(!anchor_moved(field, field, origin, origin));
+        // Sub-pixel rounding never dismisses a freshly opened popup
+        assert!(!anchor_moved(
+            field,
+            Bounds::new(point(px(600.5), px(220.75)), size(px(180.5), px(32.25))),
+            origin,
+            point(px(100.5), px(80.5)),
+        ));
+        // Scrolling the parent page moves the trigger vertically
+        assert!(anchor_moved(
+            field,
+            Bounds::new(point(px(600.), px(160.)), size(px(180.), px(32.))),
+            origin,
+            origin,
+        ));
+        // Resizing the trigger or moving the parent window also detaches the popup
+        assert!(anchor_moved(
+            field,
+            Bounds::new(point(px(600.), px(220.)), size(px(220.), px(32.))),
+            origin,
+            origin,
+        ));
+        assert!(anchor_moved(field, field, origin, point(px(140.), px(80.))));
     }
 }

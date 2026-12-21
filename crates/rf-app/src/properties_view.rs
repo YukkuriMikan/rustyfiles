@@ -66,6 +66,12 @@ thread_local! {
     static OPEN: std::cell::RefCell<Vec<(Vec<String>, Lock, AnyWindowHandle)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// Whether the link to Windows' own property sheet is left out: inside an archive Windows has nothing to show, and Linux has no
+/// such sheet (the link did nothing there).
+fn no_windows_properties(in_archive: bool) -> bool {
+    in_archive || cfg!(target_os = "linux")
+}
+
 /// The items of a Properties window as one value that is equal for the same items in any order and any letter case.
 fn same_items(paths: &[PathBuf]) -> Vec<String> {
     let mut key: Vec<String> = paths.iter().map(|p| p.to_string_lossy().trim_end_matches('\\').to_lowercase()).collect();
@@ -1301,11 +1307,11 @@ impl PropsView {
         out.push(card(p, card1));
 
         if let Some(Ok(i)) = &self.info {
-            // (an archive keeps some of the three times or none: the ones it does not keep are left out, not shown empty)
-            let archived = self.in_archive();
+            // (an archive keeps some of the three times or none, and a Linux file system may keep no creation time: the ones that
+            // are not kept are left out, not shown empty; only 0 is "no time", a negative one is before 1970)
             let times: Vec<AnyElement> = [(t!("Oluşturulma"), i.created_ms), (t!("Değiştirilme"), i.modified_ms), (t!("Erişim"), i.accessed_ms)]
                 .into_iter()
-                .filter(|(_, ms)| !archived || *ms > 0)
+                .filter(|(_, ms)| *ms != 0)
                 .map(|(label, ms)| row(p, label, format::datetime_full(ms)))
                 .collect();
             if !times.is_empty() {
@@ -1334,7 +1340,7 @@ impl PropsView {
         }
         out.push(
             link_button(p, "win-props", L::ExternalLink, t!("Windows özellikleri (önceki sürümler ve diğerleri)…"))
-                .when(self.in_archive(), |d| d.hidden()).on_click(cx.listener(|v, _, _, _| v.windows_properties()))
+                .when(no_windows_properties(self.in_archive()), |d| d.hidden()).on_click(cx.listener(|v, _, _, _| v.windows_properties()))
                 .into_any_element(),
         );
         out
@@ -1479,7 +1485,7 @@ impl PropsView {
         }
         out.push(
             link_button(p, "win-props", L::ExternalLink, t!("Windows özellikleri (araçlar, donanım, kota)…"))
-                .when(self.in_archive(), |d| d.hidden()).on_click(cx.listener(|v, _, _, _| v.windows_properties()))
+                .when(no_windows_properties(self.in_archive()), |d| d.hidden()).on_click(cx.listener(|v, _, _, _| v.windows_properties()))
                 .into_any_element(),
         );
         out
@@ -1821,7 +1827,7 @@ impl PropsView {
     }
 
     fn win_props_link(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
-        link_button(p, "win-props2", L::ExternalLink, t!("Windows özellikleri…")).when(self.in_archive(), |d| d.hidden()).on_click(cx.listener(|v, _, _, _| v.windows_properties())).into_any_element()
+        link_button(p, "win-props2", L::ExternalLink, t!("Windows özellikleri…")).when(no_windows_properties(self.in_archive()), |d| d.hidden()).on_click(cx.listener(|v, _, _, _| v.windows_properties())).into_any_element()
     }
 
     fn render_details(&self, p: &Palette) -> Vec<AnyElement> {
@@ -1887,11 +1893,16 @@ impl PropsView {
                 section(p, t!("Dosya")),
                 row(p, t!("Ad"), file_name(path)),
                 row(p, t!("Klasör yolu"), path.parent().map(|d| breakable(&d.to_string_lossy())).unwrap_or_default()),
-                row(p, t!("Oluşturulma"), format::datetime_full(i.created_ms)),
+            ];
+            // (a creation time the file system does not keep is left out, as on the General tab)
+            if i.created_ms != 0 {
+                rows.push(row(p, t!("Oluşturulma"), format::datetime_full(i.created_ms)));
+            }
+            rows.extend([
                 row(p, t!("Değiştirilme"), format::datetime_full(i.modified_ms)),
                 row(p, t!("Boyut"), format::size(i.size)),
                 row(p, t!("Öznitelikler"), if letters.is_empty() { "—".into() } else { letters }),
-            ];
+            ]);
             if let Some(Ok(s)) = &self.security {
                 if let Some(o) = &s.owner {
                     rows.push(row(p, t!("Sahip"), o.clone()));
@@ -2339,7 +2350,12 @@ fn check_row(
 
 impl Render for PropsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = Palette::for_window(window);
+        let mut p = Palette::for_window(window);
+        // over HyperGlass the cards take the light wash the Settings cards have, as the window's own ground does: the opaque card
+        // colour covered the glass, so only the title bar and the gaps between the cards showed it (the user, 2026-12-20)
+        if crate::glass::shown(Self::hwnd(window)) {
+            p.card_bg = p.hover;
+        }
         self.hotkey.sync(window);
         if self.frame_dark != Some(p.dark) {
             self.frame_dark = Some(p.dark);

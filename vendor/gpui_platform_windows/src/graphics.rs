@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::rc::Rc;
 
 use anyhow::Result;
 use gpui::{DevicePixels, GpuSpecs, PlatformAtlas, Scene, Size, WindowBackgroundAppearance};
@@ -218,14 +218,14 @@ impl GraphicsRenderer {
         }
     }
 
-    pub(crate) fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
+    pub(crate) fn sprite_atlas(&self) -> Rc<dyn PlatformAtlas> {
         match *self {
             #[cfg(feature = "d3d11")]
             Self::D3D11(ref renderer) => renderer.sprite_atlas(),
             // (`open` makes the renderer before the window is given out: not reached)
-            Self::Waiting(_) => Arc::new(gpui::HeadlessAtlas::default()),
+            Self::Waiting(_) => Rc::new(gpui::HeadlessAtlas::default()),
             #[cfg(test)]
-            Self::Unrendered => Arc::new(gpui::HeadlessAtlas::default()),
+            Self::Unrendered => Rc::new(gpui::HeadlessAtlas::default()),
         }
     }
 

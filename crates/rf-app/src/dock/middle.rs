@@ -521,6 +521,7 @@ impl MiddleIsland {
             self.icon_srcs.iter().flatten().map(|(k, s)| (k.as_str(), icon_shape(s))).collect();
         for (key, srcs) in icon_srcs.iter().flatten() {
             if shapes.get(key.as_str()).is_some_and(|shape| *shape != icon_shape(srcs)) {
+                super::icons::forget_shared(key);
                 self.icons.mark_stale_key(key);
             }
         }
@@ -890,9 +891,14 @@ impl MiddleIsland {
         rf_win::shellhost::shellhook::set_min_targets(self.mon.0, targets);
     }
 
-    /// The centre of item `ix` at rest, device px in screen coordinates: the rest glass's left edge plus the rest layout's distance from it.
+    /// The centre of item `ix`, device px in screen coordinates: the rest glass's left edge plus the anchor layout's distance from it.
+    /// That layout is the rest one, except while a compact thin dock stays thin under the pointer, when it is the compact row the
+    /// icon is drawn in (see `anchor_span`).
     fn icon_anchor_x(&self, ix: usize, cx: &App) -> Option<f32> {
-        let &(x, w) = self.rest_items.get(ix)?;
+        let compact_thin = !super::thin::window_titles()
+            && cx.try_global::<Settings>().is_some_and(|s| s.dock_compact_when_thin)
+            && super::thin::keep_thin_on_hover(self.mon, cx);
+        let (x, w) = anchor_span(&self.rest_items, &self.slots, ix, compact_thin, super::thin::squeeze(self.mon, cx), self.width())?;
         let glass = host::visible_glass_rect_on(self.mon, Kind::Middle, cx)?;
         Some(screen_center_x(if host::vertical(cx) { glass.top } else { glass.left }, x, w, host::env_on(self.mon, cx).unit()))
     }
@@ -1211,7 +1217,7 @@ impl MiddleIsland {
         }
         let key = self.feel_keys.get(ix).cloned().unwrap_or_default();
         let (now, animate) = (self.now_ms(), crate::settings::animations());
-        let answer = feedback::answer(action, self.feedback.start_pending(&key, now));
+        let answer = feedback::answer(action, self.feedback.start_clicked_ago(&key, now));
         self.feedback.click(&key, answer, now, animate);
         match answer {
             feedback::Answer::Start => {
@@ -1440,6 +1446,18 @@ impl MiddleIsland {
 /// rest glass's left edge on the screen (`glass_left`, device px) and the device px per dock unit.
 fn screen_center_x(glass_left: i32, x: f32, w: f32, unit: f32) -> f32 {
     glass_left as f32 + (x + w / 2.0) * unit
+}
+
+/// The span a pop-up is anchored on for item `ix`: its rest span, or its compact span while a compact thin dock stays thin under the
+/// pointer. The compact row contracts around the island's centre, so every icon but the middle one is drawn nearer the centre than
+/// its rest place; a preview anchored on the rest centre stood to the left of a left hand icon (issue 4050). A dock that grows under
+/// the pointer keeps the rest span: by the time the preview opens, the icon stands there again.
+fn anchor_span(rest: &[(f32, f32)], slots: &[Slot], ix: usize, compact_thin: bool, sq: rf_win::dock::thin::Squeeze, rest_width: f32) -> Option<(f32, f32)> {
+    if compact_thin && !sq.is_full() {
+        sq.compact_frame(&Frame::at_rest(rest, rest_width), slots).spans.get(ix).copied()
+    } else {
+        rest.get(ix).copied()
+    }
 }
 
 /// The left and right edge on the screen (device px) of an item that stands `x` from the glass's left edge and is `w` wide at rest.
@@ -1985,16 +2003,36 @@ impl Render for MiddleIsland {
                         DockItem::App(a) => (a.running(), a.active),
                         _ => (false, false),
                     };
+                    // The badge and the attention dot are drawn on the picture as it is posed (grown, raised, moved), so they grow and move
+                    // with the icon under the pointer; on the resting box they stayed behind while the icon rose over them.
+                    let posed = w + 2.0 * grow * w;
                     // an app whose window asks for attention (Discord on a message): a dot at the icon's top right, inside its box
                     let wants = matches!(item, DockItem::App(a) if self.wanting.contains(&a.key));
+                    let dot = wants.then(|| (w * 0.26).clamp(7.0, 14.0) * posed / w);
                     // the badge the app put on its taskbar button (a chat's unread count), at the icon's bottom right as on the taskbar
                     let badge = match item {
                         DockItem::App(a) => self.badges.iter().find(|p| p.key == a.key).and_then(|p| {
-                            // (a whole multiple of the picture's pixels, at exactly that many device px: no sampling between them)
-                            let (k, side) = rf_win::dock::badges::drawn(p.src, w * scale, p.images.len() as u32);
+                            let (k, side) = rf_win::dock::badges::drawn(p.src, posed * scale, p.images.len() as u32);
                             p.images.get(k.max(1) as usize - 1).map(|img| (img.clone(), side / scale))
                         }),
                         _ => None,
+                    };
+                    let has_marks = badge.is_some() || dot.is_some();
+                    let marks = |d: gpui::Div| {
+                        d.when_some(badge, |d, (img, side)| d.child(gpui_kit::img(img).absolute().bottom(u(0.0)).right(u(0.0)).size(u(side))))
+                            .when_some(dot, |d, r| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .top(u(0.0))
+                                        .right(u(0.0))
+                                        .size(u(r))
+                                        .rounded_full()
+                                        .bg(look::attention_dot().hsla())
+                                        .border(u((r * 0.14).max(1.0)))
+                                        .border_color(gpui::hsla(0., 0., 1., 0.9)),
+                                )
+                            })
                     };
                     // the app's sound level, while the wheel has just been turned over this icon
                     let hud = match (item, &self.vol_hud) {
@@ -2003,10 +2041,10 @@ impl Render for MiddleIsland {
                     };
                     // (the pose is `draws`', worked out above: the region was made from it)
                     let picture = if grow == 0.0 && up == 0.0 && dx == 0.0 && opacity == 1.0 {
-                        picture
+                        if !has_marks { picture } else { marks(div().absolute().left(u(0.0)).top(u(0.0)).size(u(w)).child(picture)).into_any_element() }
                     } else {
                         let g = grow * w;
-                        div().absolute().when(!vertical, |d| d.left(u(dx - g)).top(u(-up - g))).when(vertical, |d| d.top(u(dx - g)).left(u(-up - g))).w(u(w + 2.0 * g)).h(u(w + 2.0 * g)).opacity(opacity).child(picture).into_any_element()
+                        marks(div().absolute().when(!vertical, |d| d.left(u(dx - g)).top(u(-up - g))).when(vertical, |d| d.top(u(dx - g)).left(u(-up - g))).w(u(w + 2.0 * g)).h(u(w + 2.0 * g)).opacity(opacity).child(picture)).into_any_element()
                     };
                     // the plate under the icon the pointer is on ("Highlight"): a little bigger than the icon, drawn first, under the picture.
                     // It must stay on the glass: the window shows nothing outside its region (the glass and the icons' boxes, `hit`), so
@@ -2052,21 +2090,6 @@ impl Render for MiddleIsland {
                                     .child(Icon::new(glyph).size(u(w * 0.34)).text_color(ink))
                                     .child(div().text_size(u(w * 0.25)).line_height(u(w * 0.30)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(ink).child(text))
                                     .child(div().mt(u(w * 0.03)).w(u(bar)).h(u(w * 0.05)).rounded_full().bg(track).child(div().h_full().w(u(bar * fill)).rounded_full().bg(ink))),
-                            )
-                        })
-                        .when_some(badge, |d, (img, side)| d.child(gpui_kit::img(img).absolute().bottom(u(0.0)).right(u(0.0)).size(u(side))))
-                        .when(wants, |d| {
-                            let r = (w * 0.26).clamp(7.0, 14.0);
-                            d.child(
-                                div()
-                                    .absolute()
-                                    .top(u(0.0))
-                                    .right(u(0.0))
-                                    .size(u(r))
-                                    .rounded_full()
-                                    .bg(look::attention_dot().hsla())
-                                    .border(u((r * 0.14).max(1.0)))
-                                    .border_color(gpui::hsla(0., 0., 1., 0.9)),
                             )
                         })
                         // the app's name under it, at the icon's resting size (the name does not grow with the icon)
@@ -2226,8 +2249,8 @@ fn highlight_pads(w: f32, baseline: f32, glass_h: f32) -> (f32, f32, f32) {
 }
 
 /// The keys of the apps that have a window asking for attention.
-/// One app's badge as the dock draws it: the picture's side and the picture with its pixels repeated once, twice, ... (`images[k - 1]`,
-/// as many as `rf_win::dock::badges::repeated` keeps), so that each icon size finds one to draw without stretching it.
+/// One app's badge as the dock draws it: the picture's side and the picture enlarged once, twice, ... (`images[k - 1]`, as many as
+/// `rf_win::dock::badges::enlarged` keeps), so that each icon size finds one just above the size it is drawn at.
 struct BadgePics {
     key: String,
     generation: u64,
@@ -2622,6 +2645,27 @@ mod tests {
         let rest = plan::rest_layout(&[Slot::Icon, Slot::Icon, Slot::Separator, Slot::Icon], plan::middle_width_at_rest(3, 1));
         assert_eq!(rest[0], (12.0, 44.0));
         assert_eq!(rest[1].0, 66.0);
+    }
+
+    #[test]
+    fn a_compact_thin_anchor_is_the_compact_centre_not_the_rest_centre() {
+        // five icons at rest in an island of the width the layout gives them
+        let slots = vec![Slot::Icon; 5];
+        let width = plan::middle_width_at_rest(5, 0);
+        let rest = plan::rest_layout(&slots, width);
+        let thin = rf_win::dock::thin::Squeeze::at(0.0);
+        let centre = |(x, w): (f32, f32)| x + w / 2.0;
+        // the first icon is drawn nearer the centre than its rest place, the last one the same way from its side, and the middle
+        // one stands where it always did
+        let first = super::anchor_span(&rest, &slots, 0, true, thin, width).unwrap();
+        let middle = super::anchor_span(&rest, &slots, 2, true, thin, width).unwrap();
+        let last = super::anchor_span(&rest, &slots, 4, true, thin, width).unwrap();
+        assert!(centre(first) > centre(rest[0]), "{first:?} against {:?}", rest[0]);
+        assert_eq!(centre(middle), centre(rest[2]));
+        assert!(centre(last) < centre(rest[4]), "{last:?} against {:?}", rest[4]);
+        // a dock that is not compact thin, and a full dock, anchor on the rest span as before
+        assert_eq!(super::anchor_span(&rest, &slots, 0, false, thin, width), Some(rest[0]));
+        assert_eq!(super::anchor_span(&rest, &slots, 0, true, rf_win::dock::thin::Squeeze::FULL, width), Some(rest[0]));
     }
 
     #[test]

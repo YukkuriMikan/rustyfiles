@@ -8,6 +8,8 @@ pub mod desktop_typeahead;
 #[cfg(target_os = "linux")]
 mod linux_stubs;
 #[cfg(target_os = "linux")]
+mod xwayland;
+#[cfg(target_os = "linux")]
 pub use linux_stubs::{dock, shell, video_thumb};
 #[cfg(target_os = "linux")]
 pub(crate) use linux_stubs::{
@@ -170,6 +172,7 @@ mod rtl;
 pub(crate) mod toolbar_layout;
 mod theme;
 mod themes;
+mod theme_bundle;
 mod themes_market;
 mod thumb_cache;
 mod workspace;
@@ -559,7 +562,11 @@ pub fn open_main_window_made(
     bounds: Option<WindowBounds>,
     cx: &mut App,
 ) -> bool {
-    open_main_window_handle(start.into(), ipc, bounds, cx).is_some()
+    let made = open_main_window_handle(start.into(), ipc, bounds, cx).is_some();
+    // (on Linux a window Wayland could not draw may be on its way through Xwayland: see `xwayland`)
+    #[cfg(target_os = "linux")]
+    let made = made || xwayland::switching();
+    made
 }
 
 /// A new main window for a key the running program caught itself (Win+E while rustyfiles is the default file manager), brought to
@@ -639,6 +646,13 @@ fn open_main_window_handle(
     bounds: Option<WindowBounds>,
     cx: &mut App,
 ) -> Option<(AnyWindowHandle, Entity<Workspace>)> {
+    // (a window asked for meanwhile would open on no display server at all and draw nothing)
+    #[cfg(target_os = "linux")]
+    if xwayland::switching() {
+        return None;
+    }
+    #[cfg(target_os = "linux")]
+    let again = ipc.is_none().then(|| (start.clone(), bounds));
     activate_main_services(cx);
     // (a window coming up while none is open is a start for the star and coffee strips' count, also when no process started for it)
     if !workspace::any_main_window(cx) {
@@ -665,6 +679,11 @@ fn open_main_window_handle(
         Err(e) => {
             log::error!("open window: {e:#}");
             rf_win::handover::trace("open window: failed");
+            // Wayland without a Vulkan driver: the same window through Xwayland
+            #[cfg(target_os = "linux")]
+            if let Some((start, bounds)) = again {
+                xwayland::open_on_x11(start, bounds, cx);
+            }
             None
         }
     }
@@ -1344,7 +1363,16 @@ pub fn main() {
         } else {
             // a network server root (\\nas) isn't a "directory" to Rust, but we browse its shares
             // (an FTP address is browsed here too: it went to Explorer)
-            let server = rf_win::network::server_root(std::path::Path::new(&arg)).is_some() || rf_win::ftp::is_remote(std::path::Path::new(&arg));
+            // an empty optical or removable drive root (e.g. D:\) also answers is_dir() == false: keep
+            // it here so we show the no-media view instead of handing it to Explorer's "Insert disk" box
+            let present_drive_root = {
+                let s = arg.strip_prefix(r"\\?\").unwrap_or(&arg);
+                let b = s.trim_end_matches(['\\', '/']).as_bytes();
+                b.len() == 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && rf_win::drives::letter_present(b[0] as char)
+            };
+            let server = rf_win::network::server_root(std::path::Path::new(&arg)).is_some()
+                || rf_win::ftp::is_remote(std::path::Path::new(&arg))
+                || present_drive_root;
             let is_dir = if shell_namespace {
                 Some(false)
             } else if server {
@@ -1722,7 +1750,9 @@ pub fn main() {
                 installer::count_start(cx);
                 donate::refresh();
                 start_mark("opening the window");
-                let start = if explicit_this_pc {
+                let start = if win_e {
+                    workspace::win_e_folder(workspace::WIN_E_ARG, cx.global::<settings::Settings>()).or(start)
+                } else if explicit_this_pc {
                     start
                 } else {
                     start.filter(|l| !(*l == Location::Home && workspace::startup_folder(cx.global::<settings::Settings>()).is_some()))

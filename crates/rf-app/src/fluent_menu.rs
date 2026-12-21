@@ -510,7 +510,8 @@ fn show_ex(
     let menu = if cx.global::<crate::settings::Settings>().menu.quick_as_rows { quick_into_rows(menu) } else { menu };
     let view = cx.new(|cx| MenuView {
         quick: menu.quick,
-        root: Rc::new(menu.items),
+        // (rows the settings turn off leave their separators behind: two in a row, or one at an end, issue 4351)
+        root: Rc::new(without_stray_separators(menu.items)),
         root_gen: 0,
         pos,
         open: Vec::new(),
@@ -921,8 +922,10 @@ fn open_level(
     cx: &mut App,
 ) -> Option<AnyWindowHandle> {
     let opaque = matches!(background, WindowBackgroundAppearance::Opaque);
-    // Settings › "ClearType text": an opaque menu's window is opaque too
-    let os_corners = crate::settings::solid_cleartype();
+    // Settings › "ClearType text": an opaque menu's window is opaque too, and Windows rounds its corners. Only Windows 11 rounds a
+    // window's corners: on Windows 10 that opaque square window showed its four corners white around the rounded panel (issue 4333),
+    // so there the menu keeps the transparent window whose corners clear, as the flyouts do.
+    let os_corners = crate::settings::solid_cleartype() && rf_win::osver::build() >= 22000;
     let opts = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         display_id: display,
@@ -1227,7 +1230,7 @@ fn keep_open_before_inlined(open: &[usize], inlined_at: Option<usize>) -> bool {
 impl MenuView {
     /// Replaces the top-level items (a drop-down whose content arrives late).
     pub fn set_root(&mut self, items: Vec<Item>, cx: &mut Context<Self>) {
-        self.root = Rc::new(items);
+        self.root = Rc::new(without_stray_separators(items));
         self.root_gen += 1;
         self.open.clear();
         self.hl = None;
@@ -1250,12 +1253,8 @@ impl MenuView {
                 other => root.push(other.clone()),
             }
         }
-        // no separator at the end
-        while matches!(root.last(), Some(Item::Separator)) {
-            root.pop();
-        }
         let Some(at) = at else { return };
-        self.replace_pending_root(root, Some(at));
+        self.replace_pending_root(without_stray_separators(root), Some(at));
         cx.notify();
     }
 

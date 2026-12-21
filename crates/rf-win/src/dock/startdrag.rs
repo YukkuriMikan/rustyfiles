@@ -872,11 +872,75 @@ fn as_dock_app(p: &PinnedApp) -> DockApp {
     }
 }
 
+/// Where a pin of the Start panel sits in the dock's pin file: `(in_left, index)`.
+/// Checks the pin file's own matching rules first, and falls back to the executable path when the Start pin
+/// carries an AppUserModelID that the dock pin lacks (`as_dock_app` drops `exe` when `aumid` is set).
+/// Two pins with different AppUserModelIDs (for example a browser and its web app) are never confused.
+fn find_on_dock(file: &PinFile, p: &PinnedApp) -> Option<(bool, usize)> {
+    let app = as_dock_app(p);
+    if !app.key.is_empty() {
+        if let Some(i) = file.find(&app) {
+            return Some((false, i));
+        }
+        if let Some(i) = file.find_left(&app) {
+            return Some((true, i));
+        }
+    }
+    if p.aumid.is_some()
+        && let Some(exe) = p.exe.as_deref().filter(|e| !e.is_empty())
+    {
+        let exe = exe.to_lowercase();
+        let same_exe = |pin: &OwnPin| {
+            if pin.aumid.is_some() {
+                return false;
+            }
+            match &pin.exe {
+                Some(e) => e.to_lowercase() == exe,
+                None => matches!(&pin.launch, super::ownpins::LaunchRec::Exe { path, .. } if path.to_string_lossy().to_lowercase() == exe),
+            }
+        };
+        if let Some(i) = file.pins.iter().position(same_exe) {
+            return Some((false, i));
+        }
+        if let Some(i) = file.left.iter().position(same_exe) {
+            return Some((true, i));
+        }
+    }
+    None
+}
+
 /// Whether the dock's own list has this app already.
 pub fn already_on_dock(file: &PinFile, p: &PinnedApp) -> bool {
     // (an app with no identity at all cannot be told from another: it is not added)
     let app = as_dock_app(p);
-    app.key.is_empty() || file.is_pinned(&app)
+    app.key.is_empty() || find_on_dock(file, p).is_some()
+}
+
+/// Whether this app is on the middle island's pin list or the left island's launchers.
+/// Unlike [`already_on_dock`], a pin with no identity returns `false`.
+pub fn on_dock_lists(pins: &[PinnedApp], left: &[PinnedApp], p: &PinnedApp) -> bool {
+    let file = PinFile {
+        version: 1,
+        seeded: true,
+        pins: pins.iter().map(OwnPin::from_pinned).collect(),
+        left: left.iter().map(OwnPin::from_pinned).collect(),
+    };
+    find_on_dock(&file, p).is_some()
+}
+
+/// Removes the app from the dock's own list (middle island's pins or left island's launchers). False: nothing changed.
+pub fn remove_from_dock(file: &mut PinFile, p: &PinnedApp) -> bool {
+    match find_on_dock(file, p) {
+        Some((false, i)) => {
+            file.pins.remove(i);
+            true
+        }
+        Some((true, i)) => {
+            file.left.remove(i);
+            true
+        }
+        None => false,
+    }
 }
 
 /// Adds the app to the end of the dock's list unless it is on it. `keep` is given the pin (the caller copies the shortcut into the
@@ -1473,6 +1537,38 @@ mod tests {
         let mut file = PinFile::default();
         assert!(!add_to_dock(&mut file, &nameless, |p| p));
         assert!(file.pins.is_empty());
+        assert!(!on_dock_lists(&[], &[], &nameless));
+        assert!(!remove_from_dock(&mut file, &nameless));
+    }
+
+    #[test]
+    fn start_pin_matches_and_removes_dock_pins_across_aumid_exe_and_left_lists() {
+        let steam_dock = pinned("Steam", None, Some(r"C:\Program Files (x86)\Steam\steam.exe"), Launch::Link(PathBuf::from(r"C:\cfg\dock-pins\Steam.lnk")));
+        let pwa_dock = pinned("Example App", Some("chrome._crx_abc"), Some(r"C:\Program Files\Google\Chrome\Application\chrome.exe"), Launch::Link(PathBuf::from(r"C:\cfg\dock-pins\Example.lnk")));
+        let left_tool = pinned("LeftTool", None, None, Launch::Exe { path: PathBuf::from(r"C:\Tools\left.exe"), args: String::new() });
+        let mut file = PinFile::default();
+        file.seed(&[steam_dock.clone(), pwa_dock.clone()]);
+        file.left.push(OwnPin::from_pinned(&left_tool));
+
+        // Start menu shortcut carries an AUMID while the dock pin only has the executable path.
+        let steam_start = pinned("Steam", Some("Valve.Steam.Client"), Some(r"C:\Program Files (x86)\Steam\Steam.exe"), Launch::Link(PathBuf::from(r"C:\ProgramData\Start Menu\Programs\Steam\Steam.lnk")));
+        assert!(already_on_dock(&file, &steam_start));
+        assert!(on_dock_lists(&[steam_dock.clone(), pwa_dock.clone()], &[left_tool.clone()], &steam_start));
+
+        // A different AUMID sharing the same executable is not treated as the same app.
+        let chrome_start = pinned("Google Chrome", Some("Chrome"), Some(r"C:\Program Files\Google\Chrome\Application\chrome.exe"), Launch::Link(PathBuf::from(r"C:\ProgramData\Start Menu\Programs\Google Chrome.lnk")));
+        assert!(!already_on_dock(&file, &chrome_start));
+        assert!(!on_dock_lists(&[steam_dock.clone(), pwa_dock.clone()], &[left_tool.clone()], &chrome_start));
+
+        // Removing Steam removes the matched pin; removing a left-island launcher removes it from `left`.
+        assert!(remove_from_dock(&mut file, &steam_start));
+        assert_eq!(file.pins.len(), 1);
+        assert_eq!(file.pins[0].name, "Example App");
+        let left_start = pinned("LeftTool", Some("Vendor.LeftTool"), Some(r"C:\Tools\left.exe"), Launch::Link(PathBuf::from(r"C:\Start\LeftTool.lnk")));
+        assert!(on_dock_lists(&[], &[left_tool], &left_start));
+        assert!(remove_from_dock(&mut file, &left_start));
+        assert!(file.left.is_empty());
+        assert!(!remove_from_dock(&mut file, &steam_start));
     }
 
     #[test]

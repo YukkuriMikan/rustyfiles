@@ -174,6 +174,19 @@ pub fn perform(action: Action) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Windows' own "Shut Down Windows" box, as Alt+F4 on Explorer's desktop shows it (the shell's `IShellDispatch::ShutdownWindows`). It
+/// needs Explorer as the shell; it shows the box, and the user's choice in it is the system's, not ours. Call it from a thread of its
+/// own (COM; the call can stay in the box until it is answered). Issue 4166.
+pub fn windows_shutdown_box() -> windows::core::Result<()> {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx};
+    use windows::Win32::UI::Shell::{IShellDispatch, Shell};
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let shell: IShellDispatch = CoCreateInstance(&Shell, None, CLSCTX_INPROC_SERVER)?;
+        shell.ShutdownWindows()
+    }
+}
+
 /// The name of the signed-in user as Windows shows it ("Ad Soyad"), else the account name.
 pub fn display_name() -> String {
     use windows::Win32::Security::Authentication::Identity::{GetUserNameExW, NameDisplay};

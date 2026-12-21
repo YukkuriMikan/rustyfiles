@@ -229,7 +229,7 @@ impl KeyLayer {
             if !self.win.any_down() {
                 self.combo_masked = false;
             }
-        } else if (win_key || self.shared.win_e_on()) && !stale {
+        } else if (win_key || self.shared.win_e_on()) && !stale && !self.shared.remote_in_front() {
             let shell_combos = win_key && self.shared.combos_on();
             // About to decide on a chord with a Windows key believed down: ask the keyboard once.
             // If neither Windows key is down, the belief is stale, so let the typing pass.
@@ -849,6 +849,28 @@ mod tests {
         assert_eq!(r.posted(), vec![Posted::StartTap]);
         r.alt_down();
         assert!(r.tab_down(), "the switcher is back when the program leaves");
+    }
+
+    #[test]
+    fn a_remote_desktop_client_in_front_keeps_alt_tab_and_the_windows_key_for_the_remote_pc() {
+        // issue 4182: Chrome Remote Desktop / mstsc in front, the keys belong to the remote session
+        let mut r = rig();
+        r.shared.set_remote(true);
+        r.alt_down();
+        assert!(!r.tab_down(), "Alt+Tab passes to the remote client");
+        r.tab_up();
+        r.alt_up();
+        r.win_down(VK_LWIN);
+        r.win_up(VK_LWIN);
+        assert_eq!(r.posted(), vec![], "neither our switcher nor our Start was asked for");
+        assert_eq!(r.mask.sent(), 0, "the Windows key was not masked, the client gets a plain tap");
+        // the client leaves the front: both are ours again
+        r.shared.set_remote(false);
+        r.win_down(VK_LWIN);
+        r.win_up(VK_LWIN);
+        assert_eq!(r.posted(), vec![Posted::StartTap]);
+        r.alt_down();
+        assert!(r.tab_down());
     }
 
     #[test]

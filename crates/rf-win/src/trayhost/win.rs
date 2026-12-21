@@ -56,7 +56,7 @@ use windows::core::{BOOL, PCWSTR, PWSTR, w};
 use super::core::{Core, CoreConfig};
 use super::host::TrayHostConfig;
 use super::handshake::Handshake;
-use super::lifecycle::{Lifecycle, TICK_MS, props_to_remove, should_mirror_prop};
+use super::lifecycle::{EXPLORER_WAIT_MAX_POLLS, ExplorerWait, Lifecycle, TICK_MS, props_to_remove, should_mirror_prop, should_wait_for_explorer, wait_for_explorer};
 use super::model::IconBitmap;
 use super::pixels;
 use super::relay::{MsgSender, RelayCore, TrayFinder};
@@ -903,9 +903,45 @@ fn host_thread(cfg: &TrayHostConfig, shared: Arc<Shared>, hs: &Handshake, ready:
     // the procedure needs the core and the lifecycle BEFORE the window exists (messages arrive during creation)
     CORE.with(|c| *c.borrow_mut() = Some(core.clone()));
     let mut life = Lifecycle::new(Win32Window::new(cfg.visible), Win32Broadcast { taskbar_created: tc }, cfg.broadcast_on_start);
-    let explorer = core.explorer_tray();
+    let shell_mode = std::env::var_os(crate::shellhost::ready::VAR).is_some();
+    let mut explorer = if shell_mode { core.explorer_tray() } else { ready_explorer_tray(&core) };
+    let mut ready_sent = false;
+    if should_wait_for_explorer(shell_mode, explorer) {
+        // Release the UI thread right away (`win::spawn` waits up to 5 s on `ready`) and wait off-thread until Explorer creates
+        // its taskbar at sign-in so we do not create a competing `Shell_TrayWnd` ahead of Explorer (issue 4145).
+        let _ = ready.send(Ok(()));
+        ready_sent = true;
+        log::info!("tray host: waiting for Explorer's tray window before creating ours");
+        match wait_for_explorer(
+            EXPLORER_WAIT_MAX_POLLS,
+            || ready_explorer_tray(&core),
+            || core.shared.beat(),
+            || hs.wait_gave_up(std::time::Duration::from_millis(u64::from(TICK_MS))),
+        ) {
+            ExplorerWait::Found(h) => {
+                explorer = Some(h);
+            }
+            ExplorerWait::Cancelled => {
+                CORE.with(|c| *c.borrow_mut() = None);
+                log::info!("tray host: stopped while waiting for Explorer's tray window");
+                return;
+            }
+            ExplorerWait::TimedOut => {
+                explorer = core.explorer_tray();
+                log::warn!("tray host: Explorer's tray window did not appear in time; starting without it");
+            }
+        }
+    }
+    if hs.gave_up() {
+        CORE.with(|c| *c.borrow_mut() = None);
+        return;
+    }
     if let Err(e) = life.start(explorer) {
-        let _ = ready.send(Err(e));
+        if !ready_sent {
+            let _ = ready.send(Err(e));
+        } else {
+            log::warn!("tray host: could not start after waiting for Explorer: {e}");
+        }
         CORE.with(|c| *c.borrow_mut() = None);
         return;
     }
@@ -925,7 +961,9 @@ fn host_thread(cfg: &TrayHostConfig, shared: Arc<Shared>, hs: &Handshake, ready:
         // (the starter gave up while the window was being made: it is closed by our own message loop, which ends and unwinds as usual)
         request_close(me);
     }
-    let _ = ready.send(Ok(()));
+    if !ready_sent {
+        let _ = ready.send(Ok(()));
+    }
 
     unsafe {
         let mut msg = MSG::default();
@@ -944,6 +982,16 @@ fn host_thread(cfg: &TrayHostConfig, shared: Arc<Shared>, hs: &Handshake, ready:
     });
     CORE.with(|c| *c.borrow_mut() = None);
     log::info!("tray host: window destroyed, programs asked to add their icons again");
+}
+
+/// Explorer's `Shell_TrayWnd` once Explorer has finished setting its `TaskbandHWND` property on it (issue 4145), so we do not step
+/// in front of a half-initialised taskbar during sign-in.
+fn ready_explorer_tray(core: &Core) -> Option<isize> {
+    let hwnd = core.explorer_tray()?;
+    let mut prop = TASKBAND_W.to_vec();
+    prop.push(0);
+    let has_taskband = unsafe { !GetPropW(hwnd_of(hwnd), PCWSTR(prop.as_ptr())).0.is_null() };
+    has_taskband.then_some(hwnd)
 }
 
 #[cfg(test)]

@@ -357,6 +357,24 @@ pub(crate) fn copy_folder_name(dir: &std::path::Path, cx: &mut App) {
     cx.write_to_clipboard(ClipboardItem::new_string(clipboard_name(dir)));
 }
 
+/// Moves the items `urls` of an SFTP server into its folder `url` (a cut pasted on the same server), then removes `copies`, the cut's
+/// temp copies on the clipboard, which have done their part: the items are where they were moved, or stayed.
+async fn move_on_server(urls: Vec<String>, copies: Vec<PathBuf>, url: String, this: WeakEntity<FolderView>, cx: &mut AsyncApp) {
+    let (tx, done) = oneshot::channel();
+    let _ = cx.update(|cx| {
+        crate::status_center::start(cx, t!("Moving on the SFTP server").to_string(), move |_| {
+            let r = rf_win::sftp::move_into(&urls, &url);
+            for p in &copies {
+                let _ = if p.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) };
+            }
+            let _ = tx.send(());
+            r.map(|()| true).map_err(Into::into)
+        });
+    });
+    let _ = done.await;
+    let _ = this.update(cx, |v, cx| v.refresh(cx));
+}
+
 impl FolderView {
     pub fn current_dir(&self) -> Option<PathBuf> {
         if let rf_core::Location::Library { file, .. } = self.location() {
@@ -681,6 +699,14 @@ impl FolderView {
     }
 
     pub(crate) fn paste_to(&mut self, dir: PathBuf, _window: &mut Window, cx: &mut Context<Self>) {
+        // a cut on this same SFTP server whose items are still coming down: moved on the server now, the download stops
+        if rf_win::sftp::is_sftp(&dir) {
+            let url = dir.to_string_lossy().into_owned();
+            if let Some(urls) = crate::shell_view::take_pending_server_cut(&url) {
+                cx.spawn(async move |this, cx| move_on_server(urls, Vec::new(), url, this, cx).await).detach();
+                return;
+            }
+        }
         // a copy from a phone still pulling its files (issue 475): the paste waits for it (the Status Center shows that copy going on)
         // and then goes on by itself
         if crate::shell_view::device_copy_pending() {
@@ -709,20 +735,7 @@ impl FolderView {
                 if let Ok(Some((paths, kind))) = rx.await {
                     // items cut on this same SFTP server: moved there by a rename on the server, nothing goes down and back up
                     if let Some(urls) = crate::shell_view::take_server_cut(&paths, &url) {
-                        let (tx, done) = oneshot::channel();
-                        let _ = cx.update(|cx| {
-                            crate::status_center::start(cx, t!("Moving on the SFTP server").to_string(), move |_| {
-                                let r = rf_win::sftp::move_into(&urls, &url);
-                                // (the copies on the clipboard have done their part: the items are where they were moved, or stayed)
-                                for p in &paths {
-                                    let _ = if p.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) };
-                                }
-                                let _ = tx.send(());
-                                r.map(|()| true).map_err(Into::into)
-                            });
-                        });
-                        let _ = done.await;
-                        let _ = this.update(cx, |v, cx| v.refresh(cx));
+                        move_on_server(urls, paths, url, this, cx).await;
                         return;
                     }
                     // The upload a drop makes, with the clipboard's own verb (#1716: a cut pasted onto the server was only copied
@@ -853,7 +866,7 @@ impl FolderView {
                     return;
                 }
                 if names.len() == 1 {
-                    v.expect_new_item(names.pop(), cx);
+                    v.expect_new_item(names.pop(), true, cx);
                 } else {
                     v.select_when_listed(names, cx);
                 }
@@ -931,7 +944,9 @@ impl FolderView {
         let permanent = permanent || device || rf_win::localized::is_network(&paths[0]) || !cx.global::<crate::settings::Settings>().delete_to_bin;
         let ask = device || match cx.global::<crate::settings::Settings>().confirm_delete {
             DeletePref::Always => true,
-            DeletePref::PermanentOnly => permanent,
+            // Explorer's way: a permanent delete is asked, and one to the Recycle Bin too when the bin's "Display delete confirmation
+            // dialog" is on (issue 4356: ticked in the bin's settings, and rustyfiles deleted without a question)
+            DeletePref::PermanentOnly => permanent || rf_win::recycle_settings::windows_asks_before_recycling(),
             DeletePref::Never => false,
         };
         // Total Commander's question (Settings → `tc_confirm_ops`) stands in for the app's own: the items listed, and where they go
@@ -1045,6 +1060,8 @@ impl FolderView {
             return;
         }
         let Some(dir) = self.current_dir() else { return };
+        // discussion 2907: the Settings switch decides whether the new file or folder opens its rename box at once
+        let open_rename = crate::settings::starts_rename_after_create(&cx.global::<crate::settings::Settings>());
         // inside an archive: a folder entry, or an empty text file added to it
         if let Some((archive, inner)) = crate::archive_view::split(&dir) {
             let taken: Vec<String> = self.entries.iter().map(|e| e.name.to_string()).collect();
@@ -1052,14 +1069,14 @@ impl FolderView {
             if folder {
                 let name = crate::archive_view::unique_name(t!("Yeni klasör"), "", &taken);
                 crate::archive_view::mkdir_inside(cx, archive, inner, name.clone());
-                self.expect_new_item_listed(name);
+                self.expect_new_item_listed(name, open_rename);
             } else {
                 let name = crate::archive_view::unique_name(t!("Yeni metin belgesi"), ".txt", &taken);
                 let tmp = std::env::temp_dir().join(format!("rustyfiles-new-{}", std::process::id()));
                 let file = tmp.join(&name);
                 if std::fs::create_dir_all(&tmp).and_then(|_| std::fs::write(&file, b"")).is_ok() {
                     crate::archive_view::add_into(cx, archive, std::path::PathBuf::from(inner), vec![file]);
-                    self.expect_new_item_listed(name);
+                    self.expect_new_item_listed(name, open_rename);
                 }
             }
             return;
@@ -1095,7 +1112,7 @@ impl FolderView {
             cx.spawn(async move |this, cx| {
                 match task.await {
                     Ok(pick) => {
-                        let _ = this.update(cx, |v, cx| v.expect_new_item(Some(pick), cx));
+                        let _ = this.update(cx, |v, cx| v.expect_new_item(Some(pick), open_rename, cx));
                     }
                     Err(e) => log::warn!("ftp: new item: {e}"),
                 }
@@ -1112,7 +1129,7 @@ impl FolderView {
                     crate::undo::push(crate::undo::UndoOp::Created { path: path.clone() });
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
                     let _ = this.update(cx, |v, cx| {
-                        v.expect_new_item(name, cx);
+                        v.expect_new_item(name, open_rename, cx);
                     });
                 }
                 // (issue 1858: a failure said nothing at all, so the click looked dead)
@@ -1137,7 +1154,7 @@ impl FolderView {
                     let name = folder.file_name().map(|n| n.to_string_lossy().into_owned());
                     let _ = this.update(cx, |v, cx| {
                         crate::status_center::transfer(cx, Transfer::Move, items, folder.clone());
-                        v.expect_new_item(name, cx);
+                        v.expect_new_item(name, true, cx);
                     });
                 }
                 Err(e) => tell_new_item_failed(e, cx),
@@ -1773,8 +1790,23 @@ fn encode_pasted_image(img: &image::RgbaImage, format: crate::settings::PasteIma
 /// picture is saved in the format Settings names, PNG unless it says otherwise), then selects it with its rename box open, as a new
 /// file is.
 fn paste_as_file(what: Pasted, dir: PathBuf, view: WeakEntity<FolderView>, cx: &mut App) {
+    let task = write_pasted(what, dir, cx);
+    cx.spawn(async move |cx| match task.await {
+        Ok(path) => {
+            crate::undo::push(crate::undo::UndoOp::Created { path: path.clone() });
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+            let _ = view.update(cx, |v, cx| v.expect_new_item(name, true, cx));
+        }
+        Err(e) => log::warn!("paste as a file: {e:#}"),
+    })
+    .detach();
+}
+
+/// The file [`paste_as_file`] makes of the clipboard's text or picture, written on a background thread: its path. The desktop
+/// pastes the same way (`shell/desktop/operations.rs`).
+pub(crate) fn write_pasted(what: Pasted, dir: PathBuf, cx: &App) -> Task<anyhow::Result<PathBuf>> {
     let format = cx.global::<crate::settings::Settings>().paste_image_format;
-    let task = cx.background_spawn(async move {
+    cx.background_spawn(async move {
         let (label, ext, bytes) = match what {
             Pasted::Text(t) => (t!("Yapıştırılan metin"), ".txt", t.into_bytes()),
             Pasted::Png(png) if format == crate::settings::PasteImageFormat::Png => (t!("Yapıştırılan resim"), ".png", png),
@@ -1791,16 +1823,7 @@ fn paste_as_file(what: Pasted, dir: PathBuf, view: WeakEntity<FolderView>, cx: &
         let path = fileops::unique_name(&dir, &stem, ext);
         std::fs::OpenOptions::new().write(true).create_new(true).open(&path).and_then(|mut f| std::io::Write::write_all(&mut f, &bytes))?;
         anyhow::Ok(path)
-    });
-    cx.spawn(async move |cx| match task.await {
-        Ok(path) => {
-            crate::undo::push(crate::undo::UndoOp::Created { path: path.clone() });
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
-            let _ = view.update(cx, |v, cx| v.expect_new_item(name, cx));
-        }
-        Err(e) => log::warn!("paste as a file: {e:#}"),
     })
-    .detach();
 }
 
 pub(crate) fn drag_archive_items_out(items: Vec<PathBuf>) {

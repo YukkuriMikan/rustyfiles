@@ -9,6 +9,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use gpui_kit::component::scroll::Scrollbar;
 use rf_win::dock::clock;
 use rf_win::dock::startrecent::{self, Pick, Source, When};
 use rf_win::toasts::{self, Ago};
@@ -512,7 +513,11 @@ impl StartView {
             .when(after_pins, |d| d.mt(px(page::SECTION_GAP)))
             .child(h_flex().h(px(page::HEAD_H)).flex_shrink_0().items_center().justify_between().child(heading(t!("Tüm uygulamalar"), pal.text().hsla())).child(button))
             .child(div().h(px(8.)).flex_shrink_0())
-            .child(list)
+            .child(v_flex().relative().flex_1().min_h_0()
+                .child(list)
+                .when(cx.global::<crate::settings::Settings>().show_scrollbar, |d| {
+                    d.child(Scrollbar::vertical(&self.list_scroll).id("start-apps-scrollbar").mode(crate::folder_view::scrollbar_mode()))
+                }))
             .child(div().h(px(12.)).flex_shrink_0())
     }
 

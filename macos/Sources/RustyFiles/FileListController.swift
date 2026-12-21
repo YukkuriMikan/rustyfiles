@@ -60,7 +60,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     private let tileScroll = SwipeScrollView()
     private(set) var viewMode: ViewMode = AppSettings.defaultView
     /// The Settings page, shown in the card in place of the folder.
-    private var settingsView: SettingsView?
+    private(set) var settingsView: SettingsView?
     /// The Home page, the same way.
     private var homeView: HomeView?
     private var diskView: DiskUsageView?

@@ -155,6 +155,8 @@ thread_local! {
     /// How many settings were picked from the search so far (names each pick's pulse).
     static FIND_PICKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static PAGE_SCROLL: std::cell::RefCell<Option<ScrollHandle>> = const { std::cell::RefCell::new(None) };
+    /// Last painted scroll offset of the Settings page, to dismiss an open dropdown popup when the page scrolls.
+    static SETTINGS_SCROLL_Y: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
 }
 
 struct FindTarget {
@@ -404,6 +406,7 @@ const SEARCH_WORDS: &[(&str, &str)] = &[
     ("Windows kabuğu olarak rustyfiles (deneysel)", "shell explorer.exe replace explorer desktop taskbar start menu kabuk masaüstü görev çubuğu başlat"),
     ("Pencere kapatılınca arka planda çalışmaya devam et", "background tray fast start win+e speed arka plan tepsi hızlı açılış"),
     ("Windows başladığında rustyfiles'ı aç", "startup autostart boot sign in başlangıç otomatik başlat açılış"),
+    ("Oturum açıldığında rustyfiles'ı aç", "startup autostart boot sign in login başlangıç otomatik başlat açılış"),
     ("Ses simgesine sağ tık menüyü açsın", "sound volume right click menu output devices speakers mixer ses sağ tık menü çıkış aygıtı hoparlör karıştırıcı"),
     ("Yeniden başlat ve kapat sormadan çalışsın", "shutdown power confirm confirmation restart yeniden başlat kapat onay"),
 ];
@@ -431,6 +434,8 @@ fn matching(all: Vec<Found>, query: &str) -> Vec<Found> {
         })
         // (a setting drawn twice on a page is one result)
         .filter(|f| seen.insert((f.title.clone(), f.sub)))
+        // (not one on a page this system leaves out: the Dock's on Linux)
+        .filter(|f| nav::on_this_system(f.sub))
         .collect()
 }
 
@@ -601,6 +606,9 @@ pub fn open_page(page: Page, cx: &mut App) {
 pub fn open_place(place: Place, cx: &mut App) {
     let subs = nav::subs(place.cat);
     let place = match place.sub {
+        // (a page this system leaves out, asked for by `--settings=dock` or a notice: its category instead)
+        Some(sub) if !nav::on_this_system(sub) && subs.len() == 1 => Place::sub(subs[0].sub),
+        Some(sub) if !nav::on_this_system(sub) => Place::cat(place.cat),
         None if subs.len() == 1 => Place::sub(subs[0].sub),
         _ => place,
     };
@@ -1451,18 +1459,44 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
                 .min_w_0()
                 .h_full()
                 .child(
-                    div().id("settings-page").size_full().overflow_y_scroll().track_scroll(scroll).child(
-                        v_flex()
-                            .w_full()
-                            .max_w(px(980.))
-                            .px_6()
-                            .pt_5()
-                            .pb_8()
-                            .gap_2()
-                            .children(path)
-                            .child(div().pb_2().text_xl().font_weight(FontWeight::SEMIBOLD).child(title))
-                            .children(body),
-                    ),
+                    {
+                        let scroll_seen = scroll.clone();
+                        div().id("settings-page").size_full().overflow_y_scroll().track_scroll(scroll).child(
+                            v_flex()
+                                .relative()
+                                .w_full()
+                                .max_w(px(980.))
+                                .px_6()
+                                .pt_5()
+                                .pb_8()
+                                .gap_2()
+                                // Close any open dropdown popup if the page scrolls (wheel, scrollbar drag, or keyboard),
+                                // even when the trigger scrolled completely out of view.
+                                .child(
+                                    canvas(
+                                        move |_, window, cx| {
+                                            let y = f32::from(scroll_seen.offset().y);
+                                            let moved = SETTINGS_SCROLL_Y.with(|c| {
+                                                let prev = c.get();
+                                                c.set(Some(y));
+                                                prev.is_some_and(|p| (p - y).abs() > 1.0)
+                                            });
+                                            if moved {
+                                                crate::select_box::close_open_for(window.window_handle(), cx);
+                                            }
+                                        },
+                                        |_, _, _, _| {},
+                                    )
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .size_full(),
+                                )
+                                .children(path)
+                                .child(div().pb_2().text_xl().font_weight(FontWeight::SEMIBOLD).child(title))
+                                .children(body),
+                        )
+                    },
                 )
                 .child(
                     // Always drawn while the page is longer than the window (issue 3175: "show a scroll bar at the right side"): the
@@ -1505,7 +1539,8 @@ pub(crate) fn mark_found(title: String, window: &mut Window, cx: &mut App) {
 /// "İlgili ayarlar" at the end of a sub-page (`settings_related`): each a row with the setting's title and where it is; a click
 /// opens that sub-page with the row marked.
 fn related_rows(p: &Palette, sub: Sub) -> Vec<AnyElement> {
-    let links = crate::settings_related::related(sub);
+    // (a link to a page this system leaves out would open an empty page: the Dock's on Linux)
+    let links: Vec<_> = crate::settings_related::related(sub).iter().copied().filter(|&(to, _)| nav::on_this_system(to)).collect();
     if links.is_empty() {
         return Vec::new();
     }
@@ -1847,6 +1882,9 @@ fn shell_off(guard: &std::path::Path) {
 /// Warning appended to the shell-mode confirmation when `ShellAppRuntime.exe` is missing (Windows 10).
 fn shell_prompt_body(has_runtime: bool) -> String {
     let mut body = t!("Bir sonraki oturum açışında Explorer başlamaz; masaüstü, görev çubuğu ve Başlat rustyfiles'tan gelir. Deneysel: bazı Windows parçaları (bildirimler, bazı uygulamaların açılışı) eksik kalabilir. Geri dönmek için bu anahtarı kapatıp oturumu yeniden açın; oturum açarken Shift basılı tutmak da o seferlik Explorer'ı açar.").to_string();
+    // (said on its own: people expected Explorer to close at once and did not know a sign-out is what makes the switch)
+    body.push_str("\n\n");
+    body.push_str(t!("Şimdi bir şey değişmez: Explorer siz oturumu kapatana kadar çalışmaya devam eder. Geçmek için oturumu kapatıp yeniden açın ya da bilgisayarı yeniden başlatın."));
     if !has_runtime {
         body.push_str("\n\n");
         body.push_str(t!("Uyarı: Bu Windows sürümünde ShellAppRuntime.exe yok (ör. Windows 10). Explorer olmadan Windows Ayarları, Store / UWP uygulamaları ve bazı Aç / Kaydet pencereleri çalışmaz ya da donabilir; \"Explorer'ın yerine, Dock'la\" modunu kullanmanız önerilir."));
@@ -1856,6 +1894,8 @@ fn shell_prompt_body(has_runtime: bool) -> String {
 
 /// The shell switch on, asked once more first (it changes what Windows starts at the next sign-in); `then` runs after a "yes".
 fn ask_shell_on(guard: std::path::PathBuf, window: &mut Window, cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
+    #[cfg(windows)]
+    let handle = window.window_handle();
     let rx = crate::prompt::pick_rich(
         t!("rustyfiles Windows kabuğu olsun mu?"),
         shell_prompt_body(rf_win::shell_switch::has_shell_app_runtime()),
@@ -1866,7 +1906,8 @@ fn ask_shell_on(guard: std::path::PathBuf, window: &mut Window, cx: &mut App, th
     );
     cx.spawn(async move |cx| {
         if rx.await == Ok(0) {
-            if let Err(e) = rf_win::shell_switch::set(&guard, true) {
+            let set = rf_win::shell_switch::set(&guard, true);
+            if let Err(e) = &set {
                 log::warn!("shell switch on: {e}");
             }
             cx.update(|cx| {
@@ -1875,6 +1916,32 @@ fn ask_shell_on(guard: std::path::PathBuf, window: &mut Window, cx: &mut App, th
                 then(cx);
                 cx.refresh_windows()
             });
+            // The switch only takes effect at the next sign-in and Explorer keeps running until then: the sign-out is offered here
+            // instead of being left for people to guess (they waited for Explorer to close).
+            #[cfg(windows)]
+            if set.is_ok() && rf_win::shell_switch::explorer_is_shell() {
+                let ask = cx.update_window(handle, |_, window, cx| {
+                    crate::prompt::pick_rich(
+                        t!("Oturumu şimdi kapatalım mı?"),
+                        t!("rustyfiles, oturumu kapatıp yeniden açtığınızda Windows kabuğu olur. Önce açık işlerinizi kaydedin.").to_string(),
+                        None,
+                        vec![(t!("Oturumu kapat").into(), crate::prompt::Kind::Primary), (t!("Sonra").into(), crate::prompt::Kind::Normal)],
+                        window,
+                        cx,
+                    )
+                });
+                if let Ok(rx) = ask
+                    && rx.await == Ok(0)
+                {
+                    cx.background_executor()
+                        .spawn(async {
+                            if let Err(e) = rf_win::dock::power::perform(rf_win::dock::power::Action::SignOut) {
+                                log::warn!("shell switch: sign out: {e:#}");
+                            }
+                        })
+                        .detach();
+                }
+            }
         }
     })
     .detach();
@@ -2041,6 +2108,11 @@ fn choose_run_mode(to: crate::run_mode::Mode, now: crate::run_mode::Facts, guard
 }
 
 fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
+    #[cfg(not(target_os = "linux"))]
+    let date_help = t!("Uygulama: yakın zamanlar \"5 dakika önce\", eskileri Windows'un biçiminde; Sistem: her zaman Windows'un tarih ve saat biçimi; Evrensel: 2026-11-05 13:45");
+    // (on Linux "System" is the date and time format of the user's locale: rf_linux::datefmt)
+    #[cfg(target_os = "linux")]
+    let date_help = t!("Uygulama: yakın zamanlar \"5 dakika önce\", eskileri sistemin biçiminde; Sistem: her zaman sistemin tarih ve saat biçimi; Evrensel: 2026-11-05 13:45");
     let mut v = vec![
         card(
             p,
@@ -2061,7 +2133,7 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             p,
             L::CalendarClock,
             t!("Tarih biçimi"),
-            Some(t!("Uygulama: yakın zamanlar \"5 dakika önce\", eskileri Windows'un biçiminde; Sistem: her zaman Windows'un tarih ve saat biçimi; Evrensel: 2026-11-05 13:45")),
+            Some(date_help),
             dropdown(
                 "datefmt",
                 p,
@@ -3859,7 +3931,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                     let label = if name.is_empty() { none.clone() } else { name.clone() };
                     Choice::new(label, name == cur_theme, move |_, cx| {
                         let n = name.clone();
-                        settings::update(cx, |s| s.theme_folder = n)
+                        crate::theme_bundle::select(n, cx)
                     })
                 })
                 .collect()
@@ -4507,7 +4579,7 @@ fn hsla_alpha(c: u32, a: f32) -> Hsla {
 fn font_choices(cx: &App) -> Vec<String> {
     // the built-in Inal Sans is in the list too, beside the installed fonts
     crate::ui_font::register(cx);
-    built_in_first(sort_font_names(cx.text_system().all_font_names()))
+    built_in_first(sort_font_names(crate::themes::personal_fonts(cx)))
 }
 
 /// The built-in Inal Sans at the head of the list (the user, 2026-12-18), the installed fonts after it as they were.
@@ -4860,6 +4932,13 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some(t!("Seçili öğelerin adları birlikte düzenlenir: kutuda yazılan ya da silinen hepsinde olur, sağ tık sıra numarası ve tarih ekler. Kapalıyken toplu yeniden adlandırma penceresi açılır.")),
         sw("multi-rename", p, s.rename_several_in_place, |s, v| s.rename_several_in_place = v),
     ));
+    v.push(card(
+        p,
+        L::TextCursorInput,
+        t!("Yeni öğeyi hemen yeniden adlandır"),
+        Some(t!("Yeni bir dosya ya da klasör oluşturulunca adı seçili olarak hemen düzenlemeye açılır. Kapalıyken yeni öğe yalnızca seçilir.")),
+        sw("rename-new-item", p, s.rename_new_item, |s, v| s.rename_new_item = v),
+    ));
     part_at(v.len(), Sub::FilesBehaviour);
     v.push(card(p, L::MousePointer, t!("Üzerine gelince seç"), None, sw("hover-sel", p, s.select_on_hover, |s, v| s.select_on_hover = v)));
     v.push(card(
@@ -5008,6 +5087,13 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             }),
         ));
     }
+    v.push(card(
+        p,
+        L::Lock,
+        t!("Şifreli arşiv parolalarını oturum boyunca hatırla"),
+        Some(t!("Kapalıyken parola bellekte tutulmaz ve her işlemde yeniden sorulur")),
+        sw("archive-remember-pw", p, s.archive_remember_passwords, |s, v| s.archive_remember_passwords = v),
+    ));
     {
         use crate::settings::QuickCompress as Q;
         let mut options = vec![(Q::Menu, t!("Yalnızca menüyü aç").to_string()), (Q::Zip, "ZIP".into()), (Q::SevenZ, "7z".into()), (Q::TarZst, "tar.zst".into()), (Q::TarGz, "tar.gz".into()), (Q::Tar, "tar".into())];
@@ -5571,7 +5657,7 @@ fn dev(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 .into_any_element(),
         ),
         terminal_card(p, s, cx),
-        text_editor_card(p, s, &editors),
+        text_editor_card(p, s, &editors, cx),
         card(
             p,
             L::GitCompare,
@@ -5625,9 +5711,36 @@ fn git_card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
     )
 }
 
+/// What "automatic" is in the text editor card: Notepad on Windows.
+#[cfg(not(target_os = "linux"))]
+fn automatic_text_editor(_cx: &mut App) -> String {
+    t!("Otomatik: Not Defteri").to_string()
+}
+
+/// What "automatic" is in the text editor card on Linux: the desktop's program for plain text (`openwith::text_editor_name`),
+/// looked for once on another thread; the page is drawn again when it is known.
+#[cfg(target_os = "linux")]
+fn automatic_text_editor(cx: &mut App) -> String {
+    static NAME: std::sync::Mutex<Option<Option<String>>> = std::sync::Mutex::new(None);
+    static LOOKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let known = NAME.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if known.is_none() && !LOOKING.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        cx.spawn(async move |cx| {
+            let name = cx.background_executor().spawn(async { rf_win::openwith::text_editor_name() }).await;
+            *NAME.lock().unwrap_or_else(|e| e.into_inner()) = Some(name);
+            let _ = cx.update(|cx| cx.refresh_windows());
+        })
+        .detach();
+    }
+    match known.flatten() {
+        Some(name) => format!("{}: {name}", t!("Otomatik")),
+        None => t!("Otomatik").to_string(),
+    }
+}
+
 /// The text editors a file can be edited in with F4 (or the toolbar's "Edit"): Notepad, the usual ones that are installed, the code
 /// editors found for "Open in editor", or any program through "Browse".
-fn text_editor_card(p: &Palette, s: &Settings, code_editors: &[rf_win::editors::Editor]) -> AnyElement {
+fn text_editor_card(p: &Palette, s: &Settings, code_editors: &[rf_win::editors::Editor], cx: &mut App) -> AnyElement {
     // (looked for once: a few files in the programs folders)
     static FOUND: std::sync::OnceLock<Vec<(&'static str, String)>> = std::sync::OnceLock::new();
     let found = FOUND.get_or_init(|| {
@@ -5640,11 +5753,15 @@ fn text_editor_card(p: &Palette, s: &Settings, code_editors: &[rf_win::editors::
         }
         out
     });
-    let mut choices: Vec<(String, String)> = vec![("Notepad".to_string(), "notepad.exe".to_string())];
+    // (Linux has no Notepad: "automatic" is the desktop's program for plain text, see `automatic_text_editor`)
+    let mut choices: Vec<(String, String)> =
+        if cfg!(target_os = "linux") { Vec::new() } else { vec![("Notepad".to_string(), "notepad.exe".to_string())] };
     choices.extend(found.iter().map(|(n, e)| (n.to_string(), e.clone())));
     choices.extend(code_editors.iter().map(|e| (e.name.to_string(), e.exe.display().to_string())));
-    let label = if s.text_editor_path.is_empty() {
-        t!("Otomatik: Not Defteri").to_string()
+    // (Linux: a "notepad.exe" picked from the old Notepad button is no choice there, see `workspace::edit_in_text_editor`)
+    let notepad_on_linux = cfg!(target_os = "linux") && s.text_editor_path.eq_ignore_ascii_case("notepad.exe");
+    let label = if s.text_editor_path.is_empty() || notepad_on_linux {
+        automatic_text_editor(cx)
     } else {
         choices.iter().find(|(_, e)| e.eq_ignore_ascii_case(&s.text_editor_path)).map_or_else(|| s.text_editor_path.clone(), |(n, _)| n.clone())
     };
@@ -6317,7 +6434,8 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         card(
             p,
             L::Power,
-            t!("Windows başladığında rustyfiles'ı aç"),
+            // (Linux: an autostart entry, read by the desktop at sign-in; see rf-linux `dialogs::set_start_with_windows`)
+            if cfg!(target_os = "linux") { t!("Oturum açıldığında rustyfiles'ı aç") } else { t!("Windows başladığında rustyfiles'ı aç") },
             None,
             switch("start-win", p, start_on, move |window, _| {
                 if let Ok(exe) = std::env::current_exe().map(|e| rf_win::package::launch_path(&e)) {
@@ -6587,15 +6705,20 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     out.extend(archives);
     part_at(out.len(), Sub::Integration);
     // other apps' Open / Save / folder dialogs show rustyfiles (needs rustyfiles_dialog.dll)
+    // (issue 4165: Smart App Control blocks the unsigned dialog DLL inside browsers, so the card says so while it is on)
+    let dialogs_desc: String = {
+        let base = if has_dll {
+            t!("Uygulamaların dosya açma, kaydetme ve klasör seçme pencereleri rustyfiles ile açılır. Pencereye kendi seçeneklerini ekleyen uygulamalarda Windows'un penceresi açılır. Açık uygulamalarda, yeniden başlatınca geçerli olur.")
+        } else {
+            t!("rustyfiles_dialog.dll bulunamadı: rustyfiles'ı kurulum betiğiyle kurun.")
+        };
+        if rf_win::smart_app_control::is_on() { format!("{base} {}", t!("Akıllı Uygulama Denetimi açık: rustyfiles imzalanana kadar tarayıcılarda indirmeler engellenebilir.")) } else { base.to_string() }
+    };
     out.push(card(
         p,
         L::FolderOpen,
         t!("Aç / Kaydet pencerelerinde rustyfiles"),
-        Some(if has_dll {
-            t!("Uygulamaların dosya açma, kaydetme ve klasör seçme pencereleri rustyfiles ile açılır. Pencereye kendi seçeneklerini ekleyen uygulamalarda Windows'un penceresi açılır. Açık uygulamalarda, yeniden başlatınca geçerli olur.")
-        } else {
-            t!("rustyfiles_dialog.dll bulunamadı: rustyfiles'ı kurulum betiğiyle kurun.")
-        }),
+        Some(dialogs_desc.as_str()),
         switch("dlg", p, dialogs_on, move |window, _| {
             if !has_dll && !dialogs_on {
                 return;

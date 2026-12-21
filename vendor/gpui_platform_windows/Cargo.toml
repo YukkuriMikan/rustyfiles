@@ -38,12 +38,13 @@ gpui_renderer_d3d11 = { version = "=0.3.0", optional = true }
 gpui_util = { version = "=0.3.0" }
 itertools = "0.14.0"
 log = { version = "0.4", default-features = false, features = ["std"] }
-parking_lot = "0.12.1"
+parking_lot = "0.13.0"
 rand = { version = "0.9", default-features = false, features = ["std", "std_rng", "os_rng"] }
 raw-window-handle = "0.6"
 gpui_scheduler = { version = "=0.3.0" }
 # light automatic hinting of fonts without hints (src/autohint.rs)
 skrifa = "0.50"
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
 smallvec = { version = "1.6", features = ["union", "const_new"] }
 unicode-bidi = { version = "0.3.18", default-features = false, features = ["hardcoded-data"] }
 uuid = { version = "1.1", features = ["serde", "v5"] }

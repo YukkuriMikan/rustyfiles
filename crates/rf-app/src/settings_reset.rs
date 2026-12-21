@@ -29,6 +29,7 @@ use crate::settings_nav::Sub;
 ///
 /// - `adaptive_offered`: the one-time move from "details" to "adaptive" was made; resetting it would offer the move again.
 /// - `background_offered`, `background_notice_due`: the one-time turn of background mode on was looked at, and its notice is due.
+/// - `flight_offered`: the one-time turn of the minimize flight on was looked at.
 /// - `live_wallpaper_offered`, `live_wallpaper_notice_due`: the same for the live-wallpaper turn-on.
 /// - `donate_never`, `donate_next_ms`, `donate_seen`: the coffee strip's own schedule and "never again".
 /// - `first_start_ms`, `star_asked`, `starts`: when this copy first ran, whether the star strip was answered, how often it ran.
@@ -39,7 +40,7 @@ use crate::settings_nav::Sub;
 /// - `parts_unnamed_in_old_file`: serde-skipped, the migration's working set; never in the file to begin with.
 const KEEP_ALWAYS: &[&str] = &[
 
-    "adaptive_offered", "background_notice_due", "background_offered", "dock_one_switch", 
+    "adaptive_offered", "background_notice_due", "background_offered", "dock_one_switch", "flight_offered", 
     "donate_never", "donate_next_ms", "donate_seen", "first_start_ms", "live_wallpaper_notice_due", 
     "live_wallpaper_offered", "parts_unnamed_in_old_file", "quick_setup_clicked", 
     "seasonal_notice", "seasonal_strip_seen", "star_asked", "starts", "tip_answered_ms", 
@@ -92,6 +93,10 @@ pub fn reset_fields(settings: &mut Settings, sub: Sub) {
         if field != "language" {
             copy_field(settings, &defaults, field);
         }
+    }
+    // (what a theme bundle replaced is put back when the theme goes: after a reset of the theme page it would bring old values back)
+    if fields_on(sub).contains(&"theme_folder") {
+        settings.before_bundle = None;
     }
 }
 
@@ -170,14 +175,14 @@ const FIELD_NAMES: &[&str] = &[
     "toolbar_order", "toolbar_right_order", "toolbar_look", "toolbar_icon_size", 
     "toolbar_windows_icons", "sidebar_windows_icons", "toolbar_accent_icons", "menu_windows_icons", 
     "toolbar_commands", "preview_width", "preview_position", "props_size", "app_icon", 
-    "preview_height", "preview_details", "renderer", "restore_session", "session_tabs", 
+    "preview_height", "preview_picture_height", "preview_details", "renderer", "restore_session", "session_tabs", 
     "session_active", "session_panes", "session_tab_marks", "saved_sessions", "pinned", 
     "folder_aliases", "hidden_drives", "hidden_places", "accent_color", "open_rules", 
     "open_packaged_alone", "run_in_background", "show_perf_info", "notify_long_ops", 
     "sound_long_ops", "auto_update", "beta_updates", "first_start_ms", "starts", "star_asked", 
     "donate_next_ms", "donate_never", "donate_seen", "quick_setup_closed", "quick_setup_clicked", 
     "tips_off", "tips_done", "tips_waiting", "tip_answered_ms", "adaptive_offered", 
-    "background_offered", "background_notice_due", "show_extensions", "hide_shortcut_extensions", "hide_shortcut_arrows", 
+    "background_offered", "background_notice_due", "flight_offered", "show_extensions", "hide_shortcut_extensions", "hide_shortcut_arrows", 
     "keybindings", "dialog_folders", "dialog_last_folders", "dialog_windows_apps", "window", 
     "window_display", "date_format", "startup", "startup_pages", "focus_new_tab", "reuse_existing_tab", "new_tab_opens", 
     "new_tab_folder", "last_tab_close", "tab_close_buttons", "tabs_reach_top", "menu_side_buttons", 
@@ -200,7 +205,7 @@ const FIELD_NAMES: &[&str] = &[
     "windows_preview_icons", "bookmarks_bar", "bookmarks_live_drag", "bookmarks_bar_tab_height", 
     "show_overlays", "show_checkboxes", "state_api", "single_click", "open_folders_in_new_tab", 
     "confirm_delete", "delete_to_bin", "warn_extension_change", "fix_name_characters", 
-    "rename_several_in_place", "select_on_hover", "tabs_fit_names", "list_columns_first", 
+    "rename_several_in_place", "rename_new_item", "select_on_hover", "tabs_fit_names", "list_columns_first", 
     "list_item_width", "ctrl_wheel_layouts", "ctrl_wheel_scrolls", "pinch_zoom", "recent_arrivals", "tab_shows_path", 
     "catch_explorer_windows", "theme_folder", "tab_terminal_button", "type_to_filter", 
     "filter_arrow_navigation", "type_to_search", "double_click_up", "parent_row", "right_click_name_chars", "row_selection_box", "tile_padding_select",
@@ -212,7 +217,7 @@ const FIELD_NAMES: &[&str] = &[
     "sidebar_user_folders", "hd_pinned_top", "hd_own_window", "sidebar_bin_in_list", 
     "sidebar_recycle_place", "recycle_pin_position", "addons_auto_update", "sidebar_drive_space", 
     "sidebar_drive_bars", "sidebar_drive_free", "sidebar_network_drives_apart", "sidebar_tree", 
-    "sidebar_tree_follow", "address_commands", "address_real_names", "browse_archives", 
+    "sidebar_tree_follow", "address_commands", "address_real_names", "browse_archives", "archive_remember_passwords", 
     "archives_open_in", "quick_compress", "quick_extract", "plain_drag", "spring_folders", 
     "own_thumbnails", "open_after_extract", "extract_taken", "search_index", "name_index", "index_excluded", 
     "index_hard_drives", "index_drives", "index_clouds", "ide_button", "ide_path", "terminal_path", 
@@ -226,7 +231,7 @@ const FIELD_NAMES: &[&str] = &[
     "dock_status_order", "dock_status_hidden", "dock_side_tall", "dock_side_same", 
     "dock_side_size", "dock_autohide", "dock_autohide_windows", "dock_autohide_delay", 
     "dock_autohide_slide", "dock_start_main_only", "dock_calendar_url", "dock_opaque", 
-    "dock_adaptive_tone", "dock_performance", "dock_show_desktop", "dock_hypertask", "hypertask_key", 
+    "dock_adaptive_tone", "dock_performance", "dock_show_desktop", "dock_hypertask", "hypertask_key", "hypersnip_snip", 
     "dock_clock_seconds", "dock_clock_hide_date", "dock_battery_level", "dock_labels", "dock_text_color", "dock_pins_left", "dock_apps_left", 
     "dock_hide_places", "dock_hide_recycle_bin", "dock_hide_downloads", "dock_running_divider", "dock_recent_apps", 
     "dock_switcher_hover_selects", "dock_app_badges", "dock_lively", "dock_lock_icons", 
@@ -265,11 +270,11 @@ const FIELDS_ON: &[(Sub, &[&str])] = &[
     (Sub::FilesView, &["alternating_rows", "columns", "compact_items", "files_first", "heatmap", "hide_shortcut_arrows", "hide_shortcut_extensions", "list_columns_first", "list_item_width", "list_thumbnails", "parent_row", "show_checkboxes", "show_dot_files", "show_extensions", "show_hidden", "show_overlays", "show_system_files", "show_thumbnails", "thumb_app_badge", "tile_name_lines", "tile_size_line", "video_badge", "video_badge_corner", "windows_placeholder_icons", "windows_preview_icons"]),
     (Sub::FilesLayout, &["columns", "ctrl_wheel_layouts", "ctrl_wheel_scrolls", "pinch_zoom", "default_grid_size", "default_group", "default_row_size", "default_sort", "default_sort_desc", "default_sort_then", "default_view", "files_first", "folders_first", "list_columns_first", "list_item_width", "sync_layout"]),
     (Sub::FilesBehaviour, &["address_commands", "address_real_names", "backspace_to_parent", "double_click_up", "filter_arrow_navigation", "item_hover_details", "open_folders_in_new_tab", "right_click_name_chars", "row_selection_box", "tile_padding_select", "select_on_hover", "select_previous_on_up", "show_hidden", "single_click", "tc_keys", "tc_confirm_ops", "this_pc_opens_home", "type_to_filter", "type_to_search"]),
-    (Sub::FilesDelete, &["confirm_delete", "delete_to_bin", "fast_recycle", "fix_name_characters", "rename_several_in_place", "warn_extension_change"]),
+    (Sub::FilesDelete, &["confirm_delete", "delete_to_bin", "fast_recycle", "fix_name_characters", "rename_new_item", "rename_several_in_place", "warn_extension_change"]),
     (Sub::FilesCopy, &["copy_disk_kinds", "copy_speed_limit", "copy_verify", "fast_file_ops", "plain_drag", "spring_folders", "wsl_drop_zone"]),
-    (Sub::FilesArchives, &["archives_open_in", "browse_archives", "convert_defaults", "extract_taken", "open_after_extract", "quick_compress", "quick_extract"]),
+    (Sub::FilesArchives, &["archive_remember_passwords", "archives_open_in", "browse_archives", "convert_defaults", "extract_taken", "open_after_extract", "quick_compress", "quick_extract"]),
     (Sub::FilesSizes, &["calculate_folder_sizes", "duplicates_min_mb", "folder_size_on_disk", "folder_sizes_everything", "folder_sizes_on_network"]),
-    (Sub::FilesPreview, &["preview_details", "preview_folder_size_on_request", "preview_height", "preview_open", "preview_position", "preview_width"]),
+    (Sub::FilesPreview, &["preview_details", "preview_folder_size_on_request", "preview_height", "preview_open", "preview_picture_height", "preview_position", "preview_width"]),
     (Sub::Tags, &[]),
     (Sub::Aliases, &["folder_aliases"]),
     (Sub::FileTypes, &["open_packaged_alone", "open_rules"]),
@@ -289,7 +294,7 @@ const FIELDS_ON: &[(Sub, &[&str])] = &[
     (Sub::LookWindow, &["directlook_enabled", "look_pictures_open", "space_quicklook"]),
     (Sub::LookContent, &[]),
     (Sub::LookTypes, &[]),
-    (Sub::Addons, &["addons_auto_update", "hd_downloads", "hd_own_window", "hypertask_key"]),
+    (Sub::Addons, &["addons_auto_update", "hd_downloads", "hd_own_window", "hypertask_key", "hypersnip_snip"]),
     (Sub::Ferry, &["ferry_auto_accept_trusted", "ferry_enabled", "ferry_visibility"]),
     (Sub::Organizer, &[]),
     (Sub::Performance, &["renderer", "show_perf_info", "thumb_cache_mb", "thumb_disk_cache", "thumb_disk_mb"]),

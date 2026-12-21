@@ -73,6 +73,9 @@ pub(crate) enum Needs {
     Nothing,
     /// The dock runs: the islands, the panels and the shell host are all one process, started only by the dock switch.
     DockOn,
+    /// The dock runs and hides automatically: the settings of how it hides and comes back do nothing otherwise (the user, 2026-12-20:
+    /// "Slide away" looked like a setting of its own while auto-hide was off).
+    AutoHide,
 }
 
 impl Needs {
@@ -81,6 +84,7 @@ impl Needs {
         match self {
             Needs::Nothing => true,
             Needs::DockOn => s.dock_enabled,
+            Needs::AutoHide => s.dock_enabled && s.dock_autohide,
         }
     }
 
@@ -89,6 +93,7 @@ impl Needs {
         match self {
             Needs::Nothing => "",
             Needs::DockOn => t!("Dock kapalı: bu ayar yalnızca Dock çalışırken işe yarar. Açmak için sayfanın başındaki Dock anahtarını kullanın."),
+            Needs::AutoHide => t!("Otomatik gizleme kapalı: bu ayar yalnızca \"Dock'u otomatik gizle\" açıkken işe yarar."),
         }
     }
 }
@@ -320,7 +325,7 @@ pub(crate) fn entries() -> Vec<Entry> {
             "dock-autohide-windows",
             "dock_autohide_windows",
             General,
-            dock,
+            Needs::AutoHide,
             L::AppWindow,
             t!("Yalnızca bir pencere Dock'un üstüne gelince gizle"),
             Some(t!("Otomatik gizleme açıkken Dock yalnızca bir pencere onun durduğu yere uzanınca saklanır; pencere küçültülünce, kapanınca ya da çekilince kendiliğinden geri gelir.")),
@@ -330,7 +335,7 @@ pub(crate) fn entries() -> Vec<Entry> {
             "dock-autohide-delay",
             "dock_autohide_delay",
             General,
-            dock,
+            Needs::AutoHide,
             L::Timer,
             t!("Gizlenmeden önce bekleme"),
             Some(t!("Otomatik gizleme açıkken imleç Dock'tan ayrıldıktan sonra ne kadar beklenip saklanacağı.")),
@@ -340,7 +345,7 @@ pub(crate) fn entries() -> Vec<Entry> {
             "dock-autohide-slide",
             "dock_autohide_slide",
             General,
-            dock,
+            Needs::AutoHide,
             L::MoveVertical,
             t!("Kayarak gizlen"),
             Some(t!("Otomatik gizleme açıkken Dock bir anda kaybolmak yerine ekranın kenarından aşağı kayar ve yukarı kayarak geri gelir.")),
@@ -350,7 +355,7 @@ pub(crate) fn entries() -> Vec<Entry> {
             "dock-reveal-delay",
             "dock_reveal_delay",
             General,
-            dock,
+            Needs::AutoHide,
             L::Clock,
             t!("Dock çıkmadan önce kenarda bekle"),
             Some(t!("Otomatik gizleme açıkken Dock, imleç ekranın kenarında bu kadar kalınca çıkar. Böylece penceresinin alt kenarında düğmeleri olan uygulamalar, imleç oradan her geçtiğinde Dock açılmadan kullanılabilir.")),
@@ -1778,14 +1783,14 @@ mod tests {
     #[test]
     fn everything_but_the_dock_switch_needs_the_dock() {
         let off = Settings { dock_enabled: false, ..Default::default() };
-        let on = Settings { dock_enabled: true, ..Default::default() };
+        let on = Settings { dock_enabled: true, dock_autohide: true, ..Default::default() };
         for e in entries() {
             if e.field == "dock_enabled" {
                 assert_eq!(e.needs, Needs::Nothing);
                 assert!(e.needs.met(&off), "the switch that starts the dock must work while the dock is off");
                 assert_eq!(e.state(&off), RowState::Live);
             } else {
-                assert_eq!(e.needs, Needs::DockOn, "{}", e.field);
+                assert!(matches!(e.needs, Needs::DockOn | Needs::AutoHide), "{}", e.field);
                 assert!(!e.needs.met(&off), "{} must not be usable while the dock is off", e.field);
                 assert!(e.needs.met(&on));
                 assert!(!e.needs.reason().is_empty());
@@ -1794,6 +1799,14 @@ mod tests {
             assert_eq!(e.state(&on), RowState::Live, "{}", e.field);
         }
         assert!(Needs::Nothing.reason().is_empty());
+        // how the dock hides and comes back: only while it hides automatically
+        let shown = Settings { dock_enabled: true, dock_autohide: false, ..Default::default() };
+        for f in ["dock_autohide_windows", "dock_autohide_delay", "dock_autohide_slide", "dock_reveal_delay"] {
+            let e = entries().into_iter().find(|e| e.field == f).unwrap();
+            assert_eq!(e.needs, Needs::AutoHide, "{f}");
+            assert_eq!(e.state(&shown), RowState::Inert, "{f} does nothing while the dock never hides");
+        }
+        assert_eq!(entries().into_iter().find(|e| e.field == "dock_autohide").unwrap().needs, Needs::DockOn);
     }
 
     /// Writes a control once with a value other than the current one.

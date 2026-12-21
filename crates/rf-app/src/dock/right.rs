@@ -912,7 +912,10 @@ fn show_desktop_strip(pal: Palette, k: f32, vertical: bool) -> impl IntoElement 
         .when(vertical, |d| d.mt(px(plan::RIGHT_GAP * k)).h(px((plan::SHOW_DESKTOP_W + plan::SIDE_PAD) * k)).mb(px(-plan::SIDE_PAD * k)).w(px(plan::BUTTON * k)))
         .flex_shrink_0()
         .rounded(px(3. * k))
-        .border_l_1()
+        // the hairline stands between the strip and the clock: on its left on a horizontal dock, on its top on a vertical one (a
+        // Discord report, 2026-12-19: on a right-side Dock the line ran down the strip's side)
+        .when(!vertical, |d| d.border_l_1())
+        .when(vertical, |d| d.border_t_1())
         .border_color(pal.separator().hsla())
         .hover(move |s| s.bg(pal.hover_fill().hsla()))
         .on_click(|_, _, _| crate::shell::keylayer::toggle_show_desktop())

@@ -853,6 +853,11 @@ pub struct ColumnPrefs {
     /// the Type column's width because the two columns stand in the same place in different listings.
     #[serde(skip_serializing_if = "is_zero_u16")]
     pub location_width: u16,
+    /// This folder chose which columns are on in it from the header menu or the property chooser. It stays false in Settings
+    /// and in a folder entry a resize made. The widths and the order stay with the folder and which columns are on follows
+    /// Settings until the folder makes that choice itself (issue 4053).
+    #[serde(skip_serializing_if = "is_false")]
+    pub chosen_in_folder: bool,
 }
 
 fn is_hundred(v: &u16) -> bool {
@@ -866,6 +871,10 @@ pub fn rem_for(percent: u16) -> f32 {
 
 fn is_zero_u16(v: &u16) -> bool {
     *v == 0
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 pub const DEFAULT_SEARCH_MAX_RESULTS: usize = 50_000;
@@ -900,6 +909,47 @@ impl Default for ColumnPrefs {
             properties: Vec::new(),
             name_width: 0,
             location_width: 0,
+            chosen_in_folder: false,
+        }
+    }
+}
+
+impl ColumnPrefs {
+    /// Which columns are on follows Settings until this folder chose them itself. The widths and the order and the chosen
+    /// property columns stay as the folder has them (issue 4053).
+    pub fn follow_settings(&mut self, settings: &Self) {
+        if self.chosen_in_folder {
+            return;
+        }
+        self.modified = settings.modified;
+        self.created = settings.created;
+        self.kind = settings.kind;
+        self.size = settings.size;
+        self.tags = settings.tags;
+        self.git = settings.git;
+        self.sync = settings.sync;
+        self.git_message = settings.git_message;
+        self.git_author = settings.git_author;
+        self.git_date = settings.git_date;
+        self.git_hash = settings.git_hash;
+    }
+
+    /// A change to which columns are on is the choice of that folder from then on. A width or order change alone is not.
+    pub fn note_folder_choice(&mut self, before: &Self) {
+        let shown = |c: &Self| {
+            (
+                c.modified, c.created, c.kind, c.size, c.tags, c.git, c.sync, c.git_message, c.git_author, c.git_date,
+                c.git_hash,
+            )
+        };
+        // (a function, not a closure: a closure cannot say that the names borrow from its argument)
+        fn names(c: &ColumnPrefs) -> Vec<&str> {
+            let mut names: Vec<&str> = c.properties.iter().map(|p| p.split(':').next().unwrap_or(p.as_str())).collect();
+            names.sort_unstable();
+            names
+        }
+        if shown(self) != shown(before) || names(self) != names(before) {
+            self.chosen_in_folder = true;
         }
     }
 }
@@ -1146,6 +1196,10 @@ pub struct Settings {
     /// The pane's height at the bottom (drag its top edge). Written only once the user has moved it.
     #[serde(skip_serializing_if = "is_default_preview_height")]
     pub preview_height: f32,
+    /// The picture's height in the pane at the right (drag the line under it, issue 1133). `None`: each kind's own default; written
+    /// only once the user has moved it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_picture_height: Option<f32>,
     /// The file's details under its preview (type, size, dates, location, the hash button). Asked for on the rustyfiles Discord: "Hope
     /// the Properties can have an option to hide".
     pub preview_details: bool,
@@ -1237,6 +1291,8 @@ pub struct Settings {
     pub adaptive_offered: bool,
     /// The one-time turn of "run in the background" to on for a file from before 1.2.0 (`migrate`) has been looked at.
     pub background_offered: bool,
+    /// The one-time turn of `dock_minimize_flight` to on for an install from before it was the default (`migrate`) has been looked at.
+    pub flight_offered: bool,
     /// That turn happened and its notice (`notices`, a strip at the window's foot) is still to be shown.
     pub background_notice_due: bool,
     pub show_extensions: bool,
@@ -1465,7 +1521,7 @@ pub struct Settings {
     pub cursor_shake: bool,
     /// UI font family; `None` = Segoe UI Variable / system.
     pub font: Option<String>,
-    /// The text size of the file manager's windows, percent of the usual (87, 100 or 112). Issue 89: "For lower resolution screens,
+    /// The text size of the file manager's windows, percent of the usual (87, 93, 100, 112 or 125). Issue 89: "For lower resolution screens,
     /// the current font size is too large". It sets the windows' base size, which the texts are measured in.
     #[serde(skip_serializing_if = "is_hundred")]
     pub text_percent: u16,
@@ -1547,6 +1603,9 @@ pub struct Settings {
     pub fix_name_characters: bool,
     /// F2 on several items edits their names in place, all at once (issue 435); off: the bulk rename window opens.
     pub rename_several_in_place: bool,
+    /// A new file or folder opens its inline rename box as soon as it is listed, its name selected, so the name can be typed
+    /// right away (discussion 2907). On by default, matching Explorer; off: the new item is only selected.
+    pub rename_new_item: bool,
     pub select_on_hover: bool,
     /// Each tab as wide as its name (within the usual limits) instead of all tabs equally wide. Issue 119.
     pub tabs_fit_names: bool,
@@ -1582,6 +1641,8 @@ pub struct Settings {
     pub catch_explorer_windows: bool,
     /// A theme folder's name in `<settings folder>\themes` (colours and icons, issues 93 and 94); empty: none.
     pub theme_folder: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) before_bundle: Option<crate::theme_bundle::Appearance>,
     /// The terminal button on each folder's tab. Issue 119: it was in the way of clicks on narrow tabs.
     pub tab_terminal_button: bool,
     /// Typing in a folder's list filters it by name (the filter bar opens with the letters); off: typing selects the item whose
@@ -1712,6 +1773,8 @@ pub struct Settings {
     pub address_real_names: bool,
     /// Double-clicking a ZIP/7z/tar opens it like a folder (read-only).
     pub browse_archives: bool,
+    /// Keep passwords entered for encrypted archives in memory for the current session (on by default, issue 3484).
+    pub archive_remember_passwords: bool,
     /// Where an archive opened like a folder goes (Discord, 2026-11-20: "an option/toggle to make zips open separately from the
     /// normal window").
     pub archives_open_in: ArchiveOpen,
@@ -1927,6 +1990,9 @@ pub struct Settings {
     /// administrator right or registry change is needed (off). Only while the add-on is installed; Windows' Task Manager is the way
     /// out when it fails to start.
     pub hypertask_key: bool,
+    /// The snip (Win+Shift+S, the control centre's button, `--snip`) is the HyperSnip add-on's while it is installed. On: installing
+    /// the add-on is the choice; the built-in snip stays for when it is switched off, removed, or fails to start.
+    pub hypersnip_snip: bool,
     /// The Dock's clock shows the seconds, and is then drawn again every second (off by default).
     pub dock_clock_seconds: bool,
     /// The Dock's clock is the time alone, one line, without the date under it (off). A user wanted the bar as quiet as a clock
@@ -2264,6 +2330,7 @@ impl Default for Settings {
             preview_width: 300.,
             preview_position: rf_core::previewpane::PreviewPos::Right,
             preview_height: rf_core::previewpane::BOTTOM_DEFAULT_H,
+            preview_picture_height: None,
             restore_session: true,
             session_tabs: Vec::new(),
             session_panes: Vec::new(),
@@ -2302,6 +2369,7 @@ impl Default for Settings {
             tip_answered_ms: 0,
             adaptive_offered: false,
             background_offered: false,
+            flight_offered: false,
             background_notice_due: false,
             show_extensions: true,
             hide_shortcut_extensions: false,
@@ -2432,6 +2500,7 @@ impl Default for Settings {
             warn_extension_change: true,
             fix_name_characters: true,
             rename_several_in_place: false,
+            rename_new_item: true,
             select_on_hover: false,
             tabs_fit_names: false,
             vertical_tabs: false,
@@ -2446,6 +2515,7 @@ impl Default for Settings {
             tab_shows_path: false,
             catch_explorer_windows: false,
             theme_folder: String::new(),
+            before_bundle: None,
             tab_terminal_button: true,
             preview_details: true,
             preview_autoplay_video: false,
@@ -2501,6 +2571,7 @@ impl Default for Settings {
             address_commands: true,
             address_real_names: false,
             browse_archives: true,
+            archive_remember_passwords: true,
             quick_compress: QuickCompress::Zip,
             archive_choices: ArchiveChoices::default(),
             quick_extract: QuickExtract::Named,
@@ -2579,6 +2650,7 @@ impl Default for Settings {
             dock_show_desktop: false,
             dock_hypertask: false,
             hypertask_key: false,
+            hypersnip_snip: true,
             dock_clock_seconds: false,
             dock_clock_hide_date: false,
             dock_battery_level: false,
@@ -2641,7 +2713,8 @@ impl Default for Settings {
             shell_hide_taskbar: true,
             shell_taskbar_fully_hidden: false,
             shell_volume_keys: true,
-            dock_minimize_flight: false,
+            // on by default since 1.3.2 (the user, 2026-12-19: windows should keep their minimize motion; a genie into the Dock comes as a choice)
+            dock_minimize_flight: true,
             snip_autosave: false,
             snip_sound: true,
             dock_one_switch: false,
@@ -2803,6 +2876,12 @@ pub fn compact_menus() -> bool {
 /// do not get the main window's, so they set it from here and size their rows by [`text_scale`].
 pub fn text_rem() -> f32 {
     rem_for(TEXT_PERCENT.load(Ordering::Relaxed))
+}
+
+impl Settings {
+    pub(crate) fn apply_text_size(&self) {
+        TEXT_PERCENT.store(crate::themes::text_percent().unwrap_or(self.text_percent), Ordering::Relaxed);
+    }
 }
 
 /// The text size as a factor of the usual (0.75 to 1.25), for the measures given in px.
@@ -3122,6 +3201,15 @@ impl Settings {
             }
             self.background_offered = true;
         }
+        // The minimize flight became the default with the Dock on 2026-12-19 (the user's decision). Before, it was off by default, and a
+        // file that says `false` mostly says nothing more than that: on an install from before then it is turned on, once. The cost,
+        // which the user accepted: someone who had turned it off on purpose sees it on once and turns it off again.
+        if !self.flight_offered {
+            if !self.dock_minimize_flight && flight_off_is_old_default(self.first_start_ms) {
+                self.dock_minimize_flight = true;
+            }
+            self.flight_offered = true;
+        }
         // The one dock switch (`dock/parts.rs`): a file with the dock on that came from before it and does not name a part cannot be
         // told from "the user chose this" (a save writes only what changed, so the old `false` defaults were often never written), and
         // nobody is given a keyboard hook or a hidden taskbar by an update: the parts it does not name are held off, the Dock page
@@ -3288,7 +3376,7 @@ impl Settings {
         SOLID_CLEARTYPE.store(self.solid_cleartype, Ordering::Relaxed);
         EXPLORER_METRICS.store(self.windows_file_explorer_theme && self.explorer_metrics, Ordering::Relaxed);
         COMPACT_MENUS.store(self.windows_file_explorer_theme && self.compact_menus, Ordering::Relaxed);
-        TEXT_PERCENT.store(self.text_percent, Ordering::Relaxed);
+        self.apply_text_size();
         COMMAND_BAR_HEIGHT.store(self.command_bar_height, Ordering::Relaxed);
         DOCK_ON_RIGHT.store(self.dock_position == DockPosition::Right, Ordering::Relaxed);
         MAIN_ONLY.store(main_window_only(self.backdrop), Ordering::Relaxed);
@@ -3313,6 +3401,7 @@ impl Settings {
         COMPACT_ITEMS.store(self.compact_items, Ordering::Relaxed);
         TILE_NAME_LINES.store(self.tile_name_lines.clamp(2, 4), Ordering::Relaxed);
         TILE_SIZE_LINE.store(self.tile_size_line, Ordering::Relaxed);
+        crate::archive_view::set_remember_passwords(self.archive_remember_passwords);
         crate::places::RECENT_ARRIVALS.store(self.recent_arrivals, Ordering::Relaxed);
         rf_win::dnd::set_plain_drag(match self.plain_drag {
             PlainDrag::Auto => 0,
@@ -3383,6 +3472,15 @@ fn background_off_is_old_default(first_start_ms: i64, tips_done: &[String]) -> b
     first_start_ms > 0 && first_start_ms < BACKGROUND_DEFAULT_SINCE_MS && !tips_done.iter().any(|t| t == "background")
 }
 
+/// When the minimize flight became the default (Unix ms, 2026-12-19 16:49 UTC).
+const FLIGHT_DEFAULT_SINCE_MS: i64 = 1_797_698_965_000;
+
+/// Whether the minimize flight being off says nothing about a choice (see `migrate`): the install began before it was the default. Test
+/// copies never stamp a first start and are left alone.
+fn flight_off_is_old_default(first_start_ms: i64) -> bool {
+    first_start_ms > 0 && first_start_ms < FLIGHT_DEFAULT_SINCE_MS
+}
+
 /// What this process last knew the settings file to hold (see [`Settings::save`]); `None` before the first `load`.
 static BASELINE: crate::settings_merge::BaselineCell = parking_lot::Mutex::new(None);
 
@@ -3429,12 +3527,13 @@ pub fn apply_component_theme(cx: &mut App) {
         t.tokens.popover = p.card_bg.into();
         t.popover_foreground = p.text;
     });
-    // the chosen font, else Windows 11's own typeface (optical sizes) when present
+    // A theme overrides the chosen family only while it is active and the family is available.
     let explorer_font = {
         let s = cx.global::<Settings>();
         s.windows_file_explorer_theme && s.explorer_metrics
     };
-    if let Some(f) = cx.global::<Settings>().font.clone() {
+    crate::themes::prepare_font(cx);
+    if let Some(f) = crate::themes::font().or_else(|| cx.global::<Settings>().font.clone()) {
         // the built-in Inal Sans is loaded only when it is the chosen font
         crate::ui_font::prepare(&f, cx);
         Theme::update(cx, |t| t.font_family = f.into());
@@ -3444,6 +3543,8 @@ pub fn apply_component_theme(cx: &mut App) {
         Theme::update(cx, |t| t.font_family = "Segoe UI".into());
     } else if std::path::Path::new(r"C:\Windows\Fonts\SegUIVar.ttf").exists() {
         Theme::update(cx, |t| t.font_family = "Segoe UI Variable Text".into());
+    } else {
+        Theme::update(cx, |t| t.font_family = ".SystemUIFont".into());
     }
 }
 
@@ -3483,7 +3584,7 @@ pub fn update(cx: &mut App, f: impl FnOnce(&mut Settings)) {
     }
     s.apply_side_effects();
     apply_component_theme(cx);
-    let icon_pack_changed = s.icon_theme != old.icon_theme || s.icon_theme_pack != old.icon_theme_pack;
+    let icon_pack_changed = s.icon_theme != old.icon_theme || s.icon_theme_pack != old.icon_theme_pack || s.theme_folder != old.theme_folder;
     let theme_changed = s.theme != old.theme;
     std::thread::spawn(move || {
         s.save();
@@ -3540,8 +3641,66 @@ pub fn update_live(cx: &mut App, f: impl FnOnce(&mut Settings)) {
     .detach();
 }
 
+/// Whether creating a file or folder starts its inline rename box at once (discussion 2907). A named rule so the Settings
+/// switch has one meaning everywhere and can be tested without a window.
+pub fn starts_rename_after_create(s: &Settings) -> bool {
+    s.rename_new_item
+}
+
 #[cfg(test)]
 mod tests {
+    /// Discussion 2907: renaming a new item right away is on by default (matching Explorer), stays on in a file that never
+    /// named it, and survives a save and load once turned off.
+    #[test]
+    fn renaming_a_new_item_is_on_by_default_and_survives_save_and_load() {
+        let def = Settings::default();
+        assert!(def.rename_new_item, "discussion 2907: on by default");
+        assert!(super::starts_rename_after_create(&def), "a new item opens its rename box by default");
+
+        let mut settings = Settings::parse_lenient("").unwrap();
+        assert!(settings.rename_new_item);
+        settings.rename_new_item = false;
+        assert!(!super::starts_rename_after_create(&settings));
+        let text = toml::to_string_pretty(&settings).unwrap();
+        assert!(text.contains("rename_new_item = false"), "{text}");
+        let restored = Settings::parse_migrated(&text).unwrap();
+        assert!(!restored.rename_new_item);
+        assert!(!super::starts_rename_after_create(&restored));
+
+        let explicit_on = Settings::parse_migrated("rename_new_item = true\n").unwrap();
+        assert!(explicit_on.rename_new_item);
+        assert!(super::starts_rename_after_create(&explicit_on));
+    }
+
+    /// Issue 4053: a resize saved the whole column set for the folder and Settings toggles stopped reaching it. The folder
+    /// keeps its widths and follows Settings for which columns are on until it chooses them itself.
+    #[test]
+    fn a_resized_folder_follows_settings_for_which_columns_are_on() {
+        let mut settings = super::ColumnPrefs::default();
+        settings.created = true;
+        settings.git = false;
+        let mut folder = super::ColumnPrefs::default();
+        folder.widths[1] = 220;
+        folder.follow_settings(&settings);
+        assert!(folder.created && !folder.git);
+        assert_eq!(folder.widths[1], 220);
+
+        let before = folder.clone();
+        folder.widths[1] = 240;
+        folder.properties = vec!["System.Media.Duration:180".into()];
+        folder.note_folder_choice(&before);
+        assert!(folder.chosen_in_folder);
+
+        let mut resized = before.clone();
+        resized.widths[1] = 240;
+        resized.note_folder_choice(&before);
+        assert!(!resized.chosen_in_folder);
+
+        folder.created = false;
+        folder.follow_settings(&settings);
+        assert!(!folder.created);
+    }
+
     #[test]
     fn hypersearch_file_result_limit_defaults_and_survives_save_and_load() {
         let mut settings = super::Settings::parse_lenient("quick_search = true\n").unwrap();
@@ -3682,6 +3841,27 @@ mod tests {
         let mut s = super::Settings::parse_lenient("seasonal_decor = true\nseasonal_reset_done = true\nseasonal_decor_no_dock = true\n").unwrap();
         s.migrate();
         assert!(s.seasonal_decor && s.seasonal_decor_no_dock);
+    }
+
+    #[test]
+    fn the_minimize_flight_is_turned_on_once_where_off_was_the_old_default() {
+        let before = "first_start_ms = 1795000000000\ndock_minimize_flight = false\n";
+        // an install from before the flight was the default: turned on
+        let mut s = super::Settings::parse_lenient(before).unwrap();
+        s.migrate();
+        assert!(s.dock_minimize_flight && s.flight_offered);
+        // once only: turned off afterwards, it stays off
+        let mut s = super::Settings::parse_lenient(&format!("{before}flight_offered = true\n")).unwrap();
+        s.migrate();
+        assert!(!s.dock_minimize_flight);
+        // an install that began with the flight on by default: off is a choice
+        let mut s = super::Settings::parse_lenient("first_start_ms = 1797700000000\ndock_minimize_flight = false\n").unwrap();
+        s.migrate();
+        assert!(!s.dock_minimize_flight && s.flight_offered);
+        // a test copy (no first start) is left alone
+        let mut s = super::Settings::parse_lenient("dock_minimize_flight = false\n").unwrap();
+        s.migrate();
+        assert!(!s.dock_minimize_flight);
     }
 
     #[test]
@@ -3892,9 +4072,12 @@ mod tests {
     fn the_preview_position_leaves_no_key_until_it_is_asked_for() {
         use rf_core::previewpane::{BOTTOM_DEFAULT_H, PreviewPos};
         let d = Settings::default();
-        assert_eq!((d.preview_position, d.preview_height), (PreviewPos::Right, BOTTOM_DEFAULT_H));
+        assert_eq!((d.preview_position, d.preview_height, d.preview_picture_height), (PreviewPos::Right, BOTTOM_DEFAULT_H, None));
         let text = toml::to_string_pretty(&d).unwrap();
-        assert!(!text.contains("preview_position") && !text.contains("preview_height"), "default settings must not gain keys");
+        assert!(!text.contains("preview_position") && !text.contains("preview_height") && !text.contains("preview_picture_height"), "default settings must not gain keys");
+        let resized = Settings { preview_picture_height: Some(380.), ..Default::default() };
+        let back: Settings = toml::from_str(&toml::to_string_pretty(&resized).unwrap()).unwrap();
+        assert_eq!(back.preview_picture_height, Some(380.));
         let bottom = Settings { preview_position: PreviewPos::Bottom, preview_height: 260., ..Default::default() };
         let text = toml::to_string_pretty(&bottom).unwrap();
         assert!(text.contains("preview_position = \"bottom\"") && text.contains("preview_height = 260.0"), "{text}");

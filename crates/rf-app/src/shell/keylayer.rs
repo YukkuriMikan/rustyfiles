@@ -415,7 +415,7 @@ impl Actions for GpuiActions<'_> {
     }
 
     fn open_task_view(&mut self) -> bool {
-        crate::shell::switcher::open_preview(self.cx)
+        crate::shell::switcher::open_task_view(self.cx)
     }
 
     fn open_windows_settings(&mut self) {
@@ -772,6 +772,10 @@ fn beat_once(cx: &mut App) -> bool {
         crate::dock::is_fullscreen(cx) && rf_win::dock::fullscreen::exclusive_d3d(),
         super::live::current(),
     );
+    // A remote-desktop client in front is meant to get Alt+Tab and the Windows key itself (issue 4182): the layer passes them.
+    if let Some(shared) = cx.global::<KeysHost>().service.shared() {
+        shared.set_remote(rf_win::winkey::remote::foreground_is_remote_client());
+    }
     if matches!(cx.global_mut::<KeysHost>().service.heartbeat(exclusive_fullscreen), Beat::GaveUp) {
         log::debug!("keys: the layer has given up");
     }

@@ -341,7 +341,7 @@ fn read() -> NetworkSnapshot {
 }
 
 /// An address of Windows' table of adapters as text.
-unsafe fn ip_of(a: &SOCKET_ADDRESS) -> Option<std::net::IpAddr> {
+pub(crate) unsafe fn ip_of(a: &SOCKET_ADDRESS) -> Option<std::net::IpAddr> {
     unsafe {
         let sa = a.lpSockaddr.as_ref()?;
         if sa.sa_family == AF_INET && a.iSockaddrLength as usize >= size_of::<SOCKADDR_IN>() {

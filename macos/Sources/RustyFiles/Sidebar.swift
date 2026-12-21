@@ -562,7 +562,8 @@ final class SidebarListView: HoverView {
             } else if isSelected && !p.dark {
                 Draw.roundedRect(r, radius: 14, fill: p.tabActive.withAlphaComponent(0.60))
             } else if !isSelected && hot == i {
-                Draw.roundedRect(r, radius: Metrics.radiusSmall, fill: p.hover)
+                // The hover has the corners of the selection it would become: the glass lens's 14, else 6.
+                Draw.roundedRect(r, radius: hasLens && AppSettings.isGlass ? 14 : Metrics.radiusSmall, fill: p.hover)
             }
             // px_2, icon 16, gap_2, text_sm
             let iconColor: NSColor = (item.kind == .home || item.kind == .place || item.kind == .pinned || item.kind == .cloud) ? p.accent : p.textSecondary

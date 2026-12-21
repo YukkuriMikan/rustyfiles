@@ -116,6 +116,45 @@ impl AddonInfo {
     pub fn file(&self) -> Option<&FileRef> {
         self.files.get(arch())
     }
+
+    /// The systems the add-on has a build for, read from the names of its files (`x64` and `arm64` are Windows', the list's first
+    /// names; `macos-...` and `linux-...` the others'), in that order, each once. The store shows them on the add-on's row.
+    pub fn systems(&self) -> Vec<System> {
+        let mut out: Vec<System> = Vec::new();
+        for key in self.files.keys() {
+            let sys = if key.starts_with("macos") {
+                System::MacOs
+            } else if key.starts_with("linux") {
+                System::Linux
+            } else {
+                System::Windows
+            };
+            if !out.contains(&sys) {
+                out.push(sys);
+            }
+        }
+        out.sort();
+        out
+    }
+}
+
+/// A system an add-on runs on (`AddonInfo::systems`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum System {
+    Windows,
+    MacOs,
+    Linux,
+}
+
+impl System {
+    /// Its name as the store shows it (a name, the same in every language).
+    pub fn name(self) -> &'static str {
+        match self {
+            System::Windows => "Windows",
+            System::MacOs => "macOS",
+            System::Linux => "Linux",
+        }
+    }
 }
 
 /// Where add-ons are installed: `rustyfiles-addons` BESIDE rustyfiles' own folder (`%LOCALAPPDATA%\rustyfiles-addons`).
@@ -818,8 +857,88 @@ pub fn remove(id: &str) -> Result<(), String> {
 /// Bumped when an add-on was installed, updated or removed: what shows an add-on's place (the sidebar's HyperDownload row) looks again.
 pub static CHANGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+// ---------------------------------------------------------------- hypersnip's own settings
+
+/// hypersnip's settings file: `HYPERSNIP_CONFIG_DIR` (its test copies) or `%APPDATA%\hypersnip`, as hypersnip itself reads it.
+fn hypersnip_settings_file() -> Option<PathBuf> {
+    let dir = match std::env::var_os("HYPERSNIP_CONFIG_DIR").filter(|d| !d.is_empty()) {
+        Some(d) => PathBuf::from(d),
+        None => PathBuf::from(std::env::var_os("APPDATA")?).join("hypersnip"),
+    };
+    Some(dir.join("settings.toml"))
+}
+
+/// Whether hypersnip shows its drawing tools after a region is chosen: its setting `instant` turned around (copied as soon as it is
+/// drawn when true). A missing file or key is hypersnip's default: the tools. Pure.
+pub fn hypersnip_tools_of(text: &str) -> bool {
+    !text.parse::<toml::Table>().ok().and_then(|t| t.get("instant").and_then(|v| v.as_bool())).unwrap_or(false)
+}
+
+/// `text` (hypersnip's settings file) with the drawing tools on or off; every other key stays as it was. A file that does not read
+/// as TOML is not written over. Pure.
+pub fn with_hypersnip_tools(text: &str, on: bool) -> Result<String, String> {
+    let mut t: toml::Table = if text.trim().is_empty() { toml::Table::new() } else { text.parse().map_err(|e: toml::de::Error| e.to_string())? };
+    t.insert("instant".into(), (!on).into());
+    Ok(t.to_string())
+}
+
+/// Reads hypersnip's setting (blocking: off the interface thread).
+pub fn hypersnip_tools() -> bool {
+    hypersnip_settings_file().and_then(|f| std::fs::read_to_string(f).ok()).map(|t| hypersnip_tools_of(&t)).unwrap_or(true)
+}
+
+/// Writes hypersnip's setting (blocking). hypersnip reads its file again when a snip starts and when its settings window opens.
+pub fn set_hypersnip_tools(on: bool) -> Result<(), String> {
+    let file = hypersnip_settings_file().ok_or("no settings folder for hypersnip")?;
+    let old = std::fs::read_to_string(&file).unwrap_or_default();
+    let text = with_hypersnip_tools(&old, on)?;
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let tmp = file.with_extension("toml.tmp");
+    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &file).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod hypersnip_tests {
+    use super::*;
+
+    #[test]
+    fn hypersnip_s_tools_are_its_instant_setting_turned_around() {
+        assert!(hypersnip_tools_of(""), "no file: the tools, hypersnip's default");
+        assert!(!hypersnip_tools_of("instant = true"));
+        assert!(hypersnip_tools_of("instant = false\nformat = \"png\""));
+        assert!(hypersnip_tools_of("not toml ["), "a broken file is the default");
+    }
+
+    #[test]
+    fn writing_the_tools_keeps_the_other_settings() {
+        let t = with_hypersnip_tools("format = \"jpeg\"\nquality = 72\ninstant = false\n", false).unwrap();
+        assert!(!hypersnip_tools_of(&t));
+        let table: toml::Table = t.parse().unwrap();
+        assert_eq!(table["format"].as_str(), Some("jpeg"));
+        assert_eq!(table["quality"].as_integer(), Some(72));
+        assert!(hypersnip_tools_of(&with_hypersnip_tools("", true).unwrap()));
+        assert!(with_hypersnip_tools("not toml [", true).is_err(), "a file that does not read is not written over");
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_addons_systems_come_from_the_names_of_its_files() {
+        let parse = |files: &str| -> super::AddonInfo {
+            serde_json::from_str(&format!(r#"{{"id":"a","name":"A","version":"1","license":"MIT","source":"","files":{{{files}}}}}"#)).unwrap()
+        };
+        let f = r#"{"url":"u","sha256":"s"}"#;
+        use super::System::*;
+        assert_eq!(parse(&format!(r#""x64":{f},"arm64":{f}"#)).systems(), [Windows]);
+        assert_eq!(parse(&format!(r#""macos-x64":{f},"x64":{f},"macos-arm64":{f},"arm64":{f}"#)).systems(), [Windows, MacOs]);
+        assert_eq!(parse(&format!(r#""linux-x64":{f},"macos-arm64":{f}"#)).systems(), [MacOs, Linux]);
+        assert!(parse("").systems().is_empty());
+    }
+
     #[test]
     fn only_a_github_repository_address_is_asked_for_numbers() {
         assert_eq!(super::github_repo("https://github.com/gelenmedya/hyperdownload").as_deref(), Some("gelenmedya/hyperdownload"));

@@ -132,6 +132,29 @@ impl DesktopView {
         let m = &ev.keystroke.modifiers;
         // Ctrl+Alt together is AltGr on Windows (Turkish Q: AltGr+Q = @): that is text
         let altgr = m.control && m.alt;
+        // Alt+F4 on the desktop asks how to shut down, as on Explorer's desktop (issue 4166)
+        if self.renaming.is_none() && !ev.is_held && alt_f4(&ev.keystroke.key, m.alt, m.control, m.shift, m.platform) {
+            let explorer = rf_win::desktop::showdesktop::explorer_running();
+            match shutdown_route(explorer) {
+                ShutdownRoute::WindowsBox => {
+                    // (COM, and the call stays in the box until it is answered: a thread of its own)
+                    if let Err(e) = std::thread::Builder::new().name("rf-shutdown-box".into()).spawn(|| {
+                        if let Err(e) = rf_win::dock::power::windows_shutdown_box() {
+                            log::info!("alt+f4: Windows' shut down box did not open: {e}");
+                        }
+                    }) {
+                        log::warn!("alt+f4: the thread did not start: {e}");
+                    }
+                }
+                ShutdownRoute::StartPower => {
+                    if !crate::dock::open_power_menu(cx) {
+                        log::info!("alt+f4: the Start panel could not open");
+                    }
+                }
+            }
+            cx.stop_propagation();
+            return;
+        }
         if ((m.control || m.alt) && !altgr) || m.platform || self.renaming.is_some() {
             return;
         }
@@ -659,5 +682,42 @@ mod slow_click_tests {
         assert!(!SlowClick { plain: false, ..press() }.arms(), "Ctrl or Shift changes the selection");
         assert!(!SlowClick { had_focus: false, ..press() }.arms(), "a click that brings the desktop back only does that");
         assert!(!SlowClick { was_renaming: true, ..press() }.arms(), "a click that ends a rename does not start another");
+    }
+}
+
+/// Where Alt+F4 on the desktop goes (issue 4166).
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ShutdownRoute {
+    /// Explorer is the shell: Windows' own "Shut Down Windows" box, as on Explorer's desktop.
+    WindowsBox,
+    /// No Explorer: the Start panel's power menu (lock, sleep, sign out, restart, shut down).
+    StartPower,
+}
+
+pub(super) fn shutdown_route(explorer_running: bool) -> ShutdownRoute {
+    if explorer_running { ShutdownRoute::WindowsBox } else { ShutdownRoute::StartPower }
+}
+
+/// Whether this key press is plain Alt+F4 (Alt alone: Ctrl+Alt+F4 or Shift+Alt+F4 are other chords, and Win is never part of it).
+pub(super) fn alt_f4(key: &str, alt: bool, control: bool, shift: bool, platform: bool) -> bool {
+    key == "f4" && alt && !control && !shift && !platform
+}
+
+#[cfg(test)]
+mod alt_f4_tests {
+    use super::{ShutdownRoute, alt_f4, shutdown_route};
+
+    #[test]
+    fn only_plain_alt_f4_asks_to_shut_down() {
+        assert!(alt_f4("f4", true, false, false, false));
+        assert!(!alt_f4("f4", false, false, false, false), "F4 alone is the program's");
+        assert!(!alt_f4("f4", true, true, false, false) && !alt_f4("f4", true, false, true, false) && !alt_f4("f4", true, false, false, true));
+        assert!(!alt_f4("f3", true, false, false, false));
+    }
+
+    #[test]
+    fn explorer_shows_windows_box_and_without_it_our_power_menu() {
+        assert_eq!(shutdown_route(true), ShutdownRoute::WindowsBox);
+        assert_eq!(shutdown_route(false), ShutdownRoute::StartPower);
     }
 }

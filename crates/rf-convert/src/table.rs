@@ -400,10 +400,17 @@ fn decode_table_text(bytes: &[u8]) -> String {
     if utf8_ok {
         return crate::text::decode_text(bytes);
     }
-    // not UTF-8: the Turkish ANSI page (Windows-1254), whose few differences from Latin-1 are the Turkish letters
+    // not UTF-8: the Turkish ANSI page (Windows-1254). Besides the Turkish letters it differs from Latin-1 in 0x80-0x9F: the euro
+    // sign, curly quotes and dashes there, not control characters; the seven codes it leaves free stay as they are
+    const HIGH: [char; 32] = [
+        '\u{20AC}', '\u{81}', '\u{201A}', '\u{0192}', '\u{201E}', '\u{2026}', '\u{2020}', '\u{2021}', '\u{02C6}', '\u{2030}', '\u{0160}',
+        '\u{2039}', '\u{0152}', '\u{8D}', '\u{8E}', '\u{8F}', '\u{90}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}', '\u{2022}',
+        '\u{2013}', '\u{2014}', '\u{02DC}', '\u{2122}', '\u{0161}', '\u{203A}', '\u{0153}', '\u{9D}', '\u{9E}', '\u{0178}',
+    ];
     bytes
         .iter()
         .map(|&b| match b {
+            0x80..=0x9F => HIGH[usize::from(b - 0x80)],
             0xD0 => 'Ğ',
             0xDD => 'İ',
             0xDE => 'Ş',
@@ -743,6 +750,12 @@ mod tests {
         // Windows-1254: İ ş ğ ı
         let rows = parse_csv(&[0xDD, b';', 0xFE, b'\n', 0xF0, b';', 0xFD], None).unwrap();
         assert_eq!(text_rows(&rows), [["İ", "ş"], ["ğ", "ı"]]);
+    }
+
+    #[test]
+    fn a_windows_1254_csv_keeps_its_euro_sign_and_curly_quotes() {
+        let rows = parse_csv(&[0x80, b'5', b';', 0x93, b'a', 0x94, b'\n', 0x96, b';', 0x92, b's', b'\n'], None).unwrap();
+        assert_eq!(text_rows(&rows), [["\u{20ac}5", "\u{201c}a\u{201d}"], ["\u{2013}", "\u{2019}s"]]);
     }
 
     #[test]

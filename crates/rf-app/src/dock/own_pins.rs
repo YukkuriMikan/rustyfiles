@@ -122,6 +122,17 @@ pub fn set_order(placed: Vec<Placed>, before: Vec<String>, cx: &mut App) {
     .detach();
 }
 
+/// Whether an app of the Start panel is on the dock (the middle island's effective pins or the left island's launchers).
+/// Blocks (disk, the shell): a worker thread.
+pub fn is_start_app_pinned(app: &rf_win::apps::App) -> bool {
+    use rf_win::dock::startdrag;
+    let shortcut = startdrag::shortcut_of(app);
+    let Some(pin) = startdrag::dock_pin_of(app, shortcut.as_deref()) else { return false };
+    let pins = effective_pins();
+    let left = left_launchers();
+    startdrag::on_dock_lists(&pins, &left, &pin)
+}
+
 /// An app of the Start panel was dropped on the dock: it is added to the END of the dock's own list (a drop at a chosen place among the
 /// icons is not built), unless it is on it already, which is not said. On a worker thread; the island reads the list when it is written.
 pub fn pin_start_app(app: rf_win::apps::App, cx: &mut App) {
@@ -134,6 +145,23 @@ pub fn pin_start_app(app: rf_win::apps::App, cx: &mut App) {
             }
             Ok(Changed::Same) => log::info!("dock: the app dropped on the dock is on the pin list already, or cannot be started again"),
             Err(e) => log::warn!("dock: cannot add the dropped app to the pin list: {e:?}"),
+        }
+    })
+    .detach();
+}
+
+/// Removes an app of the Start panel from the dock's own pin list (seeding from the taskbar first if needed).
+/// On a worker thread; the islands read the list when it is written.
+pub fn unpin_start_app(app: rf_win::apps::App, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let done = cx.background_executor().spawn(async move { apply_unpin_start_app(&app) }).await;
+        match done {
+            Ok(Changed::Written) => {
+                log::info!("dock: an app of the Start panel was taken off the dock's own pin list");
+                cx.update(reload_islands);
+            }
+            Ok(Changed::Same) => log::info!("dock: the app to unpin from the dock is not on the pin list"),
+            Err(e) => log::warn!("dock: cannot remove the app from the dock's pin list: {e:?}"),
         }
     })
     .detach();
@@ -397,6 +425,13 @@ fn apply_start_app(app: &rf_win::apps::App) -> Result<Changed, ownpins::ChangeEr
             None => p,
         })
     })
+}
+
+fn apply_unpin_start_app(app: &rf_win::apps::App) -> Result<Changed, ownpins::ChangeError> {
+    use rf_win::dock::startdrag;
+    let shortcut = startdrag::shortcut_of(app);
+    let Some(pin) = startdrag::dock_pin_of(app, shortcut.as_deref()) else { return Ok(Changed::Same) };
+    apply_with(|f| startdrag::remove_from_dock(f, &pin))
 }
 
 fn apply(app: &DockApp, pin: bool) -> Result<Changed, ownpins::ChangeError> {

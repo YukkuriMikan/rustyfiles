@@ -41,9 +41,9 @@ pub struct Entry {
     /// File Explorer, this misleads the user into thinking the folders/files are not in place"). The list marks it with Explorer's
     /// arrow. Other reparse points (cloud placeholders, deduplicated files) are not links. Set by the folder listing.
     pub link: bool,
-    /// An item of a cloud sync folder (a Cloud Files placeholder tag), whether or not it is on this device: some providers mark
-    /// their folders only with the tag, without the "online only" attributes (issue 1719: Huawei Family Storage). Set by the folder
-    /// listing.
+    /// An item of a cloud sync folder, whether or not it is on this device: it carries a Cloud Files placeholder tag (some providers
+    /// mark their folders only with the tag, without the "online only" attributes, issue 1719: Huawei Family Storage) or it stands
+    /// inside a registered sync root (a folder on this device has no tag left, issue 4222). Set by the folder listing.
     pub cloud: bool,
 }
 

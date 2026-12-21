@@ -380,7 +380,7 @@ pub fn frame(elapsed_ms: u32, opening: bool, animate: bool) -> Frame {
 
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON};
-use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, HWND_TOPMOST, IsWindow, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SetWindowPos, ShowWindow};
+use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, HWND_TOPMOST, IsWindow, SET_WINDOW_POS_FLAGS, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SetWindowPos, ShowWindow};
 
 /// Whether any mouse button is down right now.
 pub fn any_button_down() -> bool {
@@ -457,9 +457,18 @@ pub fn client_origin_in_window(hwnd: isize) -> (i32, i32) {
 /// 1.2.2; the close-then-open path was fixed by #1850). The re-place is not left to whether `GetDpiForWindow` reports a
 /// change: that answers for the window, and the toolkit's own scale is the one the layout follows.
 pub fn show_at(hwnd: isize, r: Rect) -> bool {
+    place_at(hwnd, r, Some(HWND_TOPMOST), SWP_NOACTIVATE | SWP_SHOWWINDOW)
+}
+
+/// Moves and sizes an existing panel without revealing or raising it.
+pub fn reposition(hwnd: isize, r: Rect) -> bool {
+    place_at(hwnd, r, None, SWP_NOACTIVATE | SWP_NOZORDER)
+}
+
+fn place_at(hwnd: isize, r: Rect, after: Option<HWND>, flags: SET_WINDOW_POS_FLAGS) -> bool {
     super::island::remember(hwnd, r);
     let h = HWND(hwnd as *mut _);
-    let set = |outer: Rect| unsafe { SetWindowPos(h, Some(HWND_TOPMOST), outer.left, outer.top, outer.width().max(1), outer.height().max(1), SWP_NOACTIVATE | SWP_SHOWWINDOW).is_ok() };
+    let set = |outer: Rect| unsafe { SetWindowPos(h, after, outer.left, outer.top, outer.width().max(1), outer.height().max(1), flags).is_ok() };
     let placed = set(outer_for_client(r, frame_insets(hwnd)));
     if !placed {
         return false;
