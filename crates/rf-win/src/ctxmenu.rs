@@ -1414,7 +1414,8 @@ mod tests {
         unsafe {
             let menu = CreatePopupMenu().unwrap();
             insert_sidebar_new(menu, "New", "Folder");
-            let sub = GetSubMenu(menu, 0).unwrap();
+            let sub = GetSubMenu(menu, 0);
+            assert!(!sub.is_invalid());
             let label = |h| {
                 let mut buf = [0u16; 64];
                 let len = GetMenuStringW(h, 0, Some(&mut buf), MF_BYPOSITION);
