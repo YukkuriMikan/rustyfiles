@@ -73,27 +73,56 @@ fn file_drop_data_object(items: &[PathBuf]) -> anyhow::Result<IDataObject> {
 }
 
 /// Bind the parent only once for same-folder selections.
+/// Shell data object for `items` (from one folder or across several).
+///
+/// When all items share one parent folder, the folder is bound once and each item is parsed by its name inside it. Parsing each full
+/// path from the desktop down (`SHParseDisplayName`) took 1.5 ms an item: 30 s for 20,000 files (issue 674: 38,000 pictures froze the
+/// window for seconds and the drag never began, the button was let go before it was ready). Where an item can't be parsed by its name
+/// (a shell namespace that only knows full paths), its full path is parsed as before.
+///
+/// When items come from different folders (such as Recent items on Home or search results), each unique parent folder is bound once
+/// and each item is parsed by its name inside it and combined with `ILCombine` (falling back to full-path `SHParseDisplayName` only
+/// when needed). The resulting absolute PIDLs are passed to `SHCreateShellItemArrayFromIDLists` and bound to `BHID_DataObject` so
+/// none of them are silently dropped.
 fn shell_data_object(items: &[PathBuf]) -> anyhow::Result<IDataObject> {
-    use windows::Win32::UI::Shell::{ILFindLastID, IShellFolder, SHCreateDataObject, SHGetDesktopFolder};
-    let parent = items[0].parent();
-    if parent.is_none() || !items.iter().all(|p| p.parent() == parent) {
-        let abs: Vec<Pidl> = items.iter().map(|p| parse(p)).collect::<anyhow::Result<_>>()?;
-        let ids: Vec<*const ITEMIDLIST> = abs.iter().map(|p| p.0.cast_const()).collect();
-        return Ok(unsafe { SHCreateShellItemArrayFromIDLists(&ids)?.BindToHandler(None, &BHID_DataObject)? });
+    use windows::Win32::UI::Shell::{BHID_DataObject, ILCombine, IShellFolder, IShellItemArray, SHCreateShellItemArrayFromIDLists, SHGetDesktopFolder};
+    anyhow::ensure!(!items.is_empty(), "no items");
+    let parent = items[0].parent().ok_or_else(|| anyhow::anyhow!("no parent"))?;
+    if items.iter().any(|p| p.parent() != Some(parent)) {
+        let desktop = unsafe { SHGetDesktopFolder().ok() };
+        let mut parents: std::collections::HashMap<&Path, (Pidl, Option<IShellFolder>)> = std::collections::HashMap::new();
+        let mut kept: Vec<Pidl> = Vec::with_capacity(items.len());
+        for p in items {
+            let pidl = if let (Some(dir), Some(name)) = (p.parent(), p.file_name()) {
+                let (parent_pidl, sf) = match parents.entry(dir) {
+                    std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(e) => {
+                        let parent_pidl = parse(dir)?;
+                        let sf = desktop.as_ref().and_then(|d| unsafe { d.BindToObject(parent_pidl.0, None) }.ok());
+                        e.insert((parent_pidl, sf))
+                    }
+                };
+                if let Some(child) = sf.as_ref().and_then(|s| parse_child_pidl(s, name)) {
+                    let combined = unsafe { ILCombine(Some(parent_pidl.0), Some(child.0)) };
+                    if !combined.is_null() { Pidl(combined) } else { parse(p)? }
+                } else {
+                    parse(p)?
+                }
+            } else {
+                parse(p)?
+            };
+            kept.push(pidl);
+        }
+        let pidls: Vec<*const ITEMIDLIST> = kept.iter().map(|p| p.0 as *const _).collect();
+        let array: IShellItemArray = unsafe { SHCreateShellItemArrayFromIDLists(&pidls)? };
+        return Ok(unsafe { array.BindToHandler(None, &BHID_DataObject)? });
     }
-    let parent = parent.expect("common parent checked above");
     let folder = parse(parent)?;
-    // Same-folder items only (child pidls are relative to `folder`).
     let shell_folder: Option<IShellFolder> = unsafe { SHGetDesktopFolder().and_then(|d| d.BindToObject(folder.0, None)).ok() };
     // (each kept whole: relative ones are the child itself, full ones give their last part)
     let mut kept: Vec<(Pidl, bool)> = Vec::with_capacity(items.len());
     for p in items {
-        let by_name = shell_folder.as_ref().zip(p.file_name()).and_then(|(sf, name)| {
-            let w: Vec<u16> = name.to_string_lossy().encode_utf16().chain(Some(0)).collect();
-            let mut child: *mut ITEMIDLIST = std::ptr::null_mut();
-            unsafe { sf.ParseDisplayName(HWND::default(), None, PCWSTR(w.as_ptr()), None, &mut child, std::ptr::null_mut()) }.ok()?;
-            (!child.is_null()).then_some(Pidl(child))
-        });
+        let by_name = shell_folder.as_ref().zip(p.file_name()).and_then(|(sf, name)| parse_child_pidl(sf, name));
         kept.push(match by_name {
             Some(c) => (c, true),
             None => (parse(p)?, false),
@@ -101,6 +130,13 @@ fn shell_data_object(items: &[PathBuf]) -> anyhow::Result<IDataObject> {
     }
     let children: Vec<*const ITEMIDLIST> = kept.iter().map(|(p, relative)| if *relative { p.0 as *const _ } else { unsafe { ILFindLastID(p.0) as *const _ } }).collect();
     Ok(unsafe { SHCreateDataObject(Some(folder.0), Some(&children), None)? })
+}
+
+fn parse_child_pidl(sf: &windows::Win32::UI::Shell::IShellFolder, name: &std::ffi::OsStr) -> Option<Pidl> {
+    let w: Vec<u16> = name.to_string_lossy().encode_utf16().chain(Some(0)).collect();
+    let mut child: *mut ITEMIDLIST = std::ptr::null_mut();
+    unsafe { sf.ParseDisplayName(HWND::default(), None, PCWSTR(w.as_ptr()), None, &mut child, std::ptr::null_mut()) }.ok()?;
+    (!child.is_null()).then_some(Pidl(child))
 }
 
 /// Runs a modal OLE drag on the calling thread (must be the drag thread, see `sta::run_drag`).
@@ -684,6 +720,72 @@ mod tests {
             unsafe { ReleaseStgMedium(&mut medium) };
             assert_eq!(received, paths);
         }
+    }
+
+    #[test]
+    fn builds_cross_folder_data_object() {
+        let root = std::env::temp_dir().join(format!("rf-dnd-cross-{}", std::process::id()));
+        let d1 = root.join("sub1");
+        let d2 = root.join("sub2");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&d1).unwrap();
+        std::fs::create_dir_all(&d2).unwrap();
+        let f1 = d1.join("first.txt");
+        let f2 = d2.join("second.txt");
+        let f3 = d1.join("third.txt");
+        std::fs::write(&f1, b"1").unwrap();
+        std::fs::write(&f2, b"2").unwrap();
+        std::fs::write(&f3, b"3").unwrap();
+
+        let (f1_c, f2_c, f3_c) = (f1.clone(), f2.clone(), f3.clone());
+        let got = std::thread::spawn(move || {
+            use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize, DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL};
+            use windows::Win32::System::Ole::{CF_HDROP, ReleaseStgMedium};
+            use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
+
+            let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+            assert!(hr.is_ok(), "CoInitializeEx failed: {hr:?}");
+            let res = (|| -> anyhow::Result<Vec<PathBuf>> {
+                let obj = data_object(&[f1_c, f2_c, f3_c])?;
+                let fmt = FORMATETC {
+                    cfFormat: CF_HDROP.0,
+                    ptd: std::ptr::null_mut(),
+                    dwAspect: DVASPECT_CONTENT.0,
+                    lindex: -1,
+                    tymed: TYMED_HGLOBAL.0 as u32,
+                };
+                let mut medium = unsafe { obj.GetData(&fmt)? };
+                let hdrop = HDROP(unsafe { medium.u.hGlobal }.0);
+                let count = unsafe { DragQueryFileW(hdrop, u32::MAX, None) };
+                let mut paths = Vec::with_capacity(count as usize);
+                for i in 0..count {
+                    let need = unsafe { DragQueryFileW(hdrop, i, None) } as usize;
+                    let mut buf = vec![0u16; need + 1];
+                    let len = unsafe { DragQueryFileW(hdrop, i, Some(&mut buf)) } as usize;
+                    paths.push(PathBuf::from(String::from_utf16_lossy(&buf[..len])));
+                }
+                unsafe { ReleaseStgMedium(&mut medium) };
+                Ok(paths)
+            })();
+            unsafe { CoUninitialize() };
+            res
+        })
+        .join()
+        .unwrap();
+
+        let paths = got.expect("cross-folder data_object GetData(CF_HDROP)");
+        // Canonicalize before removing the temp folder because std::env::temp_dir() may use
+        // an 8.3 short name (e.g. RUNNER~1) while DragQueryFileW returns the long name.
+        let norm = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let got_norm: Vec<PathBuf> = paths.iter().map(|p| norm(p)).collect();
+        let f1_norm = norm(&f1);
+        let f2_norm = norm(&f2);
+        let f3_norm = norm(&f3);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(got_norm.len(), 3, "expected 3 files in CF_HDROP, got {paths:?}");
+        assert!(got_norm.contains(&f1_norm), "missing {f1_norm:?} in {got_norm:?}");
+        assert!(got_norm.contains(&f2_norm), "missing {f2_norm:?} in {got_norm:?}");
+        assert!(got_norm.contains(&f3_norm), "missing {f3_norm:?} in {got_norm:?}");
     }
 
     #[test]

@@ -590,6 +590,9 @@ impl LeftIsland {
 
 impl Render for LeftIsland {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // (an island places its clicks, its magnification and its region from its left edge: it is not mirrored for a right-to-left
+        // language, as a dock reads the same both ways; `i18n::set`)
+        window.keep_left_to_right(true);
         // only the island whose Start panel is open shows what is typed in it (the others keep their word)
         let typed = (super::host::active(cx) == self.mon).then(|| super::panel::typed_text(cx)).flatten();
         let (pal, fallback) = super::host::frame_palette(&self.glass, window);

@@ -5432,6 +5432,9 @@ pub mod thumbs {
     pub fn has_provider(ext: &str) -> bool { crate::thumbnails::has_provider(ext) }
     pub fn stand_in(_is_dir: bool, _ext: &str) -> PathBuf { PathBuf::new() }
     pub fn keep_gdiplus_alive() {}
+    // (Windows keeps a program's old icon after it is replaced; nothing of the kind is kept here)
+    pub fn refresh_pictures_of(_dir: &Path) {}
+    pub fn has_own_picture(_name: &str) -> bool { false }
     pub fn folder_has_own_icon(_attrs: u32) -> bool { false }
     pub fn has_unique_icon(_ext: &str) -> bool { false }
     pub fn picture_only(path: &Path, size: u32) -> Option<Bgra> { crate::thumbnails::thumbnail(path, size) }
@@ -5733,6 +5736,8 @@ pub mod wide {
 
 pub mod window {
     pub fn hide(_hwnd: isize) {}
+    // (no window queue to look into: a close is never seen as pending, PR 3709)
+    pub fn close_pending(_hwnd: isize) -> bool { false }
     pub fn set_topmost(_hwnd: isize, _on: bool) -> anyhow::Result<()> { Ok(()) }
     pub fn is_topmost(_hwnd: isize) -> bool { false }
     pub fn app_in_front() -> bool { true }

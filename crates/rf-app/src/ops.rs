@@ -70,11 +70,11 @@ pub(crate) fn classic_extra_shown(id: u32, background: bool, mp: &crate::setting
     }
 }
 
-/// Whether a classic-menu outcome ends in a rename box in our window: Rename itself, and a new folder or text file, whose
-/// name is typed in the box that follows. The window has to be brought back to the front for all three, or the box opens
-/// in an inactive window with no selection and no caret.
+/// Whether a classic-menu outcome ends in a rename box in our window: Rename itself, and a new folder or file (ours, or one the
+/// shell's New menu made), whose name is typed in the box that follows. The window has to be brought back to the front for all
+/// of them, or the box opens in an inactive window with no selection and no caret.
 fn classic_outcome_opens_rename(outcome: &MenuOutcome) -> bool {
-    matches!(outcome, MenuOutcome::Rename | MenuOutcome::NewFolder | MenuOutcome::Custom(MENU_NEW_FOLDER | MENU_NEW_TEXT))
+    matches!(outcome, MenuOutcome::Rename | MenuOutcome::NewFolder | MenuOutcome::NewFile(_) | MenuOutcome::Custom(MENU_NEW_FOLDER | MENU_NEW_TEXT))
 }
 
 /// Our "in use" window, for `path` that another program holds (the shell showed its own "File In Use" / "Folder In Use"): it names
@@ -1241,7 +1241,11 @@ impl FolderView {
         } else {
             let inp = cx.new(|cx| InputState::new(window, cx).default_value(name));
             let sub = cx.subscribe_in(&inp, window, |this, state, ev: &InputEvent, window, cx| match ev {
-                InputEvent::Change => crate::rtl::keep_edit_isolate(state, window, cx),
+                InputEvent::Change => {
+                    crate::rtl::keep_edit_isolate(state, window, cx);
+                    // the List column of the item follows the typed name (issue 4639), so the list draws again
+                    cx.notify();
+                }
                 InputEvent::PressEnter { .. } => this.commit_rename(window, cx),
                 // (not while the box's own right-click menu has the keyboard: text_menu.rs, as in multi_rename.rs)
                 InputEvent::Blur if !crate::fluent_menu::is_open(cx) => this.commit_rename(window, cx),
@@ -1569,7 +1573,7 @@ impl FolderView {
             };
             // A command of Windows' own (a deletion, a new item) changes the folder behind our back: where no change notice comes (a
             // WSL distribution's folder, many network drives) the panes showing it are read again (asked here, off the UI thread).
-            let touched = matches!(r, MenuOutcome::Invoked(_)).then(|| crate::status_center::within(&[shell_dir]));
+            let touched = matches!(r, MenuOutcome::Invoked(_) | MenuOutcome::NewFile(_)).then(|| crate::status_center::within(&[shell_dir]));
             let _ = tx.send((r, clip, touched));
         });
         let handle = window.window_handle();
@@ -1607,6 +1611,12 @@ impl FolderView {
                 MenuOutcome::Custom(MENU_REFRESH) => v.refresh(cx),
                 MenuOutcome::Custom(MENU_NEW_FOLDER) | MenuOutcome::NewFolder => v.create_new_here(true, cx),
                 MenuOutcome::Custom(MENU_NEW_TEXT) => v.create_new_here(false, cx),
+                // (Windows made the file, New > Text Document or another type: it is selected and, with "Rename a new item right
+                // away" on, its name box opens, as for a new folder; issue 2544)
+                MenuOutcome::NewFile(path) => {
+                    let open_rename = crate::settings::starts_rename_after_create(cx.global::<crate::settings::Settings>());
+                    v.expect_new_item(path.file_name().map(|n| n.to_string_lossy().into_owned()), open_rename, cx);
+                }
                 MenuOutcome::Custom(MENU_COPY_PATH) => v.copy_path(cx),
                 MenuOutcome::Custom(MENU_COPY_NAME) if background => copy_folder_name(&paste_dir_ui, cx),
                 MenuOutcome::Custom(MENU_COPY_NAME) => v.copy_names(false, cx),
@@ -1680,9 +1690,9 @@ impl FolderView {
         .detach();
     }
 
-    /// Starts an OLE drag of the selection (to Explorer, the desktop, another tab…).
-    pub fn start_drag_out(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
-        let items = self.selection_paths();
+    /// Starts an OLE drag of the selection (to Explorer, the desktop, another tab…). `grabbed`: the entry the press was on.
+    pub fn start_drag_out(&mut self, grabbed: u32, _window: &mut Window, _cx: &mut Context<Self>) {
+        let items = from_grabbed(self.selection_paths(), self.path_of(grabbed).as_ref());
         // Members of an archive: Windows' own ZIP folder would hand them over as virtual files, which our windows (and many programs)
         // cannot take, so a drop on the sidebar did nothing. Up to a size they are extracted first and dragged as real files, as WinRAR
         // and 7-Zip do; dropping them anywhere then copies them there.
@@ -1704,6 +1714,15 @@ impl FolderView {
         }
         drag_paths_out(items);
     }
+}
+
+/// `items` in the order a drag hands them over: from the grabbed one to the end, then the ones before it. Explorer does the same, and
+/// a program that plays or opens what is dropped starts with the first (discussion 4612).
+pub(crate) fn from_grabbed<T: PartialEq>(mut items: Vec<T>, grabbed: Option<&T>) -> Vec<T> {
+    if let Some(at) = grabbed.and_then(|g| items.iter().position(|i| i == g)) {
+        items.rotate_left(at);
+    }
+    items
 }
 
 /// [`drag_paths_out`] for items of an FTP server: downloaded on a thread of their own into a temp folder first, then dragged as real
@@ -2234,6 +2253,7 @@ mod tests {
         assert!(classic_outcome_opens_rename(&MenuOutcome::Custom(MENU_NEW_FOLDER)));
         assert!(classic_outcome_opens_rename(&MenuOutcome::NewFolder));
         assert!(classic_outcome_opens_rename(&MenuOutcome::Custom(MENU_NEW_TEXT)));
+        assert!(classic_outcome_opens_rename(&MenuOutcome::NewFile(std::path::PathBuf::from(r"C:\a\New Text Document.txt"))));
         assert!(!classic_outcome_opens_rename(&MenuOutcome::Custom(MENU_PASTE)));
         assert!(!classic_outcome_opens_rename(&MenuOutcome::Custom(MENU_TERMINAL)));
         assert!(!classic_outcome_opens_rename(&MenuOutcome::Dismissed));
@@ -2393,6 +2413,23 @@ pub(crate) fn drop_on_program(program: PathBuf, files: Vec<PathBuf>, window: &mu
 /// The extension (with its dot) that a list hides for `e` under `ext`, preserving its original casing for rename commit.
 fn hidden_ext_for(e: &rf_core::Entry, ext: crate::folder_view::ExtDisplay) -> Option<String> {
     (!e.is_dir() && ext.hides(&e.ext)).then(|| e.name[e.stem_len()..].to_string())
+}
+
+#[cfg(test)]
+mod drag_order_tests {
+    use super::from_grabbed;
+
+    #[test]
+    fn a_drag_starts_with_the_grabbed_item_and_wraps_around() {
+        // (the orders File Explorer's own data object gave for the same selections)
+        assert_eq!(from_grabbed(vec![1, 2, 3, 4, 5, 6, 7, 8], Some(&4)), vec![4, 5, 6, 7, 8, 1, 2, 3]);
+        assert_eq!(from_grabbed(vec![1, 2, 3], Some(&1)), vec![1, 2, 3]);
+        assert_eq!(from_grabbed(vec![1, 2, 3], Some(&3)), vec![3, 1, 2]);
+        assert_eq!(from_grabbed(vec![2, 5, 7], Some(&5)), vec![5, 7, 2]);
+        // not among them, or not known: the order stays
+        assert_eq!(from_grabbed(vec![2, 5, 7], Some(&9)), vec![2, 5, 7]);
+        assert_eq!(from_grabbed(vec![2, 5, 7], None), vec![2, 5, 7]);
+    }
 }
 
 #[cfg(test)]

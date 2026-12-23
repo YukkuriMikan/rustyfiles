@@ -147,6 +147,9 @@ struct Ink {
 
 impl Render for HyperView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // (an island places its clicks, its magnification and its region from its left edge: it is not mirrored for a right-to-left
+        // language, as a dock reads the same both ways; `i18n::set`)
+        window.keep_left_to_right(true);
         let Some((cap, moving, scale)) = super::capsule_now(cx).filter(|_| self.shown) else {
             return div().size_full().into_any_element();
         };

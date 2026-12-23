@@ -68,9 +68,18 @@ fn recent_vblank(
 }
 
 pub(crate) struct VSyncProvider {
-    interval: Duration,
+    interval: std::cell::Cell<Duration>,
+    /// When the refresh period was last asked of DWM.
+    asked: std::cell::Cell<Instant>,
     f: Box<dyn Fn() -> bool>,
 }
+
+/// How often the refresh period is asked again. With Windows' Dynamic Refresh Rate the display
+/// changes its rate on its own (60 Hz at rest, 120 or more while something moves); a period
+/// measured once at start was kept for good, and the frame waits that follow it (the vblank
+/// fallback here, the renderer's present wait) ran on a rate the display no longer had
+/// (rustyfiles issue 4594).
+const REASK_EVERY: Duration = Duration::from_millis(500);
 
 impl VSyncProvider {
     pub(crate) fn new() -> Self {
@@ -79,13 +88,31 @@ impl VSyncProvider {
             .log_err()
             .unwrap_or(DEFAULT_VSYNC_INTERVAL);
         let f = Box::new(|| unsafe { DwmFlush().is_ok() });
-        INTERVAL_US.store(interval.as_micros().max(1) as u64, Ordering::Relaxed);
-        #[cfg(feature = "d3d11")]
-        gpui_renderer_d3d11::set_refresh_period(interval);
-        Self { interval, f }
+        publish(interval);
+        Self {
+            interval: std::cell::Cell::new(interval),
+            asked: std::cell::Cell::new(Instant::now()),
+            f,
+        }
+    }
+
+    /// Asks DWM for the refresh period again when [`REASK_EVERY`] has passed, and publishes it
+    /// when it changed.
+    fn refresh_period(&self) {
+        if self.asked.get().elapsed() < REASK_EVERY {
+            return;
+        }
+        self.asked.set(Instant::now());
+        if let Ok(now) = get_dwm_interval()
+            && now != self.interval.get()
+        {
+            self.interval.set(now);
+            publish(now);
+        }
     }
 
     pub(crate) fn wait_for_vsync(&self) -> FrameRequestSource {
+        self.refresh_period();
         let vsync_start = Instant::now();
         let wait_succeeded = (self.f)();
         let elapsed = vsync_start.elapsed();
@@ -98,13 +125,20 @@ impl VSyncProvider {
         // but it shouldn't happen often.
         if !wait_succeeded || elapsed < VSYNC_INTERVAL_THRESHOLD {
             log::trace!("VSyncProvider::wait_for_vsync() took less time than expected");
-            std::thread::sleep(self.interval);
+            std::thread::sleep(self.interval.get());
             FrameRequestSource::LocalSchedule
         } else {
             LAST_VSYNC_NS.store(ORIGIN.elapsed().as_nanos().max(1) as u64, Ordering::Release);
             FrameRequestSource::NativeCallback
         }
     }
+}
+
+/// Makes `interval` the period the vsync clock and the renderer follow.
+fn publish(interval: Duration) {
+    INTERVAL_US.store(interval.as_micros().max(1) as u64, Ordering::Relaxed);
+    #[cfg(feature = "d3d11")]
+    gpui_renderer_d3d11::set_refresh_period(interval);
 }
 
 fn get_dwm_interval() -> Result<Duration> {
@@ -187,7 +221,8 @@ mod tests {
     #[test]
     fn successful_compositor_wait_reports_native_callback() {
         let provider = VSyncProvider {
-            interval: Duration::ZERO,
+            interval: std::cell::Cell::new(Duration::ZERO),
+            asked: std::cell::Cell::new(Instant::now()),
             f: Box::new(|| {
                 std::thread::sleep(VSYNC_INTERVAL_THRESHOLD * 2);
                 true
@@ -203,7 +238,8 @@ mod tests {
     #[test]
     fn failed_compositor_wait_reports_local_schedule_even_after_threshold() {
         let provider = VSyncProvider {
-            interval: Duration::ZERO,
+            interval: std::cell::Cell::new(Duration::ZERO),
+            asked: std::cell::Cell::new(Instant::now()),
             f: Box::new(|| {
                 std::thread::sleep(VSYNC_INTERVAL_THRESHOLD * 2);
                 false

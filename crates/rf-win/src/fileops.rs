@@ -327,6 +327,11 @@ fn recycle_what_fits(
         // (a half that was cancelled or stopped ends the work: the rest is not started behind the user's back)
         Ok(halves(still, false, pass, there, spared)? && halves(second, false, pass, there, spared)?)
     }
+    // (nothing fits: every item was set aside as too large before this call, and a pass over zero items is an engine error,
+    //  E_UNEXPECTED, not a refusal; returning it here would stop the caller from asking about the spared items at all)
+    if paths.is_empty() {
+        return Ok(true);
+    }
     match pass(paths)? {
         Pass::Done(ok) => return Ok(ok),
         Pass::Refused => {}
@@ -347,11 +352,21 @@ fn recycle_what_fits(
 /// What the bin takes is recycled, and what it does not take then goes through the engine WITHOUT the app's "yes"
 /// (`run(.., true)`): Windows asks its own "delete permanently?" for those items, as File Explorer does, and "No" leaves them
 /// where they are.
+///
+/// TOO LARGE FOR THE BIN (issue 3806 again, on 1.3.2: a 93.8 GB file, a bin of about 95 GB): the engine's word before each item is
+/// not to be trusted for that case. Measured with a 150 GB sparse file between two small ones (`nuke_warning_look`, RF_3806_BIG):
+/// the big one was announced "not recycled", refused, and then TRIED AGAIN with the "recycled" word and deleted for good, and the
+/// small one before it, announced "recycled", did not reach the bin either. So an item larger than its drive's bin takes is set
+/// aside BEFORE the engine sees anything (`bin_accepts`, the same rule as the fast Recycle Bin's), and asked about with the rest.
 fn recycle_asking(paths: &[PathBuf], tracker: &Arc<Tracker>, run: impl Fn(&[PathBuf], bool) -> anyhow::Result<bool>) -> anyhow::Result<bool> {
-    let mut spared: Vec<PathBuf> = Vec::new();
+    let (too_large, fits): (Vec<PathBuf>, Vec<PathBuf>) = paths.iter().cloned().partition(|p| too_large_for_bin(p));
+    if !too_large.is_empty() {
+        log::info!("recycle: {} item(s) larger than the Recycle Bin takes are asked about before anything is deleted", too_large.len());
+    }
+    let mut spared: Vec<PathBuf> = too_large;
     tracker.spare_unrecyclable.store(true, Ordering::Relaxed);
     let result = recycle_what_fits(
-        paths,
+        &fits,
         &mut |items: &[PathBuf]| {
             tracker.unrecyclable.lock().unwrap().clear();
             let r = run(items, false);
@@ -366,6 +381,16 @@ fn recycle_asking(paths: &[PathBuf], tracker: &Arc<Tracker>, run: impl Fn(&[Path
         return result;
     }
     run(&spared, true)
+}
+
+/// Whether `p` is on a fixed drive whose Recycle Bin is on but would not take an item of its size (see [`recycle_asking`]). A drive
+/// without a bin is not this: [`recycle_what_fits`] sets those aside its own way.
+fn too_large_for_bin(p: &Path) -> bool {
+    if !crate::organize::on_fixed_drive(p) {
+        return false;
+    }
+    let settings = crate::organize::bin_settings(p);
+    !settings.disabled && !crate::organize::bin_accepts(settings, crate::fastrecycle::size_of_parallel(p).0)
 }
 
 /// Delete to the recycle bin (`permanent = false`) or permanently (Windows asks for confirmation).
@@ -814,12 +839,17 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
     fn PreCopyItem(&self, _f: u32, item: Ref<IShellItem>, _d: Ref<IShellItem>, _n: &PCWSTR) -> windows_core::Result<()> { self.item(item); self.check() }
     fn PostCopyItem(&self, _f: u32, i: Ref<IShellItem>, _d: Ref<IShellItem>, _n: &PCWSTR, hr: HRESULT, c: Ref<IShellItem>) -> windows_core::Result<()> { self.record(hr, i, c); self.check() }
     fn PreDeleteItem(&self, f: u32, item: Ref<IShellItem>) -> windows_core::Result<()> {
-        // an item the bin will not take is not deleted for good here: it is noted and the pass ends (`recycle_asking`)
-        if f & WILL_BE_RECYCLED == 0 && self.tracker.spare_unrecyclable.load(Ordering::Relaxed) {
-            if let Some(p) = item.as_ref().and_then(item_path) {
+        // an item the bin will not take is not deleted for good here: it is noted and the pass ends (`recycle_asking`). Ends: the
+        // whole operation is CANCELLED, and so is every item after it. A plain failure (E_FAIL) let the engine go on and try the same
+        // item again, announced as recycled the second time, and delete it for good (measured, issue 3806 on 1.3.2).
+        let sparing = self.tracker.spare_unrecyclable.load(Ordering::Relaxed);
+        if sparing && (f & WILL_BE_RECYCLED == 0 || !self.tracker.unrecyclable.lock().unwrap().is_empty()) {
+            if f & WILL_BE_RECYCLED == 0
+                && let Some(p) = item.as_ref().and_then(item_path)
+            {
                 self.tracker.unrecyclable.lock().unwrap().push(p);
             }
-            return Err(windows::Win32::Foundation::E_FAIL.into());
+            return Err(windows::Win32::Foundation::ERROR_CANCELLED.to_hresult().into());
         }
         self.item(item);
         self.check()
@@ -1421,6 +1451,13 @@ mod tests {
         );
         assert!(matches!(ok, Ok(false)));
         assert_eq!(tries, [3, 1], "the second half must not run after a cancelled first");
+
+        // nothing fits (every item was set aside as too large by the caller): no pass runs at all, because a pass over
+        // zero items is an engine error (E_UNEXPECTED), and the caller's ask about the spared items must still happen
+        let mut spare_all = Vec::new();
+        let mut ran = 0;
+        let ok = recycle_what_fits(&[], &mut |_: &[PathBuf]| { ran += 1; Ok(Pass::Done(true)) }, &no_bin, &|_: &Path| true, &mut spare_all);
+        assert!(matches!(ok, Ok(true)) && ran == 0, "an empty pass must not run");
     }
 
     /// Issue 3806: what a delete "to the Recycle Bin" does with an item that cannot go there. Three files are deleted in one go: two
@@ -1483,7 +1520,17 @@ mod tests {
         } else {
             quiet_tracker()
         };
-        let asked_for = vec![files[0].clone(), as_unc(&files[1]), files[2].clone()];
+        // (RF_3806_BIG=<GB>: the middle item is a local file too large for the bin instead, the case of the report: made SPARSE, so it
+        // takes no room on the disk however large it says it is)
+        let big = std::env::var("RF_3806_BIG").ok().and_then(|g| g.parse::<u64>().ok());
+        if let Some(gb) = big {
+            let ok = std::process::Command::new("fsutil").args(["sparse", "setflag"]).arg(&files[1]).status().is_ok_and(|s| s.success());
+            assert!(ok, "fsutil could not make the file sparse");
+            std::fs::OpenOptions::new().write(true).open(&files[1]).unwrap().set_len(gb << 30).unwrap();
+            println!("  no-bin.txt is now a sparse file of {gb} GB");
+        }
+        let middle = if big.is_some() { files[1].clone() } else { as_unc(&files[1]) };
+        let asked_for = vec![files[0].clone(), middle, files[2].clone()];
         let r = delete_tracked(&asked_for, false, tracker.clone());
         stop.store(true, Ordering::Relaxed);
         watcher.join().unwrap();

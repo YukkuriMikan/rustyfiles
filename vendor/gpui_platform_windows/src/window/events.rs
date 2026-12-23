@@ -1897,6 +1897,14 @@ impl WindowsWindowInner {
         if self.state.is_fullscreen() || !is_window_presentable(handle) {
             return;
         }
+        // A press held on a caption button belongs to the button. The title
+        // bar under it sees the same press and asks for a move on the first
+        // mouse move, and `SetCapture` in `handle_nc_mouse_down_msg` sends one
+        // at once: the move loop then took the capture and swallowed the
+        // release, and Close needed two to five clicks (rustyfiles 1.3.2).
+        if self.state.caption_button_press.get().is_held() {
+            return;
+        }
         // SAFETY: The HWND belongs to the receiving UI thread. Give the
         // native frame the press without redispatching it through GPUI.
         unsafe {

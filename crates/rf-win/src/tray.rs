@@ -63,6 +63,13 @@ struct Tray {
 static TRAY: OnceLock<Tray> = OnceLock::new();
 /// The icon the user chose for rustyfiles (Settings > Appearance > App icon, issue 1721); empty: the program's own.
 static ICON_FILE: Mutex<String> = Mutex::new(String::new());
+/// The program's icon resource the tray shows when no icon file is set: 1 is rustyfiles', 2 DirectLook's (rf-app rustyfiles.rc).
+static ICON_RESOURCE: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(1);
+
+/// Which of the program's icon resources the tray shows (DirectLook, which runs in rustyfiles.exe, shows its own: 2).
+pub fn set_icon_resource(id: u16) {
+    ICON_RESOURCE.store(id, std::sync::atomic::Ordering::Relaxed);
+}
 const WM_CMD: u32 = WM_APP + 21;
 const WM_TRAY: u32 = WM_APP + 22;
 const ICON_ID: u32 = 1;
@@ -153,8 +160,9 @@ fn app_icon() -> HICON {
         }
         let hinst = GetModuleHandleW(None).unwrap_or_default();
         let (cx, cy) = (GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
-        // resource id 1 = the app icon (rustyfiles.rc)
-        LoadImageW(Some(hinst.into()), PCWSTR(1 as *const u16), IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR)
+        // resource id 1 = the app icon, 2 = DirectLook's (rustyfiles.rc; see `set_icon_resource`)
+        let id = ICON_RESOURCE.load(std::sync::atomic::Ordering::Relaxed) as usize;
+        LoadImageW(Some(hinst.into()), PCWSTR(id as *const u16), IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR)
             .map(|h| HICON(h.0))
             .unwrap_or_default()
     }
