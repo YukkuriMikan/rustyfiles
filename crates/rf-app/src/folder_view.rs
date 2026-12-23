@@ -3520,8 +3520,7 @@ impl FolderView {
         // The watcher updates only the active list. When it becomes a side column again, a
         // snapshot from before it was active would bring deleted names back.
         if let Some(dir) = self.current_dir() {
-            self.column_reads.invalidate_if_pending(|d| d == dir);
-            self.column_cache.remove(&dir);
+            self.forget_column(&dir);
         }
         // This PC reached by Back, Forward, a saved session or a pane made on it (not by `navigate`): Home takes its place in the
         // history, so Back does not land on it again and again
@@ -13150,11 +13149,9 @@ impl ColumnReads {
 
     // A delete or move can arrive while a side column is still loading (see issue 2670).
     fn invalidate_if_pending(&mut self, changed: impl Fn(&Path) -> bool) -> bool {
-        if !self.pending.iter().any(|dir| changed(dir)) {
-            return false;
-        }
-        self.invalidate();
-        true
+        let before = self.pending.len();
+        self.pending.retain(|dir, _| !changed(dir));
+        self.pending.len() != before
     }
 
     fn forget(&mut self, dir: &Path) {
@@ -15014,7 +15011,10 @@ mod column_tests {
         let dir = Path::new("test");
         let mut reads = ColumnReads::default();
         let before = reads.start(dir).unwrap();
+        let other = Path::new("unchanged");
+        let keep = reads.start(other).unwrap();
         assert!(reads.invalidate_if_pending(|d| d == dir));
+        assert!(reads.finish(other, keep));
         let after = reads.start(dir).unwrap();
         assert!(!reads.finish(dir, before));
         assert!(reads.finish(dir, after));
