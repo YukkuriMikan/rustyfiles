@@ -13,7 +13,7 @@ use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentProcessId, 
 use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetClassNameW, GetSystemMetrics, GetWindowThreadProcessId, IsWindowVisible, SM_SWAPBUTTON, SW_HIDE, ShowWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
-use windows::Win32::UI::Shell::{BHID_DataObject, SHCreateShellItemArrayFromIDLists, SHDoDragDrop, SHParseDisplayName};
+use windows::Win32::UI::Shell::{ILFindLastID, SHCreateDataObject, SHDoDragDrop, SHParseDisplayName};
 use windows::core::PCWSTR;
 
 use std::sync::Mutex;
@@ -54,12 +54,11 @@ pub fn data_object(items: &[PathBuf]) -> anyhow::Result<IDataObject> {
 fn file_drop_data_object(items: &[PathBuf]) -> anyhow::Result<IDataObject> {
     use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL};
     use windows::Win32::System::Ole::{CF_HDROP, ReleaseStgMedium};
-    use windows::Win32::UI::Shell::SHCreateDataObject;
     let object: IDataObject = unsafe { SHCreateDataObject(None, None, None)? };
     let format = FORMATETC { cfFormat: CF_HDROP.0, dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32, ..Default::default() };
     let mut medium = STGMEDIUM {
         tymed: TYMED_HGLOBAL.0 as u32,
-        u: STGMEDIUM_0 { hGlobal: crate::clipboard::file_drop_handle(items)? },
+        u: STGMEDIUM_0 { hGlobal: unsafe { crate::clipboard::alloc(&hdrop_bytes(items))? } },
         pUnkForRelease: Default::default(),
     };
     unsafe {
