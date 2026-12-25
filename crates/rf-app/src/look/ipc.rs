@@ -35,7 +35,9 @@ pub enum Msg {
     SeekVideo(PathBuf, i8),
     /// The file list still has keyboard focus. Ask the preview to validate the displayed item.
     DeleteIfShowing(PathBuf),
-    /// Release the preview accepted for deletion without closing a newer one.
+    /// Complete only the outstanding deletion of this path. No replacement means cancellation or failure.
+    AfterDelete(PathBuf, Option<PathBuf>),
+    /// Close the last preview without closing a newer one.
     CloseIfShowing(PathBuf),
     /// Two files side by side (Space on two selected files): left, right.
     Compare(PathBuf, PathBuf),
@@ -68,6 +70,7 @@ impl Msg {
             // (U+001F, which no Windows path holds, parts the two)
             Msg::Compare(a, b) => format!("{PREFIX}compare|{}{PAIR}{}", a.display(), b.display()),
             Msg::DeleteIfShowing(p) => format!("{PREFIX}delete-if|{}", p.display()),
+            Msg::AfterDelete(p, next) => format!("{PREFIX}after-delete|{}{PAIR}{}", p.display(), next.as_deref().map(|p| p.to_string_lossy()).unwrap_or_default()),
             Msg::CloseIfShowing(p) => format!("{PREFIX}close-if|{}", p.display()),
             Msg::Close => format!("{PREFIX}close"),
             Msg::Reload => format!("{PREFIX}reload"),
@@ -112,6 +115,11 @@ impl Msg {
                 Msg::Compare(PathBuf::from(a), PathBuf::from(b))
             }
             "delete-if" if !arg.is_empty() => Msg::DeleteIfShowing(PathBuf::from(arg)),
+            "after-delete" => {
+                let (old, next) = arg.split_once(PAIR)?;
+                if old.is_empty() || next.contains(PAIR) { return None; }
+                Msg::AfterDelete(old.into(), (!next.is_empty()).then(|| next.into()))
+            }
             "close-if" if !arg.is_empty() => Msg::CloseIfShowing(PathBuf::from(arg)),
             "close" => Msg::Close,
             "reload" => Msg::Reload,
@@ -267,6 +275,8 @@ mod tests {
             Msg::SeekVideo(p.clone(), -60),
             Msg::SeekVideo(p.clone(), 1),
             Msg::DeleteIfShowing(p.clone()),
+            Msg::AfterDelete(p.clone(), None),
+            Msg::AfterDelete(p.clone(), Some(PathBuf::from(r"Z:\次の写真.png"))),
             Msg::CloseIfShowing(p.clone()),
             Msg::Compare(p.clone(), PathBuf::from(r"D:\yedek\ş|x.mp4")),
             Msg::Close,

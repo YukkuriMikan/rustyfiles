@@ -2312,6 +2312,10 @@ pub(crate) enum DeleteHistory {
 }
 
 pub(crate) fn delete_ex(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent: bool, history: DeleteHistory) {
+    delete_then(cx, paths, permanent, history, None);
+}
+
+pub(crate) fn delete_then(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent: bool, history: DeleteHistory, after: Option<OnDone>) {
     let ready = crate::workspace::release_paths(&paths, cx);
     let record = matches!(history, DeleteHistory::Record);
     // a pinned folder that is deleted leaves the sidebar (its question was answered before this)
@@ -2332,8 +2336,11 @@ pub(crate) fn delete_ex(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent:
     let listed = paths.clone();
     let deleted = paths.clone();
     let (reread, noted) = reread_after();
-    let on_done: OnDone = Box::new(move |_, cx: &mut App| {
+    let on_done: OnDone = Box::new(move |ok, cx: &mut App| {
         reread(cx);
+        if let Some(after) = after {
+            after(ok, cx);
+        }
         crate::disk_usage::forget_deleted(cx, deleted.clone());
         // what was deleted leaves the tags (only what is really gone: a part that failed keeps its tags)
         crate::tags::forget_deleted(cx, deleted);

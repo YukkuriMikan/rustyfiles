@@ -1708,6 +1708,13 @@ fn remapped_place(at: Option<(usize, Option<u32>)>, visible: &[u32]) -> Option<u
     Some(entry.and_then(|ei| visible.iter().position(|&i| i == ei)).unwrap_or_else(|| index.min(last)))
 }
 
+// A watcher may already have removed the row when the delete worker finishes. In either case
+// the gap marks the start of the next file, with the previous file as the fallback.
+fn next_preview_row(len: usize, gap: usize, mut file: impl FnMut(usize) -> bool) -> Option<usize> {
+    let gap = gap.min(len);
+    (gap..len).chain((0..gap).rev()).find(|&i| file(i))
+}
+
 // A marquee can select items without ever setting the keyboard cursor. Take the neighbours
 // in display order before a watcher patch renumbers entries (#2130).
 fn selection_neighbours(visible: &[u32], selected: &HashSet<u32>, cursor: Option<usize>, gap: Option<usize>) -> Option<(Option<u32>, Option<u32>)> {
@@ -1933,6 +1940,7 @@ pub struct FolderView {
     anchor: Option<usize>,
     /// Insertion point of a selection that disappeared. The next arrow chooses its side once.
     removal_gap: Option<usize>,
+    pub(crate) deleting_preview: std::rc::Weak<PathBuf>,
     /// The cursor was moved with Ctrl+arrows and no selection change has happened since: the focus outline may rest on an
     /// unselected item and `cursor_entry()` follows it (see `move_focus`). Cleared by every other selection change.
     focus_walk: bool,
@@ -2488,6 +2496,7 @@ impl FolderView {
             cursor: None,
             anchor: None,
             removal_gap: None,
+            deleting_preview: Default::default(),
             focus_walk: false,
             parent_focus: false,
             parent_row_h: px(0.),
@@ -6001,6 +6010,37 @@ impl FolderView {
         self.focus_walk = false;
         self.reveal_item(vi);
         cx.notify();
+    }
+
+    pub(crate) fn preview_row(&self, path: &Path) -> Option<usize> {
+        if matches!(self.location(), Location::Home) {
+            return self.home_groups.iter().find(|g| g.kind == 5)?.items.iter().position(|(p, _)| p == path);
+        }
+        let name = path.file_name()?;
+        self.visible.iter().position(|&ei| {
+            std::ffi::OsStr::new(&*self.entry(ei).name) == name && self.path_of(ei).as_deref() == Some(path)
+        })
+    }
+
+    pub(crate) fn select_after_preview_delete(&mut self, path: &Path, row: usize, cx: &mut Context<Self>) -> Option<PathBuf> {
+        let removed = self.preview_row(path);
+        let gap = removed.unwrap_or(row);
+        if matches!(self.location(), Location::Home) {
+            let group = self.home_groups.iter().position(|g| g.kind == 5)?;
+            let items = &self.home_groups[group].items;
+            let i = next_preview_row(items.len(), gap, |i| !items[i].1 && items[i].0 != path)?;
+            self.recent_selected.clear();
+            self.home_select((group, i), cx);
+            return self.home_selected.clone();
+        }
+        let i = next_preview_row(self.visible.len(), gap, |i| {
+            Some(i) != removed && !self.entry(self.visible[i]).is_dir()
+        })?;
+        let next = self.path_of(self.visible[i])?;
+        self.select_only(i);
+        self.reveal_item(i);
+        cx.notify();
+        Some(next)
     }
 
     // Use the same vertical navigation with focus in either window. Only the list knows its current row geometry.
@@ -15343,6 +15383,22 @@ mod extend_selection_tests {
     use std::collections::HashSet;
 
     use super::{Entry, add_between, extend_range, patch_entries, remapped_place, restored_place, select_between, selection_neighbours, step_from_gap};
+
+    #[test]
+    fn preview_deletion_uses_display_order_before_and_after_the_watcher_refresh() {
+        use super::next_preview_row;
+        let next = |listing: &str, gap| {
+            let items = listing.as_bytes();
+            next_preview_row(items.len(), gap, |i| !matches!(items[i], b'/' | b'X')).map(|i| items[i])
+        };
+        for (before, after, gap, expected) in [
+            ("cX/a", "c/a", 1, Some(b'a')), ("c/X", "c/", 2, Some(b'c')),
+            ("Xa", "a", 0, Some(b'a')), ("/X/", "//", 1, None), ("X", "", 0, None),
+        ] {
+            assert_eq!(next(before, gap), expected);
+            assert_eq!(next(after, gap), expected);
+        }
+    }
 
     #[test]
     fn a_removed_selection_keeps_its_neighbours_even_without_a_keyboard_cursor() {

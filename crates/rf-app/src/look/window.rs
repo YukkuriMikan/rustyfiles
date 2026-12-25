@@ -77,6 +77,7 @@ pub struct LookWindow {
     chrome_shown: bool,
     more_open: bool,
     delete_press: Option<PathBuf>,
+    delete_focus: Option<bool>,
     pub(crate) busy: bool,
     /// Gövdeden sürükleme dosyayı dışarı sürükler (kendi sürüklemesi olmayan içerikte).
     pub(crate) drag_by_body: bool,
@@ -252,7 +253,7 @@ impl LookWindow {
                 this.focus_watch = None;
                 this.focus_loss = FocusLoss::default();
                 window.focus(&this.focus, cx);
-            } else if this.focus_loss.due(Instant::now(), true, this.pinned, cx.global::<LookSettings>()) {
+            } else if this.focus_loss.due(Instant::now(), true, this.pinned || this.delete_focus.is_some(), cx.global::<LookSettings>()) {
                 window.remove_window();
             } else {
                 this.watch_focus_loss(window, cx);
@@ -298,6 +299,7 @@ impl LookWindow {
                     cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
                     let front = rf_win::window::foreground();
                     let step = this.update(cx, |this, cx| {
+                        if this.delete_focus.is_some() { return OpenerWatch::KeepWatching; }
                         let step = opener_watch_step(
                             front,
                             hwnd,
@@ -339,6 +341,7 @@ impl LookWindow {
             chrome_shown: false,
             more_open: false,
             delete_press: None,
+            delete_focus: None,
             busy: false,
             drag_by_body: true,
             drag_from: None,
@@ -366,9 +369,60 @@ impl LookWindow {
         v
     }
 
-    pub(crate) fn delete_preview(&self, path: &std::path::Path, window: &Window, cx: &App) {
-        if self.path == path && !self.pinned && self.other.is_none() && !self.more_open && crate::prompt::current(window, cx).is_none() {
-            super::app::request_delete(&self.path);
+    pub(crate) fn deleting(&self, path: &std::path::Path) -> bool {
+        self.delete_focus.is_some() && self.path == path && self.other.is_none()
+    }
+
+    pub(crate) fn delete_preview(&mut self, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
+        if self.path != path || self.delete_focus.is_some() || self.pinned || self.other.is_some() || self.more_open
+            || crate::prompt::current(window, cx).is_some()
+            || !path.to_str().is_some_and(|s| !s.is_empty() && !s.contains(['\n', '\r', '\0']))
+        {
+            return;
+        }
+        // Allow the owner's confirmation to cover this window without destroying its geometry or keyboard focus.
+        self.delete_focus = Some(window.is_window_active());
+        if self.topmost {
+            rf_win::look::win::set_topmost(self.hwnd, false);
+        }
+        if self.viewer.name() == "video" {
+            self.viewer.cleanup();
+        }
+        rf_win::look::win::allow_any_foreground();
+        let path = self.path.clone();
+        let request = super::ipc::ToApp::Delete(path.clone());
+        let sent = cx.background_spawn(async move {
+            rf_win::single_instance::send_to(&rf_win::single_instance::instance_name(), &request.encode())
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if !sent.await {
+                let _ = this.update_in(cx, |v, window, cx| v.finish_delete(&path, None, window, cx));
+            }
+        }).detach();
+    }
+
+    fn restore_after_delete(&mut self, window: &mut Window) {
+        let Some(focused) = self.delete_focus.take() else { return };
+        self.focus_loss = FocusLoss::default();
+        if self.topmost {
+            rf_win::look::win::set_topmost(self.hwnd, true);
+        } else if !window.is_window_active() {
+            rf_win::look::win::raise_without_focus(self.hwnd);
+        }
+        if focused && !window.is_window_active() {
+            window.activate_window();
+        }
+    }
+
+    pub(crate) fn finish_delete(&mut self, path: &std::path::Path, next: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.deleting(path) {
+            return;
+        }
+        self.restore_after_delete(window);
+        if let Some(next) = next {
+            self.set_path(super::native(next), window, cx);
+        } else if self.viewer.name() == "video" {
+            self.reload_viewer(false, window, cx);
         }
     }
 
@@ -384,7 +438,7 @@ impl LookWindow {
                         v.focus_loss = FocusLoss::default();
                         return false;
                     }
-                    if v.focus_loss.due(Instant::now(), true, v.pinned, cx.global::<LookSettings>()) {
+                    if v.focus_loss.due(Instant::now(), true, v.pinned || v.delete_focus.is_some(), cx.global::<LookSettings>()) {
                         window.remove_window();
                         return false;
                     }
@@ -545,7 +599,7 @@ impl LookWindow {
                 last = now;
                 if reload {
                     let _ = this.update_in(cx, |v, window, cx| {
-                        if v.path == path {
+                        if v.path == path && v.delete_focus.is_none() {
                             v.reload_viewer(false, window, cx);
                         }
                     });
@@ -559,6 +613,7 @@ impl LookWindow {
     }
 
     pub(crate) fn set_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.restore_after_delete(window);
         self.focus_loss = FocusLoss::default();
         self.path = path;
         self.other = None;
@@ -569,6 +624,7 @@ impl LookWindow {
 
     /// Shows two files side by side; the next `set_path` goes back to one.
     pub(crate) fn set_pair(&mut self, left: PathBuf, right: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.restore_after_delete(window);
         self.focus_loss = FocusLoss::default();
         self.path = left;
         self.other = Some(right);

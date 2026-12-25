@@ -1692,8 +1692,22 @@ fn look_delete_target(
     selected().into_iter().find(|p| p == request)
 }
 
+// Dismissing a confirmation (including Escape), rejecting a stale request and failing the
+// operation all return the existing preview to its normal state without changing its file.
+struct LookDeleteReply(Option<crate::look::ipc::Msg>);
+
+impl Drop for LookDeleteReply {
+    fn drop(&mut self) {
+        if let Some(message) = self.0.take() {
+            crate::look::ipc::send(message, false);
+        }
+    }
+}
+
 fn delete_from_quick_look(request: PathBuf, cx: &mut App) {
+    use crate::look::ipc::Msg;
     use std::sync::atomic::Ordering;
+    let mut reply = LookDeleteReply(Some(Msg::AfterDelete(request.clone(), None)));
     if !crate::folder_view::QUICK_LOOK_OPEN.load(Ordering::Relaxed) {
         return;
     }
@@ -1715,12 +1729,37 @@ fn delete_from_quick_look(request: PathBuf, cx: &mut App) {
             if crate::prompt::current(window, cx).is_some() || crate::conflict_dialog::current(window, cx).is_some() {
                 return;
             }
-            // A topmost preview can cover the confirmation or keep the file open.
-            crate::folder_view::QUICK_LOOK_OPEN.store(false, Ordering::Relaxed);
-            *LOOK_FOLLOWED.lock().unwrap() = None;
-            crate::look::ipc::send(crate::look::ipc::Msg::CloseIfShowing(request), false);
-            window.activate_window();
-            view.update(cx, |v, cx| v.delete_paths(vec![target], false, window, cx));
+            view.update(cx, |v, cx| {
+                let Some(row) = v.preview_row(&target) else { return };
+                let location = v.location().clone();
+                let owner = cx.entity().downgrade();
+                let request = std::rc::Rc::new(request);
+                v.deleting_preview = std::rc::Rc::downgrade(&request);
+                let done: crate::status_center::OnDone = Box::new(move |ok, cx| {
+                    if !ok || !crate::folder_view::QUICK_LOOK_OPEN.load(Ordering::Relaxed)
+                        || LOOK_FOLLOWED.lock().unwrap().as_ref() != Some(request.as_ref())
+                    {
+                        return;
+                    }
+                    let Some(owner) = owner.upgrade() else { return };
+                    let v = owner.read(cx);
+                    if v.location() != &location || v.renaming.is_some() || v.loading
+                        || !v.deleting_preview.ptr_eq(&std::rc::Rc::downgrade(&request))
+                    {
+                        return;
+                    }
+                    let next = owner.update(cx, |v, cx| v.select_after_preview_delete(&request, row, cx));
+                    *LOOK_FOLLOWED.lock().unwrap() = next.clone();
+                    reply.0 = Some(if next.is_some() {
+                        Msg::AfterDelete((*request).clone(), next)
+                    } else {
+                        crate::folder_view::QUICK_LOOK_OPEN.store(false, Ordering::Relaxed);
+                        Msg::CloseIfShowing((*request).clone())
+                    });
+                    drop(reply);
+                });
+                v.delete_paths_then(vec![target], false, Some(done), window, cx);
+            });
         });
         return;
     }
@@ -12474,8 +12513,12 @@ impl Render for Workspace {
         }
         // Hızlı Bakış penceresi uygulamadan açıldıysa odaktaki öğeyi izler (oklar burada çalışır)
         let look_open = crate::folder_view::QUICK_LOOK_OPEN.load(std::sync::atomic::Ordering::Relaxed);
+        // A watcher can remove the cursor before the delete callback has selected its successor.
         if look_open && window.is_window_active() {
-            if let Some((path, e)) = self.active_tab().read(cx).preview_target() {
+            let tab = self.active_tab().read(cx);
+            if let Some((path, e)) = tab.preview_target()
+                && tab.deleting_preview.upgrade().is_none_or(|old| tab.preview_row(&old).is_some())
+            {
                 let mut last = LOOK_FOLLOWED.lock().unwrap();
                 if last.as_ref() != Some(&path) {
                     *last = Some(path.clone());
