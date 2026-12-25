@@ -9207,7 +9207,16 @@ impl FolderView {
         if let Some(n) = name {
             self.reselect = Some(n);
             self.rename_after_load = open_rename;
-            self.soft_reload(cx);
+            // Tree New Folder navigates and creates concurrently. The initial listing can
+            // predate creation and the watcher may not have started yet (issue 2907).
+            if self.loading && matches!(self.location(), Location::Path(_)) {
+                if trace_live() {
+                    log::info!("live: restarting the initial listing after creation");
+                }
+                self.load_inner(false, cx);
+            } else {
+                self.soft_reload(cx);
+            }
         }
     }
 
