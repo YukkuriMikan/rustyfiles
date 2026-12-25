@@ -427,6 +427,16 @@ fn on_window_close(cx: &mut App) {
     close(CloseCause::WindowClose, cx);
 }
 
+// A glass menu opens into the screen even on a top dock. The pointer can
+// already have left the glass when the deferred open runs (issue 2069).
+fn glass_menu_rect(pointer: (i32, i32), size: (f32, f32), scale: f32, work: Rect, edge: rf_win::dock::layout::DockEdge, glass_top: i32) -> Rect {
+    use rf_win::dock::layout::{mirror_cross, point_to_bottom};
+    let (x, y) = point_to_bottom(pointer, edge);
+    let area = mirror_cross(work, edge);
+    let rect = place::at_pointer((x, y.max(glass_top)), size, scale, area);
+    mirror_cross(rect, edge)
+}
+
 fn open_now(req: MenuRequest, cx: &mut App) {
     if host::is_fullscreen(cx) {
         return;
@@ -489,7 +499,7 @@ fn open_now(req: MenuRequest, cx: &mut App) {
     let mirrored = rf_win::dock::layout::mirror_cross(work, edge);
     let at_pointer = (req.spot == Spot::Glass && !edge.is_vertical()).then(geo::cursor).flatten();
     let rect = if let Some(c) = at_pointer {
-        place::at_pointer(c, (w, h), scale, work)
+        glass_menu_rect(c, (w, h), scale, work, edge, glass_top)
     } else if edge.is_vertical() {
         let y = geo::cursor().map_or(req.anchor_x.round() as i32, |(_, y)| y);
         rf_win::dock::layout::mirror_cross(place::beside_icon(y, glass_top, (w, h), scale, k, mirrored), edge)
@@ -921,7 +931,7 @@ impl Render for MenuView {
         }
         let (hover, text, secondary, line) = (pal.hover_fill().hsla(), pal.text().hsla(), pal.text_secondary().hsla(), pal.separator().hsla());
         let accent: Hsla = gpui::rgb(cx.try_global::<super::look::Env>().map_or(0x0078D4, |e| e.accent)).into();
-        let mut column = v_flex().size_full().p(px(PAD)).opacity(frame.opacity).mt(px(frame.drop_px));
+        let mut column = v_flex().id("island-menu-rows").size_full().overflow_y_scroll().p(px(PAD)).opacity(frame.opacity).mt(px(frame.drop_px));
         for item in self.items.clone() {
             column = column.child(match item {
                 // (an input method, as a row of Windows' own list: its icon, or the language's short name for a keyboard layout; the
@@ -1115,6 +1125,20 @@ mod tests {
         assert!(!rows(&items(Spot::Glass, true, true, &offered, false)).contains(&Row::TrayAllIcons), "no tray strip: no tray rows");
         // the middle and the left island's empty glass: the dock's switches, none of the right island's own groups
         assert_eq!(rows(&items(Spot::Glass, false, true, &offered, true)), plain);
+    }
+
+    #[test]
+    fn tray_picker_fits_below_a_top_dock_and_above_a_bottom_dock() {
+        use rf_win::dock::layout::{DockEdge, Rect};
+        let work = Rect::new(0, 0, 1920, 1080);
+        let list = items(Spot::Glass, true, true, &offered(true, true), true);
+        let size = (super::width(&list), height(&list));
+        let top = super::glass_menu_rect((1810, 20), size, 1., work, DockEdge::Top, -48);
+        assert_eq!((top.top, top.height()), (21, size.1 as i32));
+        let bottom = super::glass_menu_rect((1810, 1060), size, 1., work, DockEdge::Bottom, 1032);
+        assert_eq!((bottom.bottom, bottom.height()), (1060, size.1 as i32));
+        let moved = super::glass_menu_rect((1810, 634), size, 1., work, DockEdge::Bottom, 1032);
+        assert_eq!((moved.bottom, moved.height()), (1032, size.1 as i32));
     }
 
     #[test]
