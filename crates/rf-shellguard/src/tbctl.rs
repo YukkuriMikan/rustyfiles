@@ -123,7 +123,7 @@ pub trait HideWorld {
     fn taskbar_autohides(&mut self) -> Option<bool> { None }
     /// The docks on the other monitors register these bands with Explorer themselves (monitor id, thickness in device px), as the
     /// dock on the primary monitor does with its own. An empty list: none, the registrations are given back. Does not wait.
-    fn dock_other_bands(&mut self, bands: &[(String, i32)]) {
+    fn dock_other_bands(&mut self, bands: &[(String, i32, tbwork::DockEdge)]) {
         let _ = bands;
     }
     /// Sets the session's work area for the monitor that holds `rect` (never stored: no profile update).
@@ -217,7 +217,7 @@ pub struct Controller {
     position: tbwork::DockEdge,
     /// The bands of the docks on the other monitors (monitor id, thickness in device px), as the host last said. Empty: none (the
     /// switch for a dock on every monitor is off, or one monitor, or `dock_reserve` is off): those monitors are given whole.
-    other_bands: Vec<(String, i32)>,
+    other_bands: Vec<(String, i32, tbwork::DockEdge)>,
     /// The dock has said what its band is (`band_px` is its word, `None` included). Until then the edge is not taken: a guess of "no
     /// band" would give the whole monitor to maximised windows over the dock and cost a second set when the real band arrives.
     band_known: bool,
@@ -229,7 +229,7 @@ pub struct Controller {
     /// The "another toolbar reserves room" line was said already.
     foreign_said: bool,
     /// The bands the docks on the other monitors were last told to register with Explorer themselves (empty: none are).
-    others_told: Vec<(String, i32)>,
+    others_told: Vec<(String, i32, tbwork::DockEdge)>,
     /// The last restore did not complete: it is tried again on the timer until it does (or the retries run out).
     restore_pending: bool,
     restore_attempts: u32,
@@ -419,7 +419,7 @@ impl Controller {
 
     /// The docks on the other monitors changed their bands (their size, `dock_reserve`, a dock that came or went, the thin dock): while the
     /// edge is ours the work areas of those monitors follow. A band for a monitor whose taskbar we did not hide changes nothing there.
-    pub fn set_other_bands(&mut self, w: &mut dyn HideWorld, bands: Vec<(String, i32)>) {
+    pub fn set_other_bands(&mut self, w: &mut dyn HideWorld, bands: Vec<(String, i32, tbwork::DockEdge)>) {
         if bands == self.other_bands {
             return;
         }

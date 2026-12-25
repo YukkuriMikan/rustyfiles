@@ -323,7 +323,7 @@ impl RightIsland {
     /// The island's own buttons on the screen (device px): the first one's left edge, the distance from one's left edge to the next
     /// one's, a button's width, and the glass they stand in as it is drawn now.
     fn status_geo(&self, cx: &App) -> Option<(i32, i32, i32, rf_win::dock::layout::Rect)> {
-        let glass = rf_win::dock::layout::edge_axes(super::host::current_glass_rect_on(self.mon, Kind::Right, cx)?, super::host::dock_edge(cx));
+        let glass = rf_win::dock::layout::edge_axes(super::host::current_glass_rect_on(self.mon, Kind::Right, cx)?, super::host::dock_edge_on(self.mon, cx));
         let unit = super::host::side_unit_on(self.mon, cx)?;
         let u = |v: f32| rf_win::dock::layout::px(v, unit);
         Some((glass.left + u(plan::SIDE_PAD + self.tray_extra), u(plan::BUTTON + plan::RIGHT_GAP), u(plan::BUTTON), glass))
@@ -332,7 +332,7 @@ impl RightIsland {
     /// Where the pointer at `cursor` would put a dragged button: `None` when it is away from the island (more than the island's
     /// height above or below it, or more than a button beside it).
     fn status_target(&self, cursor: (i32, i32), cx: &App) -> Option<usize> {
-        let cursor = if super::host::vertical(cx) { (cursor.1, cursor.0) } else { cursor };
+        let cursor = if super::host::vertical_on(self.mon, cx) { (cursor.1, cursor.0) } else { cursor };
         let (first, step, button, glass) = self.status_geo(cx)?;
         let near = cursor.1 >= glass.top - glass.height() && cursor.1 < glass.bottom + glass.height() && cursor.0 >= glass.left - step && cursor.0 < glass.right + step;
         near.then(|| status_order::drop_index(self.status_buttons(cx).len(), first, step, button, cursor.0))
@@ -340,7 +340,7 @@ impl RightIsland {
 
     /// Whether the pointer at `cursor` is on this button.
     fn status_hit(&self, which: Status, cursor: (i32, i32), cx: &App) -> bool {
-        let cursor = if super::host::vertical(cx) { (cursor.1, cursor.0) } else { cursor };
+        let cursor = if super::host::vertical_on(self.mon, cx) { (cursor.1, cursor.0) } else { cursor };
         let Some((first, step, button, glass)) = self.status_geo(cx) else { return false };
         let Some(i) = self.status_buttons(cx).iter().position(|s| *s == which) else { return false };
         // (a wider battery block moves the buttons after it and is wider itself: `status_widths`)
@@ -355,7 +355,7 @@ impl RightIsland {
     /// (`plan::BATTERY_BLOCK_BUTTON`) with `dock_battery_block` on a horizontal dock (along a side edge the column keeps its width,
     /// and the block's button stays square).
     fn status_widths(&self, cx: &App) -> Vec<f32> {
-        let block = battery_block_wide(cx);
+        let block = battery_block_wide(self.mon, cx);
         self.status_buttons(cx).iter().map(|s| if *s == Status::Battery && block { plan::BATTERY_BLOCK_BUTTON } else { plan::BUTTON }).collect()
     }
 
@@ -437,7 +437,7 @@ impl RightIsland {
     /// The width the content needs now (logical px). The primary monitor's: the symbols, the clock and the bell, and the tray strip's
     /// room; a secondary monitor's: the clock and, when there is room, the bell.
     fn wanted_width(&self, cx: &App) -> f32 {
-        if super::host::vertical(cx) {
+        if super::host::vertical_on(self.mon, cx) {
             let buttons = self.status_buttons(cx).len();
             let status = plan::status_block(buttons);
             // (the clock's length along the edge is its packed lines' height, never less than the horizontal block's, issue 1932)
@@ -590,7 +590,7 @@ impl RightIsland {
         let k = super::host::side_size_on(self.mon, cx);
         let [ml, mt, ..] = super::host::insets_on(self.mon, Kind::Right, cx).margins;
         let point = ((f32::from(at.x) - ml) / k, (f32::from(at.y) - mt) / k);
-        let point = if super::host::vertical(cx) { (point.1, point.0) } else { point };
+        let point = if super::host::vertical_on(self.mon, cx) { (point.1, point.0) } else { point };
         let (width, height) = (self.wanted_width(cx), super::host::side_height_on(self.mon, cx));
         let controls = self.controls(cx);
         if super::empty::side_is_empty(width, height, &controls, point) {
@@ -610,7 +610,7 @@ impl RightIsland {
 
     /// The boxes of the island's controls, dock units from its glass's top left corner (`empty.rs`).
     fn controls(&self, cx: &App) -> Vec<[f32; 4]> {
-        let clock_width = if super::host::vertical(cx) { self.vertical_clock_h(cx) } else { plan::clock_width(&self.lines) };
+        let clock_width = if super::host::vertical_on(self.mon, cx) { self.vertical_clock_h(cx) } else { plan::clock_width(&self.lines) };
         if self.mon.is_home() {
             let mut c = super::empty::right_controls_with(clock_width, super::tray_strip::shape(cx), self.tray_extra, &self.status_widths(cx));
             // the "Show desktop" strip after the bell (the last box), the island's full height
@@ -648,9 +648,9 @@ impl RightIsland {
 
     /// Where one of the island's own controls is on the screen (device px), with its tip's text.
     fn own_anchor(&self, which: OwnTip, cx: &App) -> Option<super::tray_tip::Anchor> {
-        let glass = rf_win::dock::layout::edge_axes(super::host::current_glass_rect_on(self.mon, Kind::Right, cx)?, super::host::dock_edge(cx));
+        let glass = rf_win::dock::layout::edge_axes(super::host::current_glass_rect_on(self.mon, Kind::Right, cx)?, super::host::dock_edge_on(self.mon, cx));
         let unit = super::host::side_unit_on(self.mon, cx)?;
-        let clock_w = if super::host::vertical(cx) { self.vertical_clock_h(cx) } else { plan::clock_width(&self.lines) };
+        let clock_w = if super::host::vertical_on(self.mon, cx) { self.vertical_clock_h(cx) } else { plan::clock_width(&self.lines) };
         let (controls, first_button) = if self.mon.is_home() {
             let shape = super::tray_strip::shape(cx);
             let cells = shape.map_or(0, |s| s.visible + usize::from(s.chevron));
@@ -691,10 +691,10 @@ impl RightIsland {
             _ => return None,
         };
         let d = |v: f32| rf_win::dock::layout::px(v, unit);
-        let edge = super::host::dock_edge(cx);
+        let edge = super::host::dock_edge_on(self.mon, cx);
         let logical = rf_win::dock::layout::edge_axes(glass, edge);
         let down = (super::host::side_height_on(self.mon, cx) - rf_win::dock::layout::SIDE_HEIGHT) / 2.0;
-        let rect = rf_win::dock::layout::edge_axes(rf_win::dock::layout::Rect::from_xywh(logical.left + d(b[0]), logical.top + d(b[1] + if super::host::vertical(cx) { down } else { 0.0 }), d(b[2]), d(b[3])), edge);
+        let rect = rf_win::dock::layout::edge_axes(rf_win::dock::layout::Rect::from_xywh(logical.left + d(b[0]), logical.top + d(b[1] + if super::host::vertical_on(self.mon, cx) { down } else { 0.0 }), d(b[2]), d(b[3])), edge);
         Some(super::tray_tip::Anchor { key: which.key(), text, rect, clear_top: glass.top.min(rect.top) })
     }
 
@@ -774,14 +774,14 @@ fn network_button(icon: L, pal: Palette, k: f32) -> gpui::AnyElement {
 /// The battery button: its symbol alone, or (`dock_battery_level`) a smaller symbol over the percentage, both coloured when the
 /// battery charges or runs low (see `cc_model::battery_tone`), or (`dock_battery_block`) a filled block (`battery_level_block`), which on a
 /// horizontal dock has a wider button (`battery_block_wide`).
-fn battery_button(cx: &App, pal: Palette, k: f32) -> gpui::AnyElement {
+fn battery_button(mon: super::host::MonId, cx: &App, pal: Palette, k: f32) -> gpui::AnyElement {
     let icon = super::sysstate::battery_icon(cx);
     let level = cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_battery_level);
     let snap = cx.try_global::<super::sysstate::SysState>().map(|s| s.battery);
     let block = cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_battery_block);
     if let Some(snap) = snap.filter(|_| block) {
         let (hover, pressed) = (pal.hover_fill().hsla(), pal.press_plate().hsla());
-        let width = if battery_block_wide(cx) { plan::BATTERY_BLOCK_BUTTON } else { plan::BUTTON };
+        let width = if battery_block_wide(mon, cx) { plan::BATTERY_BLOCK_BUTTON } else { plan::BUTTON };
         return div()
             .id("dock-battery")
             .w(px(width * k))
@@ -825,8 +825,8 @@ fn battery_button(cx: &App, pal: Palette, k: f32) -> gpui::AnyElement {
 }
 
 /// Whether the battery button is the battery block's wider one (`dock_battery_block`, a horizontal dock, a battery to show).
-fn battery_block_wide(cx: &App) -> bool {
-    !super::host::vertical(cx)
+fn battery_block_wide(mon: super::host::MonId, cx: &App) -> bool {
+    !super::host::vertical_on(mon, cx)
         && cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_battery_block)
         && cx.try_global::<super::sysstate::SysState>().is_some_and(|s| s.battery.present)
 }
@@ -1286,7 +1286,7 @@ impl Render for RightIsland {
             .detach();
         }
         let (mon, home) = (self.mon, self.mon.is_home());
-        let vertical = super::host::vertical(cx);
+        let vertical = super::host::vertical_on(self.mon, cx);
 
         // the bell's badge: the count of notifications, while there are any (issue 1953)
         let badge = super::notif_state::badge(cx);
@@ -1356,7 +1356,7 @@ impl Render for RightIsland {
                     Status::ImeMode => lang_button("dock-ime-mode", &self.lang.ime, pal, k),
                     Status::Network => network_button(network_icon, pal, k),
                     Status::Volume => icon_button("dock-volume", volume_icon, pal, k).into_any_element(),
-                    Status::Battery => battery_button(cx, pal, k),
+                    Status::Battery => battery_button(self.mon, cx, pal, k),
                 };
                 row = row.child(
                     div()

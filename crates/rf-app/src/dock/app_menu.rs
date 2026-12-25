@@ -157,6 +157,9 @@ fn open_now(req: MenuRequest, started: Instant, cx: &mut App) {
         return;
     };
     let dark = req.glass.borrow().dark();
+    let edge = host::active_edge(cx);
+    let work = rf_win::dock::layout::mirror_cross(work, edge);
+    let glass = rf_win::dock::layout::mirror_cross(glass, edge);
     let vertical = host::vertical(cx);
     let anchor_x = req.anchor_x.round() as i32;
     let serial = {
@@ -187,6 +190,7 @@ fn open_now(req: MenuRequest, started: Instant, cx: &mut App) {
         })
         .unwrap_or((model::WIDTH, 160.0));
     let rect = if vertical { place::beside_icon(anchor_x, glass.left, size, scale, host::size_on(host::active(cx), cx), work) } else { place::above_icon(anchor_x, glass.top, size, scale, host::size_on(host::active(cx), cx), work) };
+    let rect = rf_win::dock::layout::mirror_cross(rect, edge);
     host_g(cx).rect = rect;
     // show, bring to the front, then glass (in this order: the engine attaches to a window that is on the screen)
     cx.spawn(async move |cx| {
@@ -246,6 +250,7 @@ fn sections_arrived(serial: u64, sections: Vec<Section>, cx: &mut App) {
         return;
     };
     let rect = if host::vertical(cx) { place::beside_icon(anchor_x, basis.glass_top, (model::WIDTH, height), basis.scale, host::size_on(host::active(cx), cx), basis.work) } else { place::above_icon(anchor_x, basis.glass_top, (model::WIDTH, height), basis.scale, host::size_on(host::active(cx), cx), basis.work) };
+    let rect = rf_win::dock::layout::mirror_cross(rect, host::active_edge(cx));
     if cx.global::<MenuHost>().rect == rect {
         return;
     }
@@ -283,7 +288,10 @@ fn watch_once(serial: u64, cx: &mut App) -> bool {
         close(CloseCause::FullScreen, cx);
         return false;
     }
-    let now = popup_win::anchor_basis(cx).map(|(scale, work, glass)| Basis { scale, work, glass_top: if host::vertical(cx) { glass.left } else { glass.top } });
+    let now = popup_win::anchor_basis(cx).map(|(scale, work, glass)| {
+        let edge = host::active_edge(cx);
+        Basis { scale, work: rf_win::dock::layout::mirror_cross(work, edge), glass_top: rf_win::dock::layout::to_bottom(glass, edge).top }
+    });
     if then.is_some_and(|t| basis_changed(&t, now)) {
         close(CloseCause::LayoutChanged, cx);
         return false;

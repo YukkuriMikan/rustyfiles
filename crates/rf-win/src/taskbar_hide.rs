@@ -234,7 +234,7 @@ impl HideWorld for RealWorld {
         on
     }
 
-    fn dock_other_bands(&mut self, bands: &[(String, i32)]) {
+    fn dock_other_bands(&mut self, bands: &[(String, i32, DockEdge)]) {
         crate::dock::system::set_other_bands(bands.to_vec());
     }
 
@@ -402,7 +402,7 @@ enum Cmd {
     /// The dock's band changed (`None`: it reserves none).
     Band(Option<i32>, DockEdge),
     /// The docks on the other monitors changed their bands (monitor device name, thickness in device px).
-    OtherBands(Vec<(String, i32)>),
+    OtherBands(Vec<(String, i32, DockEdge)>),
     /// Leave (restore what is hidden, tell the guard) and end the thread.
     Stop,
     /// End the thread without leaving anything: the one-shot look at a record left by a crashed host. A restore that is still
@@ -764,7 +764,7 @@ impl TaskbarHider {
     /// for each dock that reserves one. While the hide is in force the work area of such a monitor, if its taskbar is one of the hidden
     /// ones, is the monitor less the band; the others are given whole, as before. The user's own work areas are written down first and
     /// put back on every way out, like the primary monitor's. Session only.
-    pub fn set_other_bands(&self, bands: Vec<(String, i32)>) {
+    pub fn set_other_bands(&self, bands: Vec<(String, i32, DockEdge)>) {
         self.post(Cmd::OtherBands(bands));
     }
 

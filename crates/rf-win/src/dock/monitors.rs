@@ -70,6 +70,59 @@ pub fn displays() -> Vec<Display> {
     v
 }
 
+/// Use the Windows device suffix even when the primary display isn't number
+/// one or a disconnected screen leaves a gap in the numbering.
+pub fn indexed(mut screens: Vec<Display>) -> Vec<(u32, Display)> {
+    let number = |d: &Display| super::winmove::display_number(&d.name);
+    let mut next = screens.iter().filter_map(number).max().unwrap_or(0);
+    screens.sort_by_key(|d| number(d).unwrap_or(u32::MAX));
+    screens.into_iter().map(|d| {
+        let id = number(&d).unwrap_or_else(|| { next += 1; next });
+        (id, d)
+    }).collect()
+}
+
+/// Non-activating native labels keep the settings window focused. Each
+/// monitor gets its own DPI, including monitors above or left of the primary.
+pub fn identify() {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::Graphics::Gdi::{CreateFontIndirectW, DeleteObject, LOGFONTW};
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    use windows::core::{HSTRING, w};
+    let _ = std::thread::Builder::new().name("dock-identify".into()).spawn(|| unsafe {
+        let _dpi = super::system::aware_thread();
+        let mut labels = Vec::new();
+        for (id, screen) in indexed(displays()) {
+            let scale = screen.info.scale();
+            let r = screen.info.rect;
+            let (width, height) = ((154. * scale) as i32, (106. * scale) as i32);
+            let centered = WINDOW_STYLE(0x0001 | 0x0200); // SS_CENTER | SS_CENTERIMAGE
+            let Ok(hwnd) = CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+                w!("STATIC"), &HSTRING::from(id.to_string()), WS_POPUP | WS_BORDER | centered,
+                r.left + (r.width() - width) / 2, r.top + (r.height() - height) / 2,
+                width, height, None, None, None, None,
+            ) else { continue };
+            let font = CreateFontIndirectW(&LOGFONTW { lfHeight: -(72. * scale) as i32, lfWeight: 700, ..Default::default() });
+            SendMessageW(hwnd, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(0)));
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            labels.push((hwnd, font));
+        }
+        let mut msg = MSG::default();
+        let started = std::time::Instant::now();
+        while started.elapsed() < std::time::Duration::from_secs(3) {
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                DispatchMessageW(&msg);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        for (hwnd, font) in labels {
+            let _ = DestroyWindow(hwnd);
+            let _ = DeleteObject(font.into());
+        }
+    });
+}
+
 /// The monitor (its handle) a window is on. A minimised window is on the monitor it will be restored to (its rectangle while minimised
 /// is far off the screen). `None` when the window is gone or no monitor can be told. Cheap (one or two window calls): the dock asks it
 /// of every window of the task list, off the UI thread, and only when apps are shown where their windows are.
@@ -390,6 +443,18 @@ mod tests {
     }
 
     // ---- which docks there are
+
+    #[test]
+    fn display_numbers_survive_disconnection_and_a_primary_change() {
+        let mut a = primary();
+        let mut c = third();
+        a.primary = false;
+        c.primary = true;
+        let screens = indexed(vec![c, a]);
+        assert_eq!(screens[0].0, 1);
+        assert_eq!(screens[1].0, 3);
+        assert!(screens[1].1.primary);
+    }
 
     #[test]
     fn one_monitor_or_the_switch_off_has_no_secondary_dock() {

@@ -178,7 +178,7 @@ impl LeftIsland {
         // (the preview stands over the pointer's place on the launcher: the launcher's box is not kept)
         let pointer = window.mouse_position();
         let origin = window.bounds().origin;
-        let along = if super::host::vertical(cx) { f32::from(origin.y) + f32::from(pointer.y) } else { f32::from(origin.x) + f32::from(pointer.x) };
+        let along = if super::host::vertical_on(self.mon, cx) { f32::from(origin.y) + f32::from(pointer.y) } else { f32::from(origin.x) + f32::from(pointer.x) };
         super::hover_preview::icon_hover(
             Some(super::hover_preview::IconInfo {
                 app: app.clone(),
@@ -386,7 +386,7 @@ impl LeftIsland {
         let k = super::host::side_size_on(self.mon, cx);
         let [ml, mt, ..] = super::host::insets_on(self.mon, Kind::Left, cx).margins;
         let point = ((f32::from(at.x) - ml) / k, (f32::from(at.y) - mt) / k);
-        let vertical = super::host::vertical(cx);
+        let vertical = super::host::vertical_on(self.mon, cx);
         let point = if vertical { (point.1, point.0) } else { point };
         let controls = if vertical {
             let mut c = super::empty::left_controls_secondary(Search::Button);
@@ -411,7 +411,7 @@ impl LeftIsland {
     }
 
     fn wanted_length(&self, cx: &App) -> f32 {
-        if !super::host::vertical(cx) { return self.width(); }
+        if !super::host::vertical_on(self.mon, cx) { return self.width(); }
         let search = plan::shown_search(self.search).is_some();
         2.0 * plan::SIDE_PAD + plan::LOGO
             + if search { plan::LOGO_GAP + plan::SEARCH_BUTTON } else { 0.0 }
@@ -661,7 +661,7 @@ impl Render for LeftIsland {
         let me = cx.entity();
         let mon = self.mon;
         let logo_glass = self.glass.clone();
-        let vertical = super::host::vertical(cx);
+        let vertical = super::host::vertical_on(self.mon, cx);
         let start_icon_path = cx.try_global::<crate::settings::Settings>().map(|s| s.dock_start_icon.clone()).unwrap_or_default();
         let icon_px = ((plan::LOGO * k * scale_factor * start_button::OVERSHOOT).ceil() as u32).clamp(24, 256);
         self.sync_custom_icon(&start_icon_path, icon_px, cx);
@@ -888,7 +888,7 @@ impl Render for LeftIsland {
                                     super::panel::close(rf_win::dock::panel::CloseCause::ClickOutside, cx);
                                     super::host::force_active(mon, cx);
                                 }
-                                let anchor_x = if super::host::vertical(cx) { (f32::from(window.bounds().origin.y) + f32::from(ev.position.y)) * window.scale_factor() } else { (f32::from(window.bounds().origin.x) + f32::from(ev.position.x)) * window.scale_factor() };
+                                let anchor_x = if super::host::vertical_on(mon, cx) { (f32::from(window.bounds().origin.y) + f32::from(ev.position.y)) * window.scale_factor() } else { (f32::from(window.bounds().origin.x) + f32::from(ev.position.x)) * window.scale_factor() };
                                 super::app_menu::open(super::app_menu::MenuRequest { app: for_menu.clone(), icon: menu_pic.clone(), anchor_x, glass: glass.clone() }, cx);
                             }),
                     );

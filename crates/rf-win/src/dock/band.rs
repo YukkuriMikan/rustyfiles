@@ -18,7 +18,9 @@
 //!
 //! Everything here is pure; the real calls are in `system.rs` behind [`AppBarCalls`], and the tests use a fake that models Explorer.
 
-use super::layout::{DockEdge, Rect, edge_axes};
+use super::layout::{DockEdge, Rect};
+#[cfg(test)]
+use super::layout::edge_axes;
 
 /// How many times in a row `ABM_SETPOS` is sent again for a band that was granted unchanged but is not in the work area.
 pub const MAX_REASSERT: u8 = 3;
@@ -160,12 +162,12 @@ impl Band {
         }
         // the whole bottom edge is asked for; the system takes away what the Windows taskbar (and any toolbar that came first) holds,
         // then the band is cut to its thickness at the bottom of what is left
-        let mut logical = edge_axes(api.query(monitor), edge);
+        let mut logical = super::layout::to_bottom(api.query(monitor), edge);
         logical.top = logical.bottom - thickness;
-        let rc = edge_axes(logical, edge);
+        let rc = super::layout::from_bottom(logical, edge);
         if self.granted != Some(rc) {
             self.reasserts = 0;
-        } else if in_effect(logical, edge_axes(work, edge)) {
+        } else if in_effect(logical, super::layout::to_bottom(work, edge)) {
             self.reasserts = 0;
             return Applied::Unchanged;
         } else if self.reasserts >= MAX_REASSERT {

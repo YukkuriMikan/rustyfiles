@@ -51,7 +51,7 @@ pub(super) fn current_band() -> Option<Option<i32>> {
 
 /// The bands of the docks on the other monitors as the host last said (for the work area the host sets itself with no shell:
 /// `shell::live`).
-pub(super) fn other_bands() -> Vec<(String, i32)> {
+pub(super) fn other_bands() -> Vec<(String, i32, rf_win::dock::layout::DockEdge)> {
     OTHER_BANDS.lock().unwrap_or_else(|p| p.into_inner()).clone()
 }
 
@@ -71,11 +71,11 @@ pub fn band_changed(band: Option<i32>, cx: &App) {
 }
 
 /// The bands of the docks on the other monitors as the host last said (device name, thickness in device px).
-static OTHER_BANDS: Mutex<Vec<(String, i32)>> = Mutex::new(Vec::new());
+static OTHER_BANDS: Mutex<Vec<(String, i32, rf_win::dock::layout::DockEdge)>> = Mutex::new(Vec::new());
 
 /// The docks on the monitors that are not the primary one reserve these bands (an empty list: none do). Costs a lock and a comparison
 /// when nothing changed and nothing is running; with the hide in force the work areas of those monitors follow.
-pub fn other_bands_changed(bands: Vec<(String, i32)>, cx: &App) {
+pub fn other_bands_changed(bands: Vec<(String, i32, rf_win::dock::layout::DockEdge)>, cx: &App) {
     {
         let mut g = OTHER_BANDS.lock().unwrap_or_else(|p| p.into_inner());
         if *g == bands {

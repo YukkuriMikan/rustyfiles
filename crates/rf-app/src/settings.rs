@@ -71,7 +71,7 @@ impl SettingsExt for Settings {
         COMPACT_MENUS.store(self.windows_file_explorer_theme && self.compact_menus, Ordering::Relaxed);
         self.apply_text_size();
         COMMAND_BAR_HEIGHT.store(self.command_bar_height, Ordering::Relaxed);
-        DOCK_ON_RIGHT.store(self.dock_position == DockPosition::Right, Ordering::Relaxed);
+        DOCK_ON_RIGHT.store(self.dock_position.edge().is_vertical(), Ordering::Relaxed);
         MAIN_ONLY.store(main_window_only(self.backdrop), Ordering::Relaxed);
         // (the Dock's performance mode: no motion in the Dock's process, whatever the app's own setting)
         let dock_still = self.dock_performance && crate::background::DOCK_PROCESS.load(Ordering::Relaxed);
@@ -1455,6 +1455,25 @@ dock_own_notifications = 3
         let back = Settings::parse_lenient(&toml::to_string_pretty(&off).unwrap()).unwrap();
         assert!(!back.dock_own_start);
         assert!(Settings::parse_lenient("dock_own_start = \"nein\"\n").unwrap().dock_own_start, "a wrong value falls back to the default");
+    }
+
+    #[test]
+    fn display_edges_round_trip_and_switch_off_without_losing_the_overrides() {
+        use super::DockPosition::*;
+        let mut s = Settings::parse_lenient("dock_position = \"right\"\n").unwrap();
+        assert!(!s.dock_position_per_display);
+        let (one, three) = (r"\\.\DISPLAY1", r"\\.\DISPLAY3");
+        s.dock_display_positions.insert(one.into(), Top);
+        s.dock_display_positions.insert(three.into(), Left);
+        assert_eq!(s.dock_position_for(one), Right);
+        s.dock_position_per_display = true;
+        let mut back = Settings::parse_lenient(&toml::to_string_pretty(&s).unwrap()).unwrap();
+        assert_eq!(back.dock_position_for(one), Top);
+        assert_eq!(back.dock_position_for(three), Left);
+        assert_eq!(back.dock_position_for(r"\\.\DISPLAY2"), Right);
+        back.dock_position_per_display = false;
+        assert_eq!(back.dock_position_for(three), Right);
+        assert_eq!(back.dock_display_positions, s.dock_display_positions);
     }
 
     #[test]

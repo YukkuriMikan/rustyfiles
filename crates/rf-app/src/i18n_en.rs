@@ -1,6 +1,17 @@
 //! English translations: (Turkish source string, English). Generated table; keep keys unique.
 
 pub const EN: &[(&str, &str)] = &[
+    ("Dock konumu", "Dock position"),
+    ("Konumu ayarlanmamış ekranlarda da bu kenar kullanılır.", "Displays without a custom position also use this edge."),
+    ("Her ekran için ayrı Dock konumu", "Set the Dock position per display"),
+    ("Bir ekran numarası ve ardından bir kenar seçin.", "Select a display number, then choose an edge."),
+    ("Ekranları tanımla", "Identify displays"),
+    ("Üst kenar", "Top"),
+    ("Alt kenar", "Bottom"),
+    ("Sol kenar", "Left"),
+    ("Sağ kenar", "Right"),
+    ("Ortak konumu kullan", "Use common position"),
+    ("Ana ekran dışındaki Dock'ları görmek için tüm ekranlarda göster seçeneğini açın.", "Enable Show on all monitors to see the Dock on secondary displays."),
     ("Yeni resmi sürüm", "New official release"),
     ("Beta kopyaları sonraki betaları her zaman denetler.", "Beta builds always check for subsequent betas."),
     ("Beta sürümlerini de denetle", "Include beta releases in update checks"),

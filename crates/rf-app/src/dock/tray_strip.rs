@@ -674,7 +674,7 @@ pub fn strip_element(pal: Palette, cx: &App) -> Option<AnyElement> {
     let n = st.lay.visible.len();
     let dragging = st.drag.as_ref().map(|d| d.key);
     let target = st.drag.as_ref().map(|d| d.target);
-    let vertical = host::vertical(cx);
+    let vertical = host::dock_edge(cx).is_vertical();
     let shadow = super::icon_shadow::opacity(pal, cx);
     let mut row = div().id("tray-strip").relative().flex_shrink_0().when(!vertical, |d| d.w(px(st.lay.block_width() * k)).h(px(ts::strip_h() * k))).when(vertical, |d| d.h(px(st.lay.block_width() * k)).w(px(ts::strip_h() * k)));
     for (j, &i) in st.lay.visible.iter().enumerate() {
@@ -1028,7 +1028,7 @@ fn drop_target_at(cursor: (i32, i32), cx: &App) -> Option<DropTarget> {
     let st = cx.try_global::<TrayState>()?;
     let (glass, unit) = glass_and_unit(cx)?;
     let edge = host::dock_edge(cx);
-    if edge == rf_win::dock::layout::DockEdge::Right {
+    if edge.is_vertical() {
         if overflow_rect(cx).is_some_and(|r| r.contains(cursor.0, cursor.1)) {
             return Some(ts::drop_target(&Geometry { glass: Rect::new(0, 0, 0, 0), scale: unit, visible: st.lay.visible.len(), chevron: false, overflow: overflow_rect(cx) }, cursor));
         }

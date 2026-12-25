@@ -182,8 +182,8 @@ impl HideWorld for FakeWorld {
         self.autohides
     }
 
-    fn dock_other_bands(&mut self, bands: &[(String, i32)]) {
-        let list: Vec<String> = bands.iter().map(|(id, t)| format!("{id}={t}")).collect();
+    fn dock_other_bands(&mut self, bands: &[(String, i32, crate::tbwork::DockEdge)]) {
+        let list: Vec<String> = bands.iter().map(|(id, t, _)| format!("{id}={t}")).collect();
         self.calls.push(format!("dock.others:{}", list.join(",")));
     }
 

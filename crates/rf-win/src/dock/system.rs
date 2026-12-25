@@ -253,13 +253,13 @@ static BAR_WINDOW: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsi
 // system thread; they tell the system window when Explorer moves them.
 
 /// The bands wanted on the other monitors (device name, thickness in device px). Empty: none.
-static OTHER_WANT: Mutex<Vec<(String, i32)>> = Mutex::new(Vec::new());
+static OTHER_WANT: Mutex<Vec<(String, i32, DockEdge)>> = Mutex::new(Vec::new());
 /// The windows that hold a registration for another monitor's band right now, for the panic hook.
 static OTHER_BAR_WINDOWS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 
 /// The docks on the other monitors keep these bands registered with Explorer (an empty list: none; the registrations are given
 /// back). Does not wait: the system thread registers, moves and removes them. Costs a lock and a comparison when nothing changed.
-pub fn set_other_bands(bands: Vec<(String, i32)>) {
+pub fn set_other_bands(bands: Vec<(String, i32, DockEdge)>) {
     let changed = {
         let mut g = OTHER_WANT.lock().unwrap_or_else(|p| p.into_inner());
         let changed = *g != bands;
@@ -271,7 +271,7 @@ pub fn set_other_bands(bands: Vec<(String, i32)>) {
     }
 }
 
-fn other_want() -> Vec<(String, i32)> {
+fn other_want() -> Vec<(String, i32, DockEdge)> {
     OTHER_WANT.lock().unwrap_or_else(|p| p.into_inner()).clone()
 }
 
@@ -304,9 +304,9 @@ impl BandRecovery {
 }
 
 fn band_missing(info: MonitorInfo, edge: DockEdge, thickness: i32) -> bool {
-    use super::layout::edge_axes;
-    let screen = edge_axes(info.rect, edge);
-    let work = edge_axes(info.work, edge);
+    use super::layout::to_bottom;
+    let screen = to_bottom(info.rect, edge);
+    let work = to_bottom(info.work, edge);
     thickness > 0 && screen.bottom - work.bottom < thickness
 }
 
@@ -314,15 +314,14 @@ fn renew_lost_bands(ctx: &mut Ctx, displays: &[super::monitors::Display]) -> boo
     if ctx.others.is_empty() || ctx.retry_armed || ctx.layout_pending || APPBAR_SUPPRESSED.load(Ordering::SeqCst) {
         return false;
     }
-    let edge = ctx.shared().edge;
     let now = ctx.started.elapsed();
     let want = other_want();
     let mut renew = false;
     for o in &mut ctx.others {
         let display = displays.iter().find(|d| !d.primary && d.name == o.monitor);
-        let size = want.iter().find(|(name, _)| *name == o.monitor);
+        let size = want.iter().find(|(name, _, _)| *name == o.monitor);
         let missing = match (display, size) {
-            (Some(d), Some((_, px))) => band_missing(d.info, edge, *px)
+            (Some(d), Some((_, px, edge))) => band_missing(d.info, *edge, *px)
                 && !ctx.fullscreen.load(Ordering::Relaxed) && !super::fullscreen::on_monitor(d.info.rect),
             _ => false,
         };
@@ -337,11 +336,11 @@ fn renew_lost_bands(ctx: &mut Ctx, displays: &[super::monitors::Display]) -> boo
 
 /// Which of the held bands go (their monitor is no longer wanted or no longer there) and which monitors need a new one. Pure, so that
 /// the bookkeeping is a test: `held` and `present` are device names, `want` is the wish.
-fn other_bands_plan(held: &[String], want: &[(String, i32)], present: &[String]) -> (Vec<String>, Vec<String>) {
-    let wanted = |m: &String| want.iter().any(|(w, _)| w == m) && present.contains(m);
+fn other_bands_plan(held: &[String], want: &[(String, i32, DockEdge)], present: &[String]) -> (Vec<String>, Vec<String>) {
+    let wanted = |m: &String| want.iter().any(|(w, _, _)| w == m) && present.contains(m);
     let go: Vec<String> = held.iter().filter(|m| !wanted(m)).cloned().collect();
     let mut come: Vec<String> = Vec::new();
-    for (m, _) in want {
+    for (m, _, _) in want {
         if present.contains(m) && !held.contains(m) && !come.contains(m) {
             come.push(m.clone());
         }
@@ -506,7 +505,7 @@ impl DockSystem {
         let shared = self.shared.lock().unwrap_or_else(|p| p.into_inner());
         let band = edge_band().or(shared.band).or(own_band());
         // The active band may still belong to the previous edge during a change.
-        let edge = band.map_or(shared.edge, |b| if b.width() < b.height() { DockEdge::Right } else { DockEdge::Bottom });
+        let edge = shared.edge;
         Some((m, placement_area_on_edge(m.work, band, m.rect, edge)))
     }
 
@@ -855,20 +854,16 @@ fn secondary_taskbars() -> Vec<Rect> {
 /// stands across that monitor (its rectangle, shown or slid away, overlaps it along the edge). Any other cut (another program's
 /// toolbar) is kept. Pure.
 fn untrim_autohidden(asked: Rect, got: Rect, bars: &[Rect], edge: DockEdge) -> Rect {
-    let across = |b: &Rect| match edge {
-        DockEdge::Bottom => b.left < asked.right && b.right > asked.left && b.right - b.left >= (asked.right - asked.left) / 2,
-        DockEdge::Right => b.top < asked.bottom && b.bottom > asked.top && b.bottom - b.top >= (asked.bottom - asked.top) / 2,
-    };
-    let (cut, thick): (i32, fn(&Rect) -> i32) = match edge {
-        DockEdge::Bottom => (asked.bottom - got.bottom, |b| b.bottom - b.top),
-        DockEdge::Right => (asked.right - got.right, |b| b.right - b.left),
-    };
-    if cut <= 0 || !bars.iter().any(|b| across(b) && (thick(b) - cut).abs() <= 1) {
-        return got;
-    }
-    match edge {
-        DockEdge::Bottom => Rect::new(got.left, got.top, got.right, asked.bottom),
-        DockEdge::Right => Rect::new(got.left, got.top, asked.right, got.bottom),
+    use super::layout::{from_bottom, to_bottom};
+    let full = to_bottom(asked, edge);
+    let trimmed = to_bottom(got, edge);
+    let cut = full.bottom - trimmed.bottom;
+    if cut > 0 && bars.iter().map(|b| to_bottom(*b, edge)).any(|b| {
+        b.left < full.right && b.right > full.left && b.width() >= full.width() / 2 && (b.height() - cut).abs() <= 1
+    }) {
+        from_bottom(Rect { bottom: full.bottom, ..trimmed }, edge)
+    } else {
+        got
     }
 }
 
@@ -913,6 +908,8 @@ impl AppBarCalls for RealBar {
         d.uEdge = match self.edge {
             DockEdge::Bottom => windows::Win32::UI::Shell::ABE_BOTTOM,
             DockEdge::Right => windows::Win32::UI::Shell::ABE_RIGHT,
+            DockEdge::Top => windows::Win32::UI::Shell::ABE_TOP,
+            DockEdge::Left => windows::Win32::UI::Shell::ABE_LEFT,
         };
         d.rc = windows::Win32::Foundation::RECT { left: edge.left, top: edge.top, right: edge.right, bottom: edge.bottom };
         unsafe { bar_message(windows::Win32::UI::Shell::ABM_QUERYPOS, &mut d) };
@@ -932,6 +929,8 @@ impl AppBarCalls for RealBar {
         d.uEdge = match self.edge {
             DockEdge::Bottom => windows::Win32::UI::Shell::ABE_BOTTOM,
             DockEdge::Right => windows::Win32::UI::Shell::ABE_RIGHT,
+            DockEdge::Top => windows::Win32::UI::Shell::ABE_TOP,
+            DockEdge::Left => windows::Win32::UI::Shell::ABE_LEFT,
         };
         d.rc = windows::Win32::Foundation::RECT { left: rc.left, top: rc.top, right: rc.right, bottom: rc.bottom };
         unsafe { bar_message(windows::Win32::UI::Shell::ABM_SETPOS, &mut d) };
@@ -1057,7 +1056,7 @@ unsafe fn apply_other_bands(system: windows::Win32::Foundation::HWND, ctx: &mut 
     }
     let mut refused = false;
     for o in ctx.others.iter_mut() {
-        let Some(thickness) = want.iter().find(|(m, _)| *m == o.monitor).map(|(_, t)| (*t).max(1)) else { continue };
+        let Some((thickness, edge)) = want.iter().find(|(m, _, _)| *m == o.monitor).map(|(_, t, e)| ((*t).max(1), *e)) else { continue };
         let Some(d) = displays.iter().find(|d| d.name == o.monitor) else { continue };
         let hwnd = windows::Win32::Foundation::HWND(o.hwnd as *mut _);
         match o.band.apply_on(&mut RealBar { hwnd, edge, other: true }, Some(thickness), Some((d.info.rect, d.info.work)), edge) {
@@ -1649,7 +1648,7 @@ mod tests {
     #[test]
     fn the_bands_on_other_monitors_come_for_wanted_monitors_that_are_there_and_go_for_the_rest() {
         let n = |s: &str| s.to_string();
-        let want = vec![(n("B"), 48), (n("C"), 48)];
+        let want = vec![(n("B"), 48, DockEdge::Bottom), (n("C"), 48, DockEdge::Bottom)];
         // nothing held yet: one for each wanted monitor that is plugged in
         assert_eq!(other_bands_plan(&[], &want, &[n("B"), n("C")]), (vec![], vec![n("B"), n("C")]));
         // a wanted monitor that is not there gets none
@@ -1658,11 +1657,11 @@ mod tests {
         assert_eq!(other_bands_plan(&[n("B"), n("C")], &want, &[n("B"), n("C")]), (vec![], vec![]));
         // a monitor that was unplugged, and one that is no longer wanted, give theirs back
         assert_eq!(other_bands_plan(&[n("B"), n("C")], &want, &[n("B")]), (vec![n("C")], vec![]));
-        assert_eq!(other_bands_plan(&[n("B"), n("C")], &[(n("C"), 30)], &[n("B"), n("C")]), (vec![n("B")], vec![]));
+        assert_eq!(other_bands_plan(&[n("B"), n("C")], &[(n("C"), 30, DockEdge::Bottom)], &[n("B"), n("C")]), (vec![n("B")], vec![]));
         // the wish emptied: all go
         assert_eq!(other_bands_plan(&[n("B")], &[], &[n("B")]), (vec![n("B")], vec![]));
         // a monitor named twice in the wish gets one band
-        assert_eq!(other_bands_plan(&[], &[(n("B"), 48), (n("B"), 30)], &[n("B")]), (vec![], vec![n("B")]));
+        assert_eq!(other_bands_plan(&[], &[(n("B"), 48, DockEdge::Bottom), (n("B"), 30, DockEdge::Bottom)], &[n("B")]), (vec![], vec![n("B")]));
     }
 
     #[test]

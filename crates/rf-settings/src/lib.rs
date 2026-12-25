@@ -442,6 +442,8 @@ pub enum DockPosition {
     #[default]
     Bottom,
     Right,
+    Top,
+    Left,
 }
 
 impl DockPosition {
@@ -449,6 +451,8 @@ impl DockPosition {
         match self {
             Self::Bottom => rf_win::dock::layout::DockEdge::Bottom,
             Self::Right => rf_win::dock::layout::DockEdge::Right,
+            Self::Top => rf_win::dock::layout::DockEdge::Top,
+            Self::Left => rf_win::dock::layout::DockEdge::Left,
         }
     }
 }
@@ -2043,8 +2047,11 @@ pub struct Settings {
     /// In the One bar style the bar, its islands and the dock's panels take RustyFiles' theme (Light, Dark, OLED black, a theme folder,
     /// the accent and the material) instead of the system's glass tones. Off: the dock looks as it always did.
     pub dock_bar_app_theme: bool,
-    /// Place the dock on the bottom or right edge.
+    /// Common edge, also used for displays without an override.
     pub dock_position: DockPosition,
+    pub dock_position_per_display: bool,
+    /// GDI device names survive primary changes and display enumeration order.
+    pub dock_display_positions: std::collections::BTreeMap<String, DockPosition>,
     /// The city the dock's weather is for. Empty: no weather and no network request.
     pub dock_weather_city: String,
     /// The dock's weather is for the PC's approximate position from Windows' location service (off by default). The order: the position
@@ -2815,6 +2822,8 @@ impl Default for Settings {
             dock_backdrop_hide_maximized: false,
             dock_bar_app_theme: false,
             dock_position: DockPosition::Bottom,
+            dock_position_per_display: false,
+            dock_display_positions: Default::default(),
             dock_weather_city: String::new(),
             dock_weather_location: false,
             dock_own_start: true,
@@ -3265,6 +3274,14 @@ pub const DEFAULT_SIDEBAR_WIDTH: f32 = 232.;
 pub const DEFAULT_EXPLORER_SIDEBAR_WIDTH: f32 = 366.;
 
 impl Settings {
+    pub fn dock_position_for(&self, device: &str) -> DockPosition {
+        if self.dock_position_per_display {
+            self.dock_display_positions.get(device).copied().unwrap_or(self.dock_position)
+        } else {
+            self.dock_position
+        }
+    }
+
     /// What a hovered Dock icon does: `dock_magnify`, but in Performance mode a plate where it would grow. That mode turns the Dock's
     /// animations off, so the icons would jump between sizes, and its Settings text promises a Dock that does not move.
     pub fn dock_hover(&self) -> DockMagnify {

@@ -85,7 +85,8 @@ pub fn window_titles() -> bool {
 
 /// What `TITLES` is for these settings: the switch, the One bar style, a dock at the bottom.
 pub fn titles_wanted(s: &Settings) -> bool {
-    s.dock_window_titles && s.dock_backdrop_always && s.dock_maximized_backdrop.is_on() && s.dock_position == crate::settings::DockPosition::Bottom
+    s.dock_window_titles && s.dock_backdrop_always && s.dock_maximized_backdrop.is_on() && (!s.dock_position.edge().is_vertical()
+        || (s.dock_position_per_display && s.dock_display_positions.values().any(|p| !p.edge().is_vertical())))
 }
 
 /// Called with the settings before the islands lay themselves out (the dock's start and each reading of the file).
@@ -112,6 +113,7 @@ struct MonThin {
     model: Model,
     /// Where "near" is, from the last layout.
     zone: Option<Zone>,
+    edge: rf_win::dock::layout::DockEdge,
     /// 1: the full dock, 0: the thin one. Starts full and settled.
     grow: Presence,
     /// Last seen maximized state, to give maximized/restore transitions a smoother 200 ms ease-out.
@@ -127,7 +129,7 @@ impl MonThin {
         let mut model = Model::new();
         model.inputs.enabled = enabled;
         model.inputs.keep_thin_on_hover = keep_thin_on_hover;
-        MonThin { mon, model, zone: None, grow, last_maximized: false, waker: None, wake_gen: 0 }
+        MonThin { mon, model, zone: None, edge: Default::default(), grow, last_maximized: false, waker: None, wake_gen: 0 }
     }
 }
 
@@ -276,7 +278,7 @@ pub fn set_entry_width(mon: MonId, width_px: Option<f32>, cx: &mut App) {
         return;
     }
     let Some(full) = host::visible_glass_rect_on(mon, Kind::Middle, cx) else { return };
-    let full = rf_win::dock::layout::edge_axes(full, host::dock_edge(cx));
+    let full = rf_win::dock::layout::edge_axes(full, host::dock_edge_on(mon, cx));
     if let Some(zone) = me(cx).and_then(|h| h.mon_mut(mon)).and_then(|m| m.zone.as_mut()) {
         zone.set_entry_width(full, width_px.map_or(full.width(), |width| width.round() as i32));
     }
@@ -438,6 +440,7 @@ pub fn layout_applied(cx: &mut App) {
     }
     let ids: Vec<MonId> = cx.global::<ThinHost>().mons.iter().map(|m| m.mon).collect();
     for id in ids {
+        let edge = host::dock_edge_on(id, cx);
         let zone = zone_now(id, cx);
         // (a rectangle that cannot be read for a moment does not take the last good zone away: the pointer resting on the dock would be
         // judged away at the next look)
@@ -446,6 +449,7 @@ pub fn layout_applied(cx: &mut App) {
             && let Some(m) = h.mon_mut(id)
         {
             m.zone = zone;
+            m.edge = edge;
         }
     }
 }
@@ -455,8 +459,8 @@ fn zone_now(mon: MonId, cx: &App) -> Option<Zone> {
     let (left, right) = (host::visible_glass_rect_on(mon, Kind::Left, cx)?, host::visible_glass_rect_on(mon, Kind::Right, cx)?);
     let unit = host::dock_unit_on(mon, cx)?;
     let monitor = host::dock_monitors(cx).into_iter().find(|(id, _)| *id == mon)?.1.rect;
-    let edge = host::dock_edge(cx);
-    let axes = |r| rf_win::dock::layout::edge_axes(r, edge);
+    let edge = host::dock_edge_on(mon, cx);
+    let axes = |r| rf_win::dock::layout::to_bottom(r, edge);
     Some(rf_win::dock::thin::zone(axes(full), axes(left), axes(right), axes(monitor), unit))
 }
 
@@ -479,7 +483,7 @@ pub fn pointer_on_island(mon: MonId, cx: &mut App) {
 /// What a walk asks: each dock, its monitor, and the full glass a docked window is measured against (`host::full_glass_span_on`: the
 /// middle island's, and the side islands' too when they are as tall as it).
 fn what_to_ask(cx: &mut App) -> Vec<(MonId, isize, Option<rf_win::dock::layout::Rect>, rf_win::dock::layout::DockEdge)> {
-    host::dock_monitors(cx).into_iter().map(|(id, m)| (id, m.handle, host::full_glass_span_on(id, cx), host::dock_edge(cx))).collect()
+    host::dock_monitors(cx).into_iter().map(|(id, m)| (id, m.handle, host::full_glass_span_on(id, cx), host::dock_edge_on(id, cx))).collect()
 }
 
 /// A walk over the windows, off the UI thread; at most one at a time. One question for each dock's monitor.
@@ -602,7 +606,7 @@ fn sync_poller(cx: &mut App) {
 
 /// One look at the cursor and at what is open. Gives the time to the next look (ms); `None`: nothing more to look at.
 fn poll(cx: &mut App) -> Option<u64> {
-    let pointer = zoomwatch::pointer().map(|(x,y,down)| if host::vertical(cx) { (y,x,down) } else { (x,y,down) });
+    let pointer = zoomwatch::pointer();
     let open = open_anything(cx);
     let active = host::active(cx);
     let h = me(cx)?;
@@ -620,9 +624,13 @@ fn poll(cx: &mut App) -> Option<u64> {
         }
         // (no zone known: neither near nor away; no cursor position, as on a locked desktop: away)
         // (the thin glass to become near, the whole grown dock to stay near: see `Zone`)
+        let pointer = pointer.map(|(x, y, down)| {
+            let (along, depth) = rf_win::dock::layout::point_to_bottom((x, y), m.edge);
+            (along, depth, down)
+        });
         let near = m.model.inputs.near;
         // (task buttons do not grow: the pointer and an open panel leave the bar thin, see `TITLES`)
-        let titles = window_titles();
+        let titles = window_titles() && !m.edge.is_vertical();
         let inside = if titles { Some(false) } else { m.zone.map(|z| pointer.is_some_and(|(x, y, _)| z.holds(x, y, near))) };
         // (a panel, a menu or a preview keeps the dock it belongs to grown, and no other)
         // (a pointer over the thin glass is near only once it has come to rest there, or pressed: `thin::Intent`)

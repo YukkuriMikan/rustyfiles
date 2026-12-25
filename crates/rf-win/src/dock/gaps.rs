@@ -43,7 +43,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{PCWSTR, w};
 
 use super::island;
-use super::layout::{DockEdge, Rect, edge_axes};
+use super::layout::{DockEdge, Rect};
 use super::panel::{any_button_down, cursor};
 
 /// Not 0: a layered window with alpha 0 lets the mouse through.
@@ -59,13 +59,13 @@ const CLASS: PCWSTR = w!("rustyfiles.DockGap");
 /// height), so that a gap beside a tall middle island does not reach over a window that stands above the low side island. Islands
 /// that touch or overlap have no gap. Pure.
 pub fn between(glass: &[Rect], edge: DockEdge) -> Vec<Rect> {
-    let mut along: Vec<Rect> = glass.iter().map(|g| edge_axes(*g, edge)).collect();
+    let mut along: Vec<Rect> = glass.iter().map(|g| super::layout::to_bottom(*g, edge)).collect();
     along.sort_by_key(|r| r.left);
     along
         .windows(2)
         .map(|pair| Rect::new(pair[0].right, pair[0].top.max(pair[1].top), pair[1].left, pair[0].bottom.min(pair[1].bottom)))
         .filter(|r| r.width() > 0 && r.height() > 0)
-        .map(|r| edge_axes(r, edge))
+        .map(|r| super::layout::from_bottom(r, edge))
         .collect()
 }
 
@@ -74,12 +74,12 @@ pub fn between(glass: &[Rect], edge: DockEdge) -> Vec<Rect> {
 /// were placed in: the monitor while the dock has the screen's edge, the work area while Windows' taskbar is there, which the strip
 /// then stops at. None when the glass reaches that edge or there is no island. Pure.
 pub fn under(glass: &[Rect], area: Rect, edge: DockEdge) -> Option<Rect> {
-    let along: Vec<Rect> = glass.iter().map(|g| edge_axes(*g, edge)).collect();
+    let along: Vec<Rect> = glass.iter().map(|g| super::layout::to_bottom(*g, edge)).collect();
     let (first, last) = (along.iter().map(|r| r.left).min()?, along.iter().map(|r| r.right).max()?);
     // (from the glass that ends furthest from the edge: the strip stands behind the islands, so it may lie under one that ends nearer)
     let top = along.iter().map(|r| r.bottom).min()?;
-    let strip = Rect::new(first, top, last, edge_axes(area, edge).bottom);
-    (strip.width() > 0 && strip.height() > 0).then(|| edge_axes(strip, edge))
+    let strip = Rect::new(first, top, last, super::layout::to_bottom(area, edge).bottom);
+    (strip.width() > 0 && strip.height() > 0).then(|| super::layout::from_bottom(strip, edge))
 }
 
 /// One gap that is wanted.

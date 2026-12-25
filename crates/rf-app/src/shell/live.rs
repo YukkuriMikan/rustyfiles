@@ -245,7 +245,7 @@ fn band_thickness(cx: &App) -> Option<i32> {
     let unit = rf_win::dock::size::unit(m.scale(), s.dock_size.factor());
     let side_factor = rf_win::dock::size_live::factor(crate::dock::size_pref::side_permille(s.dock_side_same, s.dock_side_size, s.dock_size));
     let side_unit = rf_win::dock::size::unit(m.scale(), side_factor);
-    Some(crate::dock::size_pref::band_thickness_for(unit, side_unit, s.dock_position == crate::settings::DockPosition::Right, false))
+    Some(crate::dock::size_pref::band_thickness_for(unit, side_unit, crate::dock::dock_edge(cx).is_vertical(), false))
 }
 
 /// One monitor of [`work_plan`]: its device name, its rectangle, its work area now, and the band its dock keeps (device px).
@@ -316,7 +316,8 @@ fn sync_work_area(cx: &App) {
             rf_win::dock::system::set_own_band(None);
             return;
         }
-        let plan = work_plan(&displays, home, &others, &docked);
+        let sizes: Vec<_> = others.iter().map(|(name, size, _)| (name.clone(), *size)).collect();
+        let plan = work_plan(&displays, home, &sizes, &docked);
         // a monitor that left the plan (its dock went) gets back what it had; one that is gone is forgotten
         for (name, k) in g.iter_mut() {
             if k.active()
@@ -331,8 +332,8 @@ fn sync_work_area(cx: &App) {
         // The bands are told to the docks' placement BEFORE the work areas shrink, so that the islands are not worked out from the
         // shrunken area (they float inside the band): the home dock's as its own band, the others' by the flag the host reads.
         if let Some(w) = plan.iter().find(|w| w.primary) {
-            let m = rf_win::dock::layout::edge_axes(w.monitor, edge);
-            rf_win::dock::system::set_own_band(Some(rf_win::dock::layout::edge_axes(Rect { top: m.bottom - w.band.max(1), ..m }, edge)));
+            let m = rf_win::dock::layout::to_bottom(w.monitor, edge);
+            rf_win::dock::system::set_own_band(Some(rf_win::dock::layout::from_bottom(Rect { top: m.bottom - w.band.max(1), ..m }, edge)));
         }
         HOLDS.store(!plan.is_empty(), Ordering::Relaxed);
         for w in &plan {
@@ -340,6 +341,7 @@ fn sync_work_area(cx: &App) {
                 g.push((w.name.clone(), WorkAreaKeeper::new()));
             }
             let Some((_, k)) = g.iter_mut().find(|(n, _)| *n == w.name) else { continue };
+            let edge = others.iter().find(|(name, _, _)| *name == w.name && !w.primary).map_or(edge, |b| b.2);
             match k.apply_on(&SystemShell, &mut SystemSetter, Some(w.band), w.monitor, w.work, edge) {
                 Done::Nothing => {}
                 done => log::info!("work area of {}: {done:?}", w.name),

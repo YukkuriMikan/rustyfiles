@@ -356,6 +356,17 @@ fn table(i: u16) -> Option<&'static HashMap<u32, &'static str>> {
             translations.entry(key_id("Simge görünümünde öğenin boşluğuna sol tıklayarak seç")).or_insert("アイコン表示で項目内の余白を左クリックして選択");
             translations.entry(key_id("Simge veya adın yanındaki boşluğa tıklamak öğeyi seçer. Sürüklemek seçim kutusu çizer. Sağ tıklama değişmez."))
                 .or_insert("アイコンや名前の横の余白をクリックすると、その項目を選択します。ドラッグは範囲選択のままで、右クリックの動作も変わりません。");
+            translations.entry(key_id("Dock konumu")).or_insert("Dockの共通位置");
+            translations.entry(key_id("Konumu ayarlanmamış ekranlarda da bu kenar kullanılır.")).or_insert("個別に指定していないディスプレイにもこの位置を使います。");
+            translations.entry(key_id("Her ekran için ayrı Dock konumu")).or_insert("ディスプレイごとにDockの位置を指定");
+            translations.entry(key_id("Bir ekran numarası ve ardından bir kenar seçin.")).or_insert("ディスプレイの番号を選んでから、Dockを配置する辺を選びます。");
+            translations.entry(key_id("Ekranları tanımla")).or_insert("ディスプレイを識別");
+            translations.entry(key_id("Üst kenar")).or_insert("上");
+            translations.entry(key_id("Alt kenar")).or_insert("下");
+            translations.entry(key_id("Sol kenar")).or_insert("左");
+            translations.entry(key_id("Sağ kenar")).or_insert("右");
+            translations.entry(key_id("Ortak konumu kullan")).or_insert("共通位置を使う");
+            translations.entry(key_id("Ana ekran dışındaki Dock'ları görmek için tüm ekranlarda göster seçeneğini açın.")).or_insert("他の画面にもDockを表示するには、すべてのモニターに表示する設定をオンにしてください。");
             translations.entry(key_id("Sağ tıklama için en az ad genişliği (karakter)")).or_insert("名前の右クリック最小幅（文字数）");
             translations.entry(key_id("Ayrıntılar ve simge görünümünde kısa adların sağ tıklama alanını genişletir. Kapalıyken adın kendi genişliği kullanılır."))
                 .or_insert("詳細表示とアイコン表示で、短い名前を右クリックできる範囲を広げます。オフにすると元の幅に戻ります。");

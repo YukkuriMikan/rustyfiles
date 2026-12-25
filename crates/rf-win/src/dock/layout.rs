@@ -46,12 +46,33 @@ impl Rect {
 }
 
 /// Convert between screen coordinates and the dock's along-edge/inward axes.
-/// The right edge's along-edge coordinate is screen Y. This conversion is its own inverse.
+/// Both vertical edges run along screen Y. This conversion is its own inverse.
 pub fn edge_axes(rect: Rect, edge: DockEdge) -> Rect {
-    match edge {
-        DockEdge::Bottom => rect,
-        DockEdge::Right => Rect::new(rect.top, rect.left, rect.bottom, rect.right),
-    }
+    if edge.is_vertical() { Rect::new(rect.top, rect.left, rect.bottom, rect.right) } else { rect }
+}
+
+// Keep the reading order of the icons. Only the axis perpendicular to the
+// screen edge reverses. Rectangles are half-open, points are individual pixels.
+fn reflect_depth(r: Rect, edge: DockEdge) -> Rect {
+    if edge.is_start() { Rect::new(r.left, -r.bottom, r.right, -r.top) } else { r }
+}
+
+pub fn to_bottom(r: Rect, edge: DockEdge) -> Rect {
+    reflect_depth(edge_axes(r, edge), edge)
+}
+
+pub fn from_bottom(r: Rect, edge: DockEdge) -> Rect {
+    edge_axes(reflect_depth(r, edge), edge)
+}
+
+// Popups stay upright and retain their dimensions, even on vertical docks.
+pub fn mirror_cross(r: Rect, edge: DockEdge) -> Rect {
+    from_bottom(edge_axes(r, edge), edge)
+}
+
+pub fn point_to_bottom((x, y): (i32, i32), edge: DockEdge) -> (i32, i32) {
+    let (along, depth) = if edge.is_vertical() { (y, x) } else { (x, y) };
+    (along, if edge.is_start() { -1 - depth } else { depth })
 }
 
 /// Distance of every island's bottom edge from the bottom of the work area, logical px. The same room is kept above the middle island
@@ -244,31 +265,31 @@ pub fn islands_sized(work: Rect, scale: f32, side_scale: f32, widths: Widths, si
 
 /// Place the three islands along an edge. Widths are lengths along that edge.
 pub fn islands_on_edge(work: Rect, scale: f32, widths: Widths, side_height: f32, edge: DockEdge) -> Islands {
-    let layout = islands_with(edge_axes(work, edge), scale, widths, side_height);
+    let layout = islands_with(to_bottom(work, edge), scale, widths, side_height);
     Islands {
-        left: edge_axes(layout.left, edge),
-        middle: edge_axes(layout.middle, edge),
-        right: edge_axes(layout.right, edge),
+        left: from_bottom(layout.left, edge),
+        middle: from_bottom(layout.middle, edge),
+        right: from_bottom(layout.right, edge),
     }
 }
 
 /// Place the three islands along an edge with an independent dock unit `side_scale` for the side islands.
-/// On `DockEdge::Right` with `side_tall`, side islands keep their own scaled column width (`px(MIDDLE_HEIGHT, side_scale)`) so
+/// On vertical edges with `side_tall`, side islands keep their own scaled column width (`px(MIDDLE_HEIGHT, side_scale)`) so
 /// vertical content like the clock never gets squeezed into a narrow `SIDE_HEIGHT` column when `side_scale > scale`.
-/// `apps_left`: the middle island stands right beside the left one instead of in the middle of the edge (the bottom edge only; issue 2004).
-/// `left_centred`: the left island stands this many design units before the middle one and the two are centred together (the bottom
-/// edge only, and not with `apps_left`, which already puts the two side by side; issue 971). `None`: the left island at the edge.
+/// `apps_left`: the middle island stands right beside the left one instead of in the middle of the edge (horizontal edges only, issue 2004).
+/// `left_centred`: the left island stands this many design units before the middle one and the two are centred together (horizontal
+/// edges only, and not with `apps_left`, which already puts the two side by side; issue 971). `None`: the left island at the edge.
 pub fn islands_sized_on_edge(work: Rect, scale: f32, side_scale: f32, widths: Widths, side_tall: bool, edge: DockEdge, apps_left: bool, left_centred: Option<f32>) -> Islands {
-    let side_base = if edge == DockEdge::Right && side_tall { MIDDLE_HEIGHT } else { SIDE_HEIGHT };
+    let side_base = if edge.is_vertical() && side_tall { MIDDLE_HEIGHT } else { SIDE_HEIGHT };
     // A vertical dock's side columns are as wide as their OWN size makes them, not at least the middle island: smaller side islands
     // kept the dock's width and only their text got smaller (cheyckit on Discord, 2026-12-13).
-    let at_least_middle = side_tall && edge != DockEdge::Right;
-    let bottom = edge == DockEdge::Bottom;
-    let layout = islands_sized_cross(edge_axes(work, edge), scale, side_scale, widths, at_least_middle, side_base, apps_left && bottom, left_centred.filter(|_| bottom));
+    let at_least_middle = side_tall && !edge.is_vertical();
+    let horizontal = !edge.is_vertical();
+    let layout = islands_sized_cross(to_bottom(work, edge), scale, side_scale, widths, at_least_middle, side_base, apps_left && horizontal, left_centred.filter(|_| horizontal));
     Islands {
-        left: edge_axes(layout.left, edge),
-        middle: edge_axes(layout.middle, edge),
-        right: edge_axes(layout.right, edge),
+        left: from_bottom(layout.left, edge),
+        middle: from_bottom(layout.middle, edge),
+        right: from_bottom(layout.right, edge),
     }
 }
 
@@ -328,14 +349,14 @@ pub fn placements(islands: &Islands, monitor: Rect, scale: f32, shadow: bool) ->
 /// On the right edge, transparent headroom extends inward while the widening room runs vertically.
 pub fn placements_on_edge(islands: &Islands, monitor: Rect, scale: f32, shadow: bool, edge: DockEdge) -> Placements {
     let logical = Islands {
-        left: edge_axes(islands.left, edge),
-        middle: edge_axes(islands.middle, edge),
-        right: edge_axes(islands.right, edge),
+        left: to_bottom(islands.left, edge),
+        middle: to_bottom(islands.middle, edge),
+        right: to_bottom(islands.right, edge),
     };
-    let p = placements(&logical, edge_axes(monitor, edge), scale, shadow);
+    let p = placements(&logical, to_bottom(monitor, edge), scale, shadow);
     let physical = |p: Placement| Placement {
-        window: edge_axes(p.window, edge),
-        glass: edge_axes(p.glass, edge),
+        window: from_bottom(p.window, edge),
+        glass: from_bottom(p.glass, edge),
     };
     Placements { left: physical(p.left), middle: physical(p.middle), right: physical(p.right) }
 }
@@ -351,9 +372,9 @@ pub fn growth_room(islands: &Islands, scale: f32) -> i32 {
 
 pub fn growth_room_on_edge(islands: &Islands, scale: f32, edge: DockEdge) -> i32 {
     growth_room(&Islands {
-        left: edge_axes(islands.left, edge),
-        middle: edge_axes(islands.middle, edge),
-        right: edge_axes(islands.right, edge),
+        left: to_bottom(islands.left, edge),
+        middle: to_bottom(islands.middle, edge),
+        right: to_bottom(islands.right, edge),
     }, scale)
 }
 
@@ -383,7 +404,7 @@ pub fn placement_area(work: Rect, band: Option<Rect>, monitor: Rect) -> Rect {
 }
 
 pub fn placement_area_on_edge(work: Rect, band: Option<Rect>, monitor: Rect, edge: DockEdge) -> Rect {
-    edge_axes(placement_area(edge_axes(work, edge), band.map(|b| edge_axes(b, edge)), edge_axes(monitor, edge)), edge)
+    from_bottom(placement_area(to_bottom(work, edge), band.map(|b| to_bottom(b, edge)), to_bottom(monitor, edge)), edge)
 }
 
 #[cfg(test)]
@@ -463,6 +484,28 @@ mod tests {
         let closest = place(0.0);
         assert_eq!(closest.middle.left - closest.left.right, px(MIN_GAP, 1.25));
         assert_eq!(growth_room(&closest, 1.25), 0);
+    }
+
+    #[test]
+    fn every_edge_preserves_order_and_inward_room_on_offset_displays() {
+        let work = Rect::new(-1920, -1440, 0, 0);
+        let widths = Widths { left: 120., middle: 480., right: 190. };
+        for edge in [DockEdge::Top, DockEdge::Bottom, DockEdge::Left, DockEdge::Right] {
+            for scale in [0.85, 1., 1.25, 1.5] {
+                let i = islands_on_edge(work, scale, widths, SIDE_HEIGHT, edge);
+                let p = placements_on_edge(&i, work, scale, false, edge);
+                let a = to_bottom(i.left, edge);
+                let b = to_bottom(i.middle, edge);
+                let c = to_bottom(i.right, edge);
+                assert!(a.right < b.left && b.right < c.left);
+                assert_eq!(b.bottom, to_bottom(work, edge).bottom - px(MARGIN_BOTTOM, scale));
+                assert!(work.covers(&p.middle.window) && p.middle.window.covers(&i.middle));
+                assert!(to_bottom(p.middle.window, edge).top < b.top);
+                assert_eq!(from_bottom(b, edge), i.middle);
+                let (x, y) = point_to_bottom((i.middle.left, i.middle.top), edge);
+                assert!(x >= b.left && x < b.right && y >= b.top && y < b.bottom);
+            }
+        }
     }
 
     #[test]

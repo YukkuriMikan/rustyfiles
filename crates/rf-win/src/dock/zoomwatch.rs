@@ -342,7 +342,7 @@ pub fn band_on_edge(monitor: isize, glass: Option<Rect>, position: super::layout
     // the edge a docked window stands on: the monitor's work area as it is now
     let edge = glass.and_then(|glass| {
         let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        unsafe { GetMonitorInfoW(HMONITOR(monitor as *mut _), &mut mi) }.as_bool().then_some(Edge { work_bottom: if position == super::layout::DockEdge::Right { mi.rcWork.right } else { mi.rcWork.bottom }, glass: super::layout::edge_axes(glass, position), position })
+        unsafe { GetMonitorInfoW(HMONITOR(monitor as *mut _), &mut mi) }.as_bool().then_some(Edge { work_bottom: super::layout::to_bottom(Rect::new(mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom), position).bottom, glass: super::layout::to_bottom(glass, position), position })
     });
     let mut walk = Walk { monitor, pid: std::process::id(), edge, found: false, zoomed: false, holder: None };
     unsafe {
@@ -413,7 +413,7 @@ fn is_docked(h: HWND, style: u32, edge: Option<Edge>) -> bool {
     if unsafe { GetWindowRect(h, &mut r) }.is_err() {
         return false;
     }
-    let rect = super::layout::edge_axes(Rect::new(r.left, r.top, r.right, r.bottom), edge.position);
+    let rect = super::layout::to_bottom(Rect::new(r.left, r.top, r.right, r.bottom), edge.position);
     if rect.bottom < edge.work_bottom - super::thin::DOCK_ABOVE { return false; }
     // (the invisible frame under the edge is as thick as the window's own scale makes it)
     let scale = match unsafe { GetDpiForWindow(h) } {

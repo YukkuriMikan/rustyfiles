@@ -17,7 +17,7 @@ use rf_ui::{FluentBuilder as _, h_flex, v_flex};
 
 use crate::dock::{parts, parts_status};
 use crate::dock::size_pref::DockSizePref;
-use crate::settings::{self, DockAppsWhere, DockMagnify, DockMaximizedBackdrop, Settings};
+use crate::settings::{self, DockAppsWhere, DockMagnify, DockMaximizedBackdrop, DockPosition, Settings};
 use crate::settings_view::{SliderSpec, button, card_body, dropdown, dropdown_with_disabled, hg_focus, section, shell, slider_dragged, slider_for, sw, switch};
 use crate::t;
 use crate::theme::Palette;
@@ -58,8 +58,8 @@ impl Section {
     /// ISLAND" named the island at the top).
     pub(crate) fn title_at(self, position: crate::settings::DockPosition) -> &'static str {
         match (self, position) {
-            (Section::Left, crate::settings::DockPosition::Right) => t!("ÜST ADA"),
-            (Section::Right, crate::settings::DockPosition::Right) => t!("ALT ADA"),
+            (Section::Left, DockPosition::Right | DockPosition::Left) => t!("ÜST ADA"),
+            (Section::Right, DockPosition::Right | DockPosition::Left) => t!("ALT ADA"),
             _ => self.title(),
         }
     }
@@ -290,9 +290,19 @@ pub(crate) fn entries() -> Vec<Entry> {
             General,
             dock,
             L::PanelRight,
-            t!("Dock sağ kenarda"),
-            Some(t!("Dock'u ekranın sağ kenarına taşı. Kapalıyken alt kenarda kalır.")),
-            Control::Switch(|s| s.dock_position == crate::settings::DockPosition::Right, |s, v| s.dock_position = if v { crate::settings::DockPosition::Right } else { crate::settings::DockPosition::Bottom }),
+            t!("Dock konumu"),
+            Some(t!("Konumu ayarlanmamış ekranlarda da bu kenar kullanılır.")),
+            Control::Pick(|s| position_code(s.dock_position), |s, v| s.dock_position = position_from_code(v), position_choices),
+        ),
+        e(
+            "dock-position-per-display",
+            "dock_position_per_display",
+            General,
+            dock,
+            L::PanelRight,
+            t!("Her ekran için ayrı Dock konumu"),
+            Some(t!("Bir ekran numarası ve ardından bir kenar seçin.")),
+            Control::Switch(|s| s.dock_position_per_display, |s, v| s.dock_position_per_display = v),
         ),
         e(
             "dock-size",
@@ -1298,6 +1308,7 @@ fn row(p: &Palette, s: &Settings, e: &Entry, slider: Option<AnyElement>, shell_h
     shell(p)
         .child(body)
         // (tokume_, Discord 2026-12-07: switched on to make a 4K screen's dock bigger, which is the size slider's job)
+        .when(e.field == "dock_position_per_display" && s.dock_position_per_display && state != RowState::Inert, |d| d.child(display_positions(p, s)))
         .when(e.id == "dock-side-tall", |d| d.child(note_line(p, t!("Dock'un tamamını büyütmek için Dock boyutu'nu kullanın."), false)))
         .when(state == RowState::Inert && !(shell_holds_dock && e.field == "dock_enabled"), |d| d.child(note_line(p, e.needs.reason(), false)))
         .when(shell_holds_dock && e.field == "dock_enabled", |d| {
@@ -1470,6 +1481,87 @@ fn maximized_backdrop_choices() -> Vec<(DockMaximizedBackdrop, String)> {
 }
 
 /// The working control of an entry.
+const EDGES: [DockPosition; 4] = [DockPosition::Top, DockPosition::Bottom, DockPosition::Left, DockPosition::Right];
+
+fn position_code(edge: DockPosition) -> u8 {
+    EDGES.iter().position(|e| *e == edge).unwrap_or(1) as u8
+}
+
+fn position_from_code(code: u8) -> DockPosition {
+    EDGES.get(code as usize).copied().unwrap_or_default()
+}
+
+fn position_choices() -> Vec<(u8, String)> {
+    [t!("Üst kenar"), t!("Alt kenar"), t!("Sol kenar"), t!("Sağ kenar")]
+        .into_iter().enumerate().map(|(i, text)| (i as u8, text.to_string())).collect()
+}
+
+fn display_positions(p: &Palette, s: &Settings) -> AnyElement {
+    use rf_win::dock::monitors;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static SELECTED: AtomicU32 = AtomicU32::new(0);
+    let screens = monitors::indexed(monitors::displays());
+    let selected = SELECTED.load(Ordering::Relaxed);
+    let current = screens.iter().find(|(id, _)| *id == selected)
+        .or_else(|| screens.iter().find(|(_, d)| d.primary)).or_else(|| screens.first());
+    let identify = button("dock-identify", p, t!("Ekranları tanımla"), |window, _| {
+        monitors::identify();
+        window.refresh();
+    });
+    let Some((selected, screen)) = current else { return identify };
+    let mut tabs = h_flex().flex_wrap().items_center().gap_2();
+    for (id, display) in &screens {
+        let active = id == selected;
+        let id = *id;
+        let edge = s.dock_position_for(&display.name);
+        let bar = div().absolute().rounded_full().bg(p.accent);
+        let bar = match edge {
+            DockPosition::Top => bar.left(px(12.)).right(px(12.)).top(px(4.)).h(px(3.)),
+            DockPosition::Bottom => bar.left(px(12.)).right(px(12.)).bottom(px(4.)).h(px(3.)),
+            DockPosition::Left => bar.top(px(9.)).bottom(px(9.)).left(px(4.)).w(px(3.)),
+            DockPosition::Right => bar.top(px(9.)).bottom(px(9.)).right(px(4.)).w(px(3.)),
+        };
+        tabs = tabs.child(
+            div().id(("dock-display", id as usize)).tab_index(0).relative().flex().items_center().justify_center()
+                .w(px(76.)).h(px(50.)).rounded(crate::theme::RADIUS_SM).border_2()
+                .border_color(if active { p.accent } else { p.border })
+                .when(active, |d| d.bg(p.hover)).hover(|d| d.bg(p.pressed)).cursor_pointer()
+                .text_lg().child(id.to_string()).child(bar)
+                .on_click(move |_, window, _| { SELECTED.store(id, Ordering::Relaxed); window.refresh(); }),
+        );
+    }
+    let rect = screen.info.rect;
+    let main = if screen.primary { t!("Ana ekran") } else { "" };
+    let caption = format!("{selected}  ·  {} × {}  {main}", rect.width(), rect.height());
+    let device = screen.name.clone();
+    let custom = s.dock_display_positions.contains_key(&device);
+    let mut choices = h_flex().flex_wrap().items_center().gap_2();
+    for (i, label) in position_choices() {
+        let edge = position_from_code(i);
+        let active = edge == s.dock_position_for(&device);
+        let name = device.clone();
+        choices = choices.child(
+            div().id(("dock-edge", i as usize)).tab_index(0).flex().items_center().justify_center()
+                .min_w(px(56.)).px_3().h(px(32.)).rounded(crate::theme::RADIUS_SM).border_1()
+                .border_color(if active { p.accent } else { p.border })
+                .when(active, |d| d.bg(p.hover).text_color(p.accent)).hover(|d| d.bg(p.pressed))
+                .cursor_pointer().text_sm().child(label)
+                .on_click(move |_, _, cx| settings::update(cx, |s| { s.dock_display_positions.insert(name.clone(), edge); })),
+        );
+    }
+    if custom {
+        choices = choices.child(button("dock-clear-display", p, t!("Ortak konumu kullan"), move |_, cx| {
+            settings::update(cx, |s| { s.dock_display_positions.remove(&device); });
+        }));
+    }
+    v_flex().ml(px(50.)).mr_3().mb_3().gap_2().child(tabs.child(identify))
+        .child(div().text_sm().text_color(p.text_secondary).child(caption))
+        .child(choices)
+        .when(!s.dock_all_monitors, |d| d.child(div().text_sm().text_color(p.text_secondary)
+            .child(t!("Ana ekran dışındaki Dock'ları görmek için tüm ekranlarda göster seçeneğini açın."))))
+        .into_any_element()
+}
+
 fn live_control(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
     match e.control {
         Control::Switch(get, set) => {
@@ -1745,7 +1837,7 @@ mod tests {
                 // its own at the end of the right island's section, `dock/status_card.rs`, added by `page` above)
                 // (`dock_cc_hidden` is on this page too: what our control centre shows, a card of its own: `dock/cc_card.rs`)
                 // (`dock_side_same`, `dock_side_size` live in the side-islands size card right under `dock_size`: `dock/side_card.rs`)
-                let own_cards = ["dock_weather_location", "dock_status_order", "dock_status_hidden", "dock_cc_hidden", "dock_side_same", "dock_side_size"];
+                let own_cards = ["dock_display_positions", "dock_weather_location", "dock_status_order", "dock_status_hidden", "dock_cc_hidden", "dock_side_same", "dock_side_size"];
                 // Clipboard history lives with Win+. in Shortcuts, including when the Dock is off.
                 if name == "shell_clip_panel" {
                     assert!(uses_field(include_str!("settings_view.rs"), name));
@@ -1819,7 +1911,7 @@ mod tests {
         assert_eq!(secs, Section::ALL.to_vec(), "an empty section would be a heading with nothing under it");
         // the sections hold what the page promises
         let ids = |sec: Section| g.iter().find(|(s, _)| *s == sec).map(|(_, v)| v.iter().map(|e| e.field).collect::<Vec<_>>()).unwrap();
-        assert_eq!(ids(Section::General), ["dock_enabled", "dock_reserve", "dock_backdrop_always", "dock_maximized_backdrop", "dock_backdrop_hide_maximized", "dock_bar_app_theme", "shell_taskbar_fully_hidden", "dock_minimize_flight", "dock_position", "dock_size", "dock_side_tall", "dock_autohide", "dock_autohide_windows", "dock_autohide_delay", "dock_autohide_slide", "dock_reveal_delay", "dock_fullscreen_ignored_apps", "dock_opaque", "dock_opacity", "dock_adaptive_tone", "dock_icon_shadow", "dock_performance", "dock_show_desktop", "dock_gap_menu", "dock_edge_gap", "dock_hypertask", "dock_tray_compact", "dock_pins_left", "dock_apps_left", "dock_left_centre", "dock_left_centre_space", "dock_labels", "dock_text_color", "dock_tray_two_rows", "dock_tray_all_icons", "dock_all_monitors", "dock_magnify", "dock_lively", "dock_lock_icons", "dock_corner_radius", "dock_preview_size", "dock_scroll_volume", "dock_scroll_volume_overall", "dock_switcher_hover_selects", "dock_switcher_leave_grave", "dock_switcher_glass", "dock_start_grow"]);
+        assert_eq!(ids(Section::General), ["dock_enabled", "dock_reserve", "dock_backdrop_always", "dock_maximized_backdrop", "dock_backdrop_hide_maximized", "dock_bar_app_theme", "shell_taskbar_fully_hidden", "dock_minimize_flight", "dock_position", "dock_position_per_display", "dock_size", "dock_side_tall", "dock_autohide", "dock_autohide_windows", "dock_autohide_delay", "dock_autohide_slide", "dock_reveal_delay", "dock_fullscreen_ignored_apps", "dock_opaque", "dock_opacity", "dock_adaptive_tone", "dock_icon_shadow", "dock_performance", "dock_show_desktop", "dock_gap_menu", "dock_edge_gap", "dock_hypertask", "dock_tray_compact", "dock_pins_left", "dock_apps_left", "dock_left_centre", "dock_left_centre_space", "dock_labels", "dock_text_color", "dock_tray_two_rows", "dock_tray_all_icons", "dock_all_monitors", "dock_magnify", "dock_lively", "dock_lock_icons", "dock_corner_radius", "dock_preview_size", "dock_scroll_volume", "dock_scroll_volume_overall", "dock_switcher_hover_selects", "dock_switcher_leave_grave", "dock_switcher_glass", "dock_start_grow"]);
         assert_eq!(ids(Section::Left), ["dock_own_start", "dock_start_icon", "dock_start_main_only", "dock_start_app_overview", "dock_start_recommended", "dock_start_size", "dock_power_skip_confirmation", "dock_search", "dock_search_hypersearch", "dock_win_search", "dock_weather_city"]);
         assert_eq!(ids(Section::Middle), ["dock_hyperisland", "dock_hyperisland_lock_keys", "dock_hover_previews", "dock_preview_middle_close", "dock_app_menu", "dock_thin_when_maximized", "dock_middle_low", "dock_keep_thin_on_hover", "dock_compact_when_thin", "dock_window_titles", "dock_window_title_size", "dock_apps_where", "dock_pins_main_only", "dock_hide_recycle_bin", "dock_hide_downloads", "dock_show_task_manager", "dock_running_divider", "dock_recent_apps", "dock_app_badges", "dock_attention_bounce", "dock_ignored_apps"]);
         assert_eq!(ids(Section::Right), ["dock_own_control_centre", "dock_monitor_brightness", "dock_volume_preview_sound", "dock_volume_mixer", "dock_volume_right_click_menu", "dock_own_calendar", "dock_calendar_url", "dock_own_notifications", "dock_battery_level", "dock_battery_block", "dock_clock_seconds", "dock_clock_hide_date", "dock_language_hint"]);
