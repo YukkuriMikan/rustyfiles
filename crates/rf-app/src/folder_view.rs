@@ -14868,7 +14868,7 @@ impl<T> ItemPress<T> {
 #[cfg(test)]
 mod right_press_tests {
     use super::ItemPress;
-    use crate::gpui::{MouseButton, point, px};
+    use gpui::{MouseButton, point, px};
 
     #[test]
     fn a_left_press_can_click_or_drag_its_original_folder_only_once() {
