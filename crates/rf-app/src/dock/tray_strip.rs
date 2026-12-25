@@ -30,6 +30,9 @@
 //! goes under it moves the ring along, and a click goes to the icon the ring is on. NOTHING CALLS `focus_strip` ON ITS OWN: the lead wires a key to it at the merge (the fake
 //! source can call it once after a delay, `RUSTYFILES_TRAY_FAKE_FOCUS_MS`).
 
+#[path = "tray_picker.rs"]
+pub(super) mod picker;
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -164,6 +167,16 @@ impl TrayState {
     fn rearrange(&mut self) {
         self.arr = self.order.arrange(&self.ids);
         self.lay = ts::layout(&self.arr.all, &self.arr.hidden, self.limit);
+        // Keep the ordinary drag placements in their original slots. Only explicit pins
+        // may extend the strip, and unplaced icons still wait behind the chevron.
+        let pinned = |i: usize| self.order.always_shown(&self.ids[i]);
+        if self.lay.overflow.iter().copied().any(pinned) {
+            let cap = ts::capacity(self.limit);
+            self.lay.visible = self.arr.strip().into_iter().enumerate()
+                .filter_map(|(slot, i)| (slot < cap || pinned(i)).then_some(i)).collect();
+            self.lay.overflow.retain(|&i| !pinned(i));
+            self.lay.chevron = !self.lay.overflow.is_empty();
+        }
     }
 
     /// The strip's room now: the cap of the work area, or none while every icon is shown.
@@ -1436,6 +1449,26 @@ mod tests {
         st.rearrange();
         assert_eq!(st.lay.visible, vec![0, 1, 2, 3]);
         assert_eq!(st.lay.overflow, vec![4, 5]);
+    }
+
+    #[test]
+    fn picker_pins_survive_a_narrow_strip_while_the_ordinary_overflow_stays_hidden() {
+        let mut st = loaded(480.0);
+        let pin = st.ids[5].clone();
+        assert!(st.order.set_always_shown(&st.ids, &pin, true));
+        st.rearrange();
+        assert_eq!(st.lay.visible, vec![0, 1, 2, 3, 5]);
+        assert_eq!(st.lay.overflow, vec![4]);
+        assert!(st.lay.chevron);
+        st.order = TrayOrder::parse(&st.order.to_json()).unwrap();
+        let mut snap = tray_source::test_snapshot(1);
+        snap.icons.reverse();
+        let _ = st.set_snapshot(Some(snap), Some(480.0));
+        assert_eq!(st.lay.visible.last(), Some(&0));
+        assert!(st.order.set_always_shown(&st.ids, &pin, false));
+        st.rearrange();
+        assert!(!st.lay.visible.contains(&0));
+        assert!(st.lay.overflow.contains(&0));
     }
 
     #[test]

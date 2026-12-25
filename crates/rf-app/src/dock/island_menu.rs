@@ -110,6 +110,7 @@ pub enum Row {
     TrayTwoRows,
     /// Every tray icon stands in the strip: no cap, nothing waits in the hidden-icons panel.
     TrayAllIcons,
+    TrayPicker,
     /// The dock's quick switches, ticked while on: hide it until the pointer comes, keep the icons where they are (no drag moves
     /// them), the apps' names under their icons.
     AutoHide,
@@ -238,6 +239,7 @@ pub fn items(spot: Spot, right: bool, home: bool, offered: &[Status], tray: bool
                     v.push(Item::Row(Row::TrayCompact));
                     v.push(Item::Row(Row::TrayTwoRows));
                     v.push(Item::Row(Row::TrayAllIcons));
+                    v.push(Item::Row(Row::TrayPicker));
                 }
             }
         }
@@ -708,6 +710,13 @@ impl MenuView {
             Row::DesktopStrip => crate::settings::update(cx, |st| st.dock_show_desktop = !st.dock_show_desktop),
             Row::TrayCompact => crate::settings::update(cx, |st| st.dock_tray_compact = !st.dock_tray_compact),
             Row::TrayTwoRows => crate::settings::update(cx, |st| st.dock_tray_two_rows = !st.dock_tray_two_rows),
+            Row::TrayPicker => {
+                // Open once the context menu has given the foreground back.
+                cx.spawn(async move |_, cx| {
+                    cx.background_executor().timer(Duration::from_millis(u64::from(geo::ANIM_MS) + 60)).await;
+                    cx.update(super::tray_strip::picker::open);
+                }).detach();
+            }
             Row::TrayAllIcons => crate::settings::update(cx, |st| st.dock_tray_all_icons = !st.dock_tray_all_icons),
             Row::AutoHide => crate::settings::update(cx, |st| st.dock_autohide = !st.dock_autohide),
             Row::LockIcons => crate::settings::update(cx, |st| st.dock_lock_icons = !st.dock_lock_icons),
@@ -861,6 +870,7 @@ fn label(row: Row) -> (Option<L>, String, Option<&'static str>) {
         Row::DesktopStrip => (None, t!("Masaüstünü göster şeridi").to_string(), None),
         Row::TrayCompact => (None, t!("Sıkışık tepsi").to_string(), None),
         Row::TrayTwoRows => (None, t!("Tepsi iki satırda").to_string(), None),
+        Row::TrayPicker => (None, t!("Her zaman gösterilecek simgeleri seç").to_string(), None),
         Row::TrayAllIcons => (None, t!("Tepsi simgelerinin tümü adada").to_string(), None),
         Row::AutoHide => (None, t!("Dock'u otomatik gizle").to_string(), None),
         Row::LockIcons => (None, t!("Simgeleri kilitle").to_string(), None),
@@ -1094,7 +1104,7 @@ mod tests {
         let m = rows(&items(Spot::Glass, true, true, &offered, true));
         assert_eq!(&m[..2], [Row::TaskManager, Row::ShowDesktop]);
         assert!(m.contains(&Row::Shown(Status::Language)));
-        assert!(m.contains(&Row::TrayCompact) && m.contains(&Row::DesktopStrip) && m.contains(&Row::TrayAllIcons));
+        assert!(m.contains(&Row::TrayCompact) && m.contains(&Row::DesktopStrip) && m.contains(&Row::TrayAllIcons) && m.contains(&Row::TrayPicker));
         assert_eq!(m.last(), Some(&Row::DockSettings));
         assert!(!super::offered(false, true).contains(&Status::Language), "one keyboard layout: no language symbol to offer");
         // a secondary monitor's right island has no symbols, tray or strip, only the dock's switches

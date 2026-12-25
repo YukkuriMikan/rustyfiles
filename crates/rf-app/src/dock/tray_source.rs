@@ -73,6 +73,7 @@ pub struct TrayIcon {
     pub key: IconKey,
     /// What the order file remembers the icon by: its GUID, or its program and id. Never made from the tip.
     pub id: StableId,
+    pub program: String,
     /// The program's tip, as given (the strip cleans it). May be empty.
     pub tip: String,
     pub picture: Option<Arc<Bitmap>>,
@@ -243,7 +244,7 @@ mod fake {
                     // each message makes the mail square a little lighter
                     let rgb = if mail { f.rgb.map(|c| c.saturating_add((self.messages * 24).min(120) as u8)) } else { f.rgb };
                     let generation = if mail { 1 + u64::from(self.messages) } else { 1 };
-                    TrayIcon { key: f.key, id: f.id, tip, picture: Some(Arc::new(square(rgb))), generation }
+                    TrayIcon { key: f.key, id: f.id, program: String::new(), tip, picture: Some(Arc::new(square(rgb))), generation }
                 })
                 .collect();
             TraySnapshot { generation: self.generation + 1, icons }

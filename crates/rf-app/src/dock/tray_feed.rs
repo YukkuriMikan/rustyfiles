@@ -387,7 +387,7 @@ impl Converter {
             };
             self.seen.insert(ic.id, Seen { image_generation: ic.image_generation, tip: tip.clone(), picture: picture.clone(), generation });
             owners.insert(key, (ic.hwnd_handle(), ic.owner_pid));
-            out.push(TrayIcon { key, id, tip, picture, generation });
+            out.push(TrayIcon { key, id, program: ic.owner_exe.clone(), tip, picture, generation });
         }
         self.owners = owners;
         self.counts = counts;

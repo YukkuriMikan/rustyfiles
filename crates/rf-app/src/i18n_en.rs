@@ -1,6 +1,13 @@
 //! English translations: (Turkish source string, English). Generated table; keep keys unique.
 
 pub const EN: &[(&str, &str)] = &[
+    ("Açıkken tüm tepsi simgeleri görünür. Kapalıyken sağ adada her zaman gösterilecek simgeleri seçebilirsiniz.", "When on, all tray icons are shown. When off, choose which icons to always show on the right island."),
+    ("Her zaman gösterilecek simgeleri seç", "Choose which icons to always show"),
+    ("Dock çalışmıyor. Dock'u açıp yeniden deneyin.", "Turn on the Dock and try again."),
+    ("Şu anda kullanılabilir tepsi simgesi yok.", "No tray icons are available right now."),
+    ("Tüm simgeler gösteriliyor. Tek tek seçimlerinizi uygulamak için bu seçeneği kapatın.", "Turn off Show all to apply your individual choices."),
+    ("Seçilen simgeler sağ adada kalır. Diğer simgeler için ^ düğmesini kullanın.", "Selected icons stay on the right island. Use ^ to see the others."),
+    ("Tepsi simgesi {n}", "Tray icon {n}"),
     ("Sağ ada yalnızca ana ekranda", "Right island on the main display only"),
     ("Diğer ekranlarda saat ve bildirim düğmesinin bulunduğu adayı gizler. Başlat ve uygulamalar için seçtiğiniz ayarlar korunur.", "Hide the island with the clock and notification button on other displays. Start and app settings are unchanged."),
     ("Dock konumu", "Dock position"),

@@ -361,6 +361,13 @@ fn table(i: u16) -> Option<&'static HashMap<u32, &'static str>> {
                 .or_insert("Alt と Tab の上のキーで Dock のウィンドウ切り替えを開かず、IME のオン・オフなどに使えるようにします。Alt＋Tab は変わりません。");
             translations.entry(key_id("Dock'u yalnızca ikincil ekranlarda otomatik gizle")).or_insert("サブディスプレイのDockだけを自動的に隠す");
             translations.entry(key_id("Ana ekrandaki Dock görünür kalır. Bu seçeneği açtığınızda tüm ekranlarda otomatik gizleme kapanır.")).or_insert("メイン画面ではDockを表示したままにします。オンにすると、全画面向けの「Dockを自動的に隠す」はオフになります。");
+            translations.entry(key_id("Açıkken tüm tepsi simgeleri görünür. Kapalıyken sağ adada her zaman gösterilecek simgeleri seçebilirsiniz.")).or_insert("オンにするとすべてのトレイアイコンを表示します。オフにすると、右のアイランドに常に表示するアイコンを個別に選べます。");
+            translations.entry(key_id("Her zaman gösterilecek simgeleri seç")).or_insert("常に表示するトレイアイコンを選択");
+            translations.entry(key_id("Dock çalışmıyor. Dock'u açıp yeniden deneyin.")).or_insert("Dockを有効にしてから、もう一度お試しください。");
+            translations.entry(key_id("Şu anda kullanılabilir tepsi simgesi yok.")).or_insert("現在、表示できるトレイアイコンはありません。");
+            translations.entry(key_id("Tüm simgeler gösteriliyor. Tek tek seçimlerinizi uygulamak için bu seçeneği kapatın.")).or_insert("すべてのアイコンを表示中です。個別の選択を反映するには、上のスイッチをオフにしてください。");
+            translations.entry(key_id("Seçilen simgeler sağ adada kalır. Diğer simgeler için ^ düğmesini kullanın.")).or_insert("オンにしたアイコンは右のアイランドに常に表示されます。ほかのアイコンは「^」から開けます。");
+            translations.entry(key_id("Tepsi simgesi {n}")).or_insert("トレイアイコン {n}");
             translations.entry(key_id("Sağ ada yalnızca ana ekranda")).or_insert("右のアイランドはメイン画面のみ");
             translations.entry(key_id("Diğer ekranlarda saat ve bildirim düğmesinin bulunduğu adayı gizler. Başlat ve uygulamalar için seçtiğiniz ayarlar korunur.")).or_insert("他のディスプレイでは、時計と通知ボタンのあるアイランドを非表示にします。スタートとアプリの表示設定は変わりません。");
             translations.entry(key_id("Dock konumu")).or_insert("Dockの共通位置");

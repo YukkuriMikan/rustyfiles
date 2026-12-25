@@ -572,7 +572,7 @@ pub(crate) fn entries() -> Vec<Entry> {
             dock,
             L::Grid2x2,
             t!("Tepsi simgelerinin tümü adada"),
-            Some(t!("Sağ adadaki tepsi simgelerinin tümü, sığmayan bir simge kalmadan, adada her zaman görünür: ne bir sınıra takılırlar ne de ^ panelinde beklerler. Şerit, simgeler gerektirdiği kadar sola doğru büyür ve ada bununla genişler. Kapalıyken simgeler adaya sığdıkları kadar yerde durur, sığmayanın hepsi ^ panelindedir.")),
+            Some(t!("Açıkken tüm tepsi simgeleri görünür. Kapalıyken sağ adada her zaman gösterilecek simgeleri seçebilirsiniz.")),
             Control::Switch(|s| s.dock_tray_all_icons, |s, v| s.dock_tray_all_icons = v),
         ),
         e(
@@ -1329,6 +1329,9 @@ fn row(p: &Palette, s: &Settings, e: &Entry, slider: Option<AnyElement>, shell_h
         .child(body)
         // (tokume_, Discord 2026-12-07: switched on to make a 4K screen's dock bigger, which is the size slider's job)
         .when(e.field == "dock_position_per_display" && s.dock_position_per_display && state != RowState::Inert, |d| d.child(display_positions(p, s)))
+        .when(e.field == "dock_tray_all_icons" && state != RowState::Inert, |d| {
+            d.child(h_flex().px_4().pb_3().child(button("dock-tray-picker", p, t!("Her zaman gösterilecek simgeleri seç"), open_tray_picker)))
+        })
         .when(e.id == "dock-side-tall", |d| d.child(note_line(p, t!("Dock'un tamamını büyütmek için Dock boyutu'nu kullanın."), false)))
         .when(state == RowState::Inert && !(shell_holds_dock && e.field == "dock_enabled"), |d| d.child(note_line(p, e.needs.reason(), false)))
         .when(shell_holds_dock && e.field == "dock_enabled", |d| {
@@ -1514,6 +1517,22 @@ fn position_from_code(code: u8) -> DockPosition {
 fn position_choices() -> Vec<(u8, String)> {
     [t!("Üst kenar"), t!("Alt kenar"), t!("Sol kenar"), t!("Sağ kenar")]
         .into_iter().enumerate().map(|(i, text)| (i as u8, text.to_string())).collect()
+}
+
+fn open_tray_picker(window: &mut Window, cx: &mut App) {
+    // The dock owns the live icons and is the only writer of tray-order.json.
+    let handle = window.window_handle();
+    rf_win::look::win::allow_any_foreground();
+    cx.spawn(async move |cx| {
+        let sent = cx.background_executor().spawn(async {
+            rf_win::single_instance::send_to(crate::dock::control::APP, "tray-picker")
+        }).await;
+        if !sent {
+            let _ = handle.update(cx, |_, window, cx| {
+                crate::prompt::notice(t!("Dock"), t!("Dock çalışmıyor. Dock'u açıp yeniden deneyin.").to_string(), window, cx);
+            });
+        }
+    }).detach();
 }
 
 fn display_positions(p: &Palette, s: &Settings) -> AnyElement {

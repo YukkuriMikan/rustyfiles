@@ -125,6 +125,8 @@ pub struct TrayOrder {
     hidden: Vec<StableId>,
     /// The icons the user put on the strip. Anything else is in the panel.
     shown: Vec<StableId>,
+    // Explicit choices in the picker stay visible even past the normal strip capacity.
+    always: Vec<StableId>,
 }
 
 impl TrayOrder {
@@ -139,6 +141,22 @@ impl TrayOrder {
     /// Where an icon is for: the strip only if the user placed it there (and has not hidden it since), else the panel.
     pub fn place_of(&self, id: &StableId) -> Dest {
         if self.shown.contains(id) && !self.hidden.contains(id) { Dest::Strip } else { Dest::Hidden }
+    }
+
+    pub fn always_shown(&self, id: &StableId) -> bool {
+        self.always.contains(id)
+    }
+
+    /// Use the same placement as dragging, including its order and memory of absent programs.
+    pub fn set_always_shown(&mut self, present: &[StableId], id: &StableId, on: bool) -> bool {
+        let Some(i) = present.iter().position(|p| p == id) else { return false };
+        let dest = if on { Dest::Strip } else { Dest::Hidden };
+        let moved = self.place_of(id) != dest && self.reorder(present, i, dest, usize::MAX);
+        if on && !self.always_shown(id) && self.place_of(id) == Dest::Strip {
+            self.always.push(id.clone());
+            return true;
+        }
+        moved
     }
 
     fn is_hidden(&self, id: &StableId) -> bool {
@@ -238,13 +256,14 @@ impl TrayOrder {
         self.hidden.truncate(MAX_REMEMBERED);
         self.shown.retain(|s| kept.contains(s) || present.contains(s));
         self.shown.truncate(MAX_REMEMBERED);
+        self.always.retain(|id| self.shown.contains(id));
     }
 
     // ---- the file
 
     pub fn to_json(&self) -> String {
         let ids = |l: &[StableId]| l.iter().map(|i| i.0.clone()).collect::<Vec<_>>();
-        let file = FileForm { version: VERSION, order: ids(&self.order), hidden: ids(&self.hidden), shown: Some(ids(&self.shown)) };
+        let file = FileForm { version: VERSION, order: ids(&self.order), hidden: ids(&self.hidden), shown: Some(ids(&self.shown)), always: ids(&self.always) };
         serde_json::to_string_pretty(&file).unwrap_or_else(|_| "{}".into()) + "\n"
     }
 
@@ -277,7 +296,11 @@ impl TrayOrder {
             }
         }
         order.truncate(MAX_REMEMBERED);
-        Some(TrayOrder { order, hidden, shown })
+        let mut pins = HashSet::new();
+        let always = file.always.iter().filter_map(|s| StableId::from_stored(s))
+            .filter(|id| shown.contains(id) && !hidden.contains(id) && pins.insert(id.clone()))
+            .take(MAX_REMEMBERED).collect();
+        Some(TrayOrder { order, hidden, shown, always })
     }
 }
 
@@ -292,6 +315,8 @@ struct FileForm {
     /// Absent in files written before the key existed (see the head of this file); written always now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     shown: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    always: Vec<String>,
 }
 
 /// What the order file turned out to be.
@@ -358,6 +383,23 @@ mod tests {
         for i in 0..present.len() {
             order.reorder(present, i, Dest::Strip, i);
         }
+    }
+
+    #[test]
+    fn picker_uses_identity_across_restarts_and_dragging_off_clears_the_pin() {
+        let ids = [g(1), p("agent", 2), p("agent", 3)];
+        let mut order = TrayOrder::new();
+        assert!(order.set_always_shown(&ids, &ids[1], true));
+        assert!(!order.set_always_shown(&ids, &ids[1], true));
+        assert!(!order.set_always_shown(&ids, &g(7), true));
+        assert!(order.set_always_shown(&ids[..1], &ids[0], true));
+        let mut restored = TrayOrder::parse(&order.to_json()).unwrap();
+        assert!(restored.always_shown(&ids[1]));
+        assert_eq!(restored.place_of(&ids[2]), Dest::Hidden);
+        assert!(restored.reorder(&ids, 1, Dest::Hidden, 0));
+        assert!(!restored.always_shown(&ids[1]));
+        assert!(restored.set_always_shown(&ids, &ids[0], false));
+        assert_eq!(TrayOrder::parse(&restored.to_json()).unwrap().arrange(&ids).strip(), Vec::<usize>::new());
     }
 
     #[test]
