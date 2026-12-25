@@ -6003,15 +6003,38 @@ impl FolderView {
         cx.notify();
     }
 
-    /// The selection moves to the next or the previous item (DirectLook's arrow keys, see `workspace::step_quick_look`).
-    pub(crate) fn step_selection(&mut self, forward: bool, cx: &mut Context<Self>) {
+    // Use the same vertical navigation with focus in either window. Only the list knows its current row geometry.
+    fn move_row(&mut self, down: bool, cx: &mut Context<Self>) {
+        if self.bin_key_move(if down { 1 } else { -1 }, false, cx)
+            || self.home_arrow(if down { HomeMove::Down } else { HomeMove::Up }, cx)
+        {
+            return;
+        }
+        if down {
+            // Moving down from ".." starts at the first item.
+            self.parent_focus = false;
+            self.key_move(self.row_step(), cx);
+        } else if !self.parent_row_focused(cx) {
+            if self.renaming.is_none() && self.has_parent_row(cx) && self.cursor.is_some_and(|c| (c as isize) < self.row_step().max(1)) {
+                self.focus_parent_row(cx);
+                return;
+            }
+            self.key_move(-self.row_step(), cx);
+        }
+    }
+
+    pub(crate) fn step_selection(&mut self, arrow: crate::look::ipc::Arrow, cx: &mut Context<Self>) {
+        use crate::look::ipc::Arrow;
         // Start DirectLook at the picture the pane picked, even after a marquee left the cursor elsewhere.
         if self.renaming.is_none() && self.cursor_entry().is_none()
             && let Some(row) = selected_picture_row(&self.visible, &self.selected, &self.entries)
         {
             self.cursor = Some(row);
         }
-        self.move_cursor(if forward { 1 } else { -1 }, false, cx);
+        match arrow {
+            Arrow::Up | Arrow::Down => self.move_row(arrow == Arrow::Down, cx),
+            Arrow::Left | Arrow::Right => self.move_cursor(if arrow == Arrow::Right { 1 } else { -1 }, false, cx),
+        }
     }
 
     /// Use the file list's row navigation while retaining focus in the filter input.
@@ -14404,29 +14427,8 @@ impl Render for FolderView {
                     cx.propagate();
                 }
             }))
-            .on_action(cx.listener(|this, _: &SelectNext, _, cx| {
-                if this.bin_key_move(1, false, cx) {
-                } else if !this.home_arrow(HomeMove::Down, cx) {
-                    // (from the ".." row the keyboard comes down onto the first item: with no cursor a move down goes there)
-                    this.parent_focus = false;
-                    this.key_move(this.row_step(), cx)
-                }
-            }))
-            .on_action(cx.listener(|this, _: &SelectPrev, _, cx| {
-                if this.bin_key_move(-1, false, cx) {
-                } else if !this.home_arrow(HomeMove::Up, cx) {
-                    // Settings → "parent_row": Up from the first row goes onto the ".." row, as in Total Commander, and Up there
-                    // stays there (with no cursor a move up would go to the last item)
-                    if this.parent_row_focused(cx) {
-                        return;
-                    }
-                    if this.renaming.is_none() && this.has_parent_row(cx) && this.cursor.is_some_and(|c| (c as isize) < this.row_step().max(1)) {
-                        this.focus_parent_row(cx);
-                        return;
-                    }
-                    this.key_move(-this.row_step(), cx)
-                }
-            }))
+            .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.move_row(true, cx)))
+            .on_action(cx.listener(|this, _: &SelectPrev, _, cx| this.move_row(false, cx)))
             .on_action(cx.listener(|this, _: &ExtendNext, _, cx| if !this.bin_key_move(1, true, cx) { this.move_cursor(this.row_step(), true, cx) }))
             .on_action(cx.listener(|this, _: &ExtendPrev, _, cx| if !this.bin_key_move(-1, true, cx) { this.move_cursor(-this.row_step(), true, cx) }))
             .on_action(cx.listener(|this, _: &SelectLeft, _, cx| {

@@ -123,6 +123,27 @@ impl Msg {
     }
 }
 
+/// Preserve the axis until the owning file list can apply its current layout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arrow {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+impl Arrow {
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "left" => Some(Self::Left),
+            "right" => Some(Self::Right),
+            "up" => Some(Self::Up),
+            "down" => Some(Self::Down),
+            _ => None,
+        }
+    }
+}
+
 /// DirectLook'tan rustyfiles'a giden ileti.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToApp {
@@ -130,8 +151,8 @@ pub enum ToApp {
     LookClosed,
     /// Ayarlar → DirectLook sayfasını aç.
     OpenSettings,
-    /// An arrow key in DirectLook: the list's selection moves to the next (true) or the previous item, and DirectLook shows that.
-    Step(bool),
+    /// Navigate the list that supplied the preview.
+    Step(Arrow),
     /// The path identifies the selection to check. Only the file manager chooses the actual targets.
     Delete(PathBuf),
 }
@@ -141,8 +162,10 @@ impl ToApp {
         match self {
             ToApp::LookClosed => format!("{TO_APP_PREFIX}closed"),
             ToApp::OpenSettings => format!("{TO_APP_PREFIX}settings"),
-            ToApp::Step(true) => format!("{TO_APP_PREFIX}next"),
-            ToApp::Step(false) => format!("{TO_APP_PREFIX}prev"),
+            ToApp::Step(Arrow::Right) => format!("{TO_APP_PREFIX}next"),
+            ToApp::Step(Arrow::Left) => format!("{TO_APP_PREFIX}prev"),
+            ToApp::Step(Arrow::Up) => format!("{TO_APP_PREFIX}up"),
+            ToApp::Step(Arrow::Down) => format!("{TO_APP_PREFIX}down"),
             ToApp::Delete(path) => format!("{TO_APP_PREFIX}delete|{}", path.display()),
         }
     }
@@ -151,8 +174,10 @@ impl ToApp {
         match s.strip_prefix(TO_APP_PREFIX)? {
             "closed" => Some(ToApp::LookClosed),
             "settings" => Some(ToApp::OpenSettings),
-            "next" => Some(ToApp::Step(true)),
-            "prev" => Some(ToApp::Step(false)),
+            "next" => Some(ToApp::Step(Arrow::Right)),
+            "prev" => Some(ToApp::Step(Arrow::Left)),
+            "up" => Some(ToApp::Step(Arrow::Up)),
+            "down" => Some(ToApp::Step(Arrow::Down)),
             request => {
                 let path = request.strip_prefix("delete|")?;
                 (!path.is_empty() && !path.contains(['\n', '\r', '\0'])).then(|| ToApp::Delete(PathBuf::from(path)))
@@ -229,7 +254,7 @@ pub fn send(msg: Msg, start: bool) {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{Msg, ToApp};
+    use super::{Arrow, Msg, ToApp};
     use crate::look::ShowOpts;
 
     #[test]
@@ -262,13 +287,25 @@ mod tests {
     }
 
     #[test]
+    fn vertical_arrows_stay_distinct_from_previous_and_next_item() {
+        for (key, wire, arrow) in [
+            ("left", "prev", Arrow::Left), ("right", "next", Arrow::Right),
+            ("up", "up", Arrow::Up), ("down", "down", Arrow::Down),
+        ] {
+            let msg = ToApp::Step(Arrow::from_key(key).unwrap());
+            assert_eq!(msg.encode(), format!("{}{wire}", super::TO_APP_PREFIX));
+            assert_eq!(ToApp::decode(&msg.encode()), Some(ToApp::Step(arrow)));
+        }
+    }
+
+    #[test]
     fn messages_to_rustyfiles() {
         let delete = ToApp::Delete(PathBuf::from(r"Z:\資料\サンプル 1.png"));
         assert_eq!(ToApp::decode(&delete.encode()), Some(delete));
         for bad in ["delete", "delete|", "delete|a\nb", "delete|a\rb", "delete|a\0b"] {
             assert_eq!(ToApp::decode(&format!("{}{bad}", super::TO_APP_PREFIX)), None);
         }
-        for m in [ToApp::LookClosed, ToApp::OpenSettings, ToApp::Step(true), ToApp::Step(false)] {
+        for m in [ToApp::LookClosed, ToApp::OpenSettings] {
             assert_eq!(ToApp::decode(&m.encode()), Some(m));
         }
         assert_eq!(ToApp::decode(r"C:\Windows"), None);

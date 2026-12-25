@@ -1726,9 +1726,8 @@ fn delete_from_quick_look(request: PathBuf, cx: &mut App) {
     }
 }
 
-/// DirectLook asked for the next or the previous item (an arrow key in its window): the list it shows the picture of moves its
-/// selection by one and DirectLook is sent the item now selected. Only while DirectLook was opened from our list.
-fn step_quick_look(forward: bool, cx: &mut App) {
+/// Navigate the list that opened DirectLook, then send the new target back to the preview.
+fn step_quick_look(arrow: crate::look::ipc::Arrow, cx: &mut App) {
     if !crate::folder_view::QUICK_LOOK_OPEN.load(std::sync::atomic::Ordering::Relaxed) {
         return;
     }
@@ -1776,7 +1775,7 @@ fn step_quick_look(forward: bool, cx: &mut App) {
     let done = handle
         .update(cx, |_, _, cx| {
             view.update(cx, |v, cx| {
-                v.step_selection(forward, cx);
+                v.step_selection(arrow, cx);
                 #[cfg(windows)]
                 if v.cloud_file().is_some() { cx.emit(FolderEvent::CloudFollow); }
             });
@@ -2134,8 +2133,8 @@ pub fn route_ipc_shown(msg: String, cx: &mut App) -> bool {
             delete_from_quick_look(path, cx);
             return true;
         }
-        Some(crate::look::ipc::ToApp::Step(forward)) => {
-            step_quick_look(forward, cx);
+        Some(crate::look::ipc::ToApp::Step(arrow)) => {
+            step_quick_look(arrow, cx);
             return true;
         }
         Some(crate::look::ipc::ToApp::OpenSettings) => {

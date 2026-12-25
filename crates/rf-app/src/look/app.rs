@@ -36,11 +36,11 @@ fn tray_labels() -> rf_win::tray::Labels {
     }
 }
 
-/// An arrow key: tells rustyfiles to move its selection by one (see `ToApp::Step`). Nothing happens when rustyfiles is not running
+/// An arrow key: tells rustyfiles to navigate its list (see `ToApp::Step`). Nothing happens when rustyfiles is not running
 /// or the preview was not opened from it: it then has no list to step through.
-pub(crate) fn step(forward: bool) {
+pub(crate) fn step(arrow: super::ipc::Arrow) {
     std::thread::spawn(move || {
-        let _ = rf_win::single_instance::send_to(&rf_win::single_instance::instance_name(), &ToApp::Step(forward).encode());
+        let _ = rf_win::single_instance::send_to(&rf_win::single_instance::instance_name(), &ToApp::Step(arrow).encode());
     });
 }
 
