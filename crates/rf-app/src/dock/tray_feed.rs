@@ -235,6 +235,7 @@ pub struct Converter {
     path_cache: HashMap<(u32, String), PathEntry>,
     /// The owner (window, process) of each icon of the last [`Converter::convert`], by key.
     owners: HashMap<IconKey, OwnerRef>,
+    programs: HashMap<IconKey, String>,
     seen: HashMap<IconId, Seen>,
     /// Counts every change of any icon, so a generation is never used twice, not even by an icon that left and came back.
     next_generation: u64,
@@ -251,6 +252,7 @@ impl Converter {
             epoch: 0,
             path_cache: HashMap::new(),
             owners: HashMap::new(),
+            programs: HashMap::new(),
             seen: HashMap::new(),
             next_generation: 0,
         }
@@ -349,6 +351,7 @@ impl Converter {
     /// The strip's icons for a model: hidden icons left out (`NIS_HIDDEN` means the program does not want to be shown), and Windows'
     /// own indicators the dock shows as buttons (volume, network) left out too; the host's order kept.
     pub fn convert(&mut self, snap: &Snapshot) -> Vec<TrayIcon> {
+        self.programs.clear();
         let mut out = Vec::with_capacity(snap.icons.len());
         let mut present: HashSet<IconId> = HashSet::with_capacity(snap.icons.len());
         let mut live_paths: HashSet<(u32, String)> = HashSet::new();
@@ -387,7 +390,8 @@ impl Converter {
             };
             self.seen.insert(ic.id, Seen { image_generation: ic.image_generation, tip: tip.clone(), picture: picture.clone(), generation });
             owners.insert(key, (ic.hwnd_handle(), ic.owner_pid));
-            out.push(TrayIcon { key, id, program: ic.owner_exe.clone(), tip, picture, generation });
+            self.programs.insert(key, ic.owner_exe.clone());
+            out.push(TrayIcon { key, id, tip, picture, generation });
         }
         self.owners = owners;
         self.counts = counts;
@@ -515,19 +519,20 @@ impl Feed {
 
     /// Stores `icons` (and their owners) as the new snapshot when they differ from the last one, and tells the subscribers. True when it
     /// changed. An owner that changed under an icon that looks the same IS a change: the click check works against what was stored.
-    fn publish(&self, icons: Vec<TrayIcon>, owners: HashMap<IconKey, OwnerRef>) -> bool {
+    fn publish(&self, icons: Vec<TrayIcon>, conv: &Converter) -> bool {
         let slots = {
             let mut g = self.lock();
             if g.port.is_none() {
                 // (detached meanwhile)
                 return false;
             }
-            if g.published.as_ref().is_some_and(|p| p.snap.icons == icons && p.owners == owners) {
+            if g.published.as_ref().is_some_and(|p| p.snap.icons == icons && p.owners == conv.owners && p.snap.programs == conv.programs) {
                 return false;
             }
             g.seq += 1;
             let generation = g.seq;
-            g.published = Some(Published { snap: Arc::new(TraySnapshot { generation, icons }), owners });
+            let snap = Arc::new(TraySnapshot { generation, icons, programs: conv.programs.clone() });
+            g.published = Some(Published { snap, owners: conv.owners() });
             Feed::slots(&g)
         };
         Feed::notify(slots);
@@ -686,7 +691,7 @@ fn run_pump(feed: Arc<Feed>, port: Arc<dyn HostPort>, events: Receiver<TrayEvent
             let FeedCounts { shown, with_guid, of_explorer, left_out } = said;
             log::info!("tray feed: {shown} icon(s) not hidden by their programs, {with_guid} with a GUID, {of_explorer} of Explorer, {left_out} left out as duplicates of the dock's own volume or network button");
         }
-        feed.publish(icons, conv.owners());
+        feed.publish(icons, conv);
     };
     rebuild(&mut conv);
     loop {
@@ -1197,7 +1202,7 @@ mod tests {
         feed.lock().port = Some(Arc::new(host.view.clone()));
         let mut conv = Converter::new(table(&[]).0);
         let icons = conv.convert(&host.view.snapshot());
-        assert!(feed.publish(icons.clone(), conv.owners()));
+        assert!(feed.publish(icons.clone(), &conv));
         // another program registers the same GUID: the model keeps ONE icon (same id, same identity) with the new owner
         let mut b = spec(0x80, 7, 60, "b.exe", "tip");
         b.guid = a.guid;
@@ -1315,6 +1320,8 @@ mod tests {
         let g0 = first.generation;
         let second = wait_for(&feed, &rx, |s| s.as_ref().is_some_and(|s| s.generation > g0)).unwrap();
         assert_eq!(second.icons, first.icons, "nothing the strip draws differs");
+        assert_eq!(first.programs[&first.icons[0].key], "a.exe");
+        assert_eq!(second.programs[&second.icons[0].key], "b.exe");
         let i = &second.icons[0];
         assert!(feed.deliver_click(i.key, TrayClick { kind: ClickKind::Left, at: (1, 2), id: i.id.clone() }));
         assert!(host.sent().iter().all(|m| m.0 == 0x80), "to the owner of the snapshot that was drawn last: {:?}", host.sent());

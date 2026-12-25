@@ -95,7 +95,7 @@ impl Render for Picker {
             let id = icon.id.clone();
             let on = if all { st.order.place_of(&id) == Dest::Strip } else { st.lay.visible.contains(&i) };
             let tip = rules::clean(&icon.tip).replace(['\r', '\n'], " ");
-            let program = icon.program.trim();
+            let program = st.snap.as_ref().and_then(|s| s.programs.get(&icon.key)).map_or("", |name| name.trim());
             let title = if !tip.is_empty() {
                 tip
             } else if !program.is_empty() {
