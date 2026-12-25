@@ -125,6 +125,7 @@ pub struct Prefs {
     pub start_main_only: bool,
     /// The dock hides at the bottom edge until the pointer reaches it.
     pub autohide: bool,
+    pub autohide_secondary_only: bool,
     /// The islands on a solid fill, without glass.
     pub opaque: bool,
     /// The One bar's task buttons with window titles (`thin::titles_wanted`): the middle islands lay their items out again.
@@ -192,6 +193,7 @@ impl Prefs {
             search: s.dock_search,
             start_main_only: s.dock_start_main_only,
             autohide: s.dock_autohide,
+            autohide_secondary_only: s.dock_autohide_secondary_only,
             opaque: s.dock_opaque || s.dock_performance,
             window_titles: super::thin::titles_wanted(s),
             opacity: s.dock_opacity.map(|v| v.min(100)),
@@ -214,9 +216,13 @@ impl Prefs {
         self.opaque || self.theme_solid
     }
 
+    fn autohides_on(&self, mon: MonId) -> bool {
+        self.autohide || (self.autohide_secondary_only && !mon.is_home())
+    }
+
     /// Whether the dock keeps windows from going under it: never while it hides itself (it comes up over them).
-    pub fn reserves(&self) -> bool {
-        self.reserve && !self.autohide
+    fn reserves_on(&self, mon: MonId) -> bool {
+        self.reserve && !self.autohides_on(mon)
     }
 }
 
@@ -262,7 +268,7 @@ pub fn changes(old: &Prefs, new: &Prefs) -> Changes {
         side_size: old.side_same != new.side_same || old.side_size != new.side_size,
         status: old.status != new.status || position_changed,
         search: old.search != new.search || old.start_main_only != new.start_main_only || position_changed,
-        autohide: old.autohide != new.autohide,
+        autohide: old.autohide != new.autohide || old.autohide_secondary_only != new.autohide_secondary_only,
         opaque: old.effective_plain() != new.effective_plain(),
         magnify: old.magnify != new.magnify,
         opacity: old.opacity != new.opacity,
@@ -1589,21 +1595,18 @@ pub(super) fn apply_reserve(cx: &mut App) {
 pub(super) fn apply_secondary_bands(cx: &mut App) {
     let list: Vec<(String, i32, DockEdge)> = {
         let Some(host) = cx.try_global::<Host>() else { return };
-        if !host.prefs.reserves() {
-            Vec::new()
-        } else {
-            host.docks
-                .iter()
-                .filter_map(|d| {
-                    let name = d.name.clone()?;
-                    let (scale, size) = host.scale_size_of(d)?;
-                    let unit = rf_win::dock::size::unit(scale, size);
-                    let side_unit = host.scale_side_size_of(d).map_or(unit, |(s, z)| rf_win::dock::size::unit(s, z));
-                    let edge = host.prefs.edge_for(Some(&name));
+        host.docks
+            .iter()
+            .filter(|d| host.prefs.reserves_on(d.id))
+            .filter_map(|d| {
+                let name = d.name.clone()?;
+                let (scale, size) = host.scale_size_of(d)?;
+                let unit = rf_win::dock::size::unit(scale, size);
+                let side_unit = host.scale_side_size_of(d).map_or(unit, |(s, z)| rf_win::dock::size::unit(s, z));
+                let edge = host.prefs.edge_for(Some(&name));
                 Some((name, band_thickness_for(unit, side_unit, edge.is_vertical(), super::thin::band_is_thin_on(d.id, cx)), edge))
-                })
-                .collect()
-        }
+            })
+            .collect()
     };
     if let Some(host) = host_mut(cx) {
         // (remembered: the work area follows the word a moment later, and the islands are placed from it)
@@ -1627,7 +1630,7 @@ pub(super) fn apply_secondary_bands(cx: &mut App) {
 fn apply_home_reserve(cx: &mut App) {
     let Some(host) = cx.try_global::<Host>() else { return };
     let Some(system) = host.system.as_ref() else { return };
-    let band = if host.prefs.reserves() {
+    let band = if host.prefs.reserves_on(MonId::HOME) {
         // the band is the dock's own height and margins: it follows the size (and any enlarged side islands) too
         let (unit, side_unit) = host.area().map_or((1.0, 1.0), |(m, _)| {
             (
@@ -2118,34 +2121,34 @@ const AUTOHIDE_AFTER: Duration = Duration::from_millis(900);
 /// Auto-hide: how often the pointer is looked at (only while the setting is on).
 const AUTOHIDE_EVERY: Duration = Duration::from_millis(80);
 
-/// Auto-hide (Settings > Dock, issue 112): the watch runs only while the setting is on. Turned on, the docks stay up until the pointer
-/// has been away from them for [`AUTOHIDE_AFTER`]; turned off, every dock comes back up.
+/// The watcher can stay active across scope changes (issue 112). Reveal any dock
+/// leaving the scope immediately, even if it was in the middle of sliding away.
 fn sync_autohide(cx: &mut App) {
-    let Some(host) = cx.try_global::<Host>() else { return };
-    let want = host.prefs.autohide;
-    if want == host.autohide_watch.is_some() {
-        return;
-    }
-    if !want {
-        let tucked: Vec<MonId> = host.docks.iter().filter(|d| d.tucked).map(|d| d.id).collect();
-        if let Some(h) = host_mut(cx) {
-            h.autohide_watch = None;
-            for d in &mut h.docks {
-                d.tucked = false;
-                d.inside_at = None;
-                d.edge_since = None;
+    let Some(host) = host_mut(cx) else { return };
+    let now = Instant::now();
+    let mut want = false;
+    let mut reveal = Vec::new();
+    for d in &mut host.docks {
+        if host.prefs.autohides_on(d.id) {
+            want = true;
+            d.inside_at.get_or_insert(now);
+        } else {
+            d.inside_at = None;
+            d.edge_since = None;
+            if std::mem::take(&mut d.tucked) {
+                reveal.push(d.id);
             }
         }
-        for id in tucked {
-            apply_visibility(id, cx);
-        }
-        return;
     }
-    let now = Instant::now();
-    if let Some(h) = host_mut(cx) {
-        for d in &mut h.docks {
-            d.inside_at = Some(now);
-        }
+    let start = want && host.autohide_watch.is_none();
+    if !want {
+        host.autohide_watch = None;
+    }
+    for id in reveal {
+        apply_visibility(id, cx);
+    }
+    if !start {
+        return;
     }
     let task = cx.spawn(async move |cx| {
         loop {
@@ -2399,7 +2402,7 @@ fn cursor_px() -> Option<(i32, i32)> {
 /// One look at the pointer for auto-hide (see [`autohide_decision`]). False when the watch is to stop.
 fn autohide_step(cx: &mut App) -> bool {
     let Some(host) = cx.try_global::<Host>() else { return false };
-    if !host.prefs.autohide {
+    if host.autohide_watch.is_none() {
         return false;
     }
     let Some((x, y)) = cursor_px() else { return true };
@@ -2416,6 +2419,7 @@ fn autohide_step(cx: &mut App) -> bool {
     let looks: Vec<(MonId, rf_win::dock::layout::Rect, i32, bool)> = host
         .docks
         .iter()
+        .filter(|d| host.prefs.autohides_on(d.id))
         .map(|d| {
             let unit = host.scale_size_of(d).map_or(1.0, |(s, z)| rf_win::dock::size::unit(s, z));
             let side_unit = host.scale_side_size_of(d).map_or(unit, |(s, z)| rf_win::dock::size::unit(s, z));
@@ -3521,7 +3525,7 @@ mod tests {
     }
 
     fn prefs(reserve: bool, city: &str) -> Prefs {
-        Prefs { reserve, maximized_backdrop: Default::default(), backdrop_always: false, hide_maximized: false, positions: None, position: rf_win::dock::layout::DockEdge::Bottom, city: city.into(), location: false, size: Default::default(), all_monitors: true, right_main_only: false, apps_where: crate::settings::DockAppsWhere::All, pins_left: false, apps_left: false, left_centre: None, side_tall: false, side_same: true, side_size: 100, status: Default::default(), search: Default::default(), start_main_only: false, autohide: false, opaque: false, window_titles: false, opacity: None, app_theme: false, theme_solid: false, popup_no_glass: false, radius: 24, edge_gap: 4, magnify: crate::settings::DockMagnify::Full, text_color: None, pins_main_only: false }
+        Prefs { reserve, maximized_backdrop: Default::default(), backdrop_always: false, hide_maximized: false, positions: None, position: rf_win::dock::layout::DockEdge::Bottom, city: city.into(), location: false, size: Default::default(), all_monitors: true, right_main_only: false, apps_where: crate::settings::DockAppsWhere::All, pins_left: false, apps_left: false, left_centre: None, side_tall: false, side_same: true, side_size: 100, status: Default::default(), search: Default::default(), start_main_only: false, autohide: false, autohide_secondary_only: false, opaque: false, window_titles: false, opacity: None, app_theme: false, theme_solid: false, popup_no_glass: false, radius: 24, edge_gap: 4, magnify: crate::settings::DockMagnify::Full, text_color: None, pins_main_only: false }
     }
 
     fn monitor(rect: Rect, work: Rect) -> rf_win::dock::MonitorInfo {
@@ -3655,9 +3659,26 @@ mod tests {
         assert_eq!(autohide_decision(true, false, false, false, false, t0, t0, AUTOHIDE_AFTER), Some(false), "the window was closed or minimised");
         // and with the setting on it reserves no band
         let mut p = prefs(true, "");
-        assert!(p.reserves());
+        assert!(p.reserves_on(MonId::HOME));
         p.autohide = true;
-        assert!(!p.reserves());
+        assert!(!p.reserves_on(MonId::HOME));
+    }
+
+    #[test]
+    fn secondary_auto_hide_preserves_the_primary_work_area_and_visibility() {
+        let main = MonId::HOME;
+        let side = MonId(4);
+        let off = prefs(true, "");
+        let secondary = Prefs { autohide_secondary_only: true, ..off.clone() };
+        let all = Prefs { autohide: true, ..off.clone() };
+        assert!(changes(&all, &secondary).autohide && changes(&off, &secondary).autohide);
+        assert!(!secondary.autohides_on(main) && secondary.reserves_on(main));
+        assert!(secondary.autohides_on(side) && !secondary.reserves_on(side));
+        for mon in [main, side] {
+            assert!(all.autohides_on(mon) && !all.reserves_on(mon));
+            assert!(!off.autohides_on(mon) && off.reserves_on(mon));
+        }
+        assert!(!Prefs { reserve: false, ..secondary }.reserves_on(main));
     }
 
     #[test]

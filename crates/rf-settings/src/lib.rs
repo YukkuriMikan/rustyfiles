@@ -2106,6 +2106,8 @@ pub struct Settings {
     /// The dock hides at the bottom of the screen and comes up when the pointer reaches the edge (off; issue 112). It reserves no
     /// band then: windows use the whole screen.
     pub dock_autohide: bool,
+    /// Hide only secondary docks so the primary display keeps its work area (issue 112).
+    pub dock_autohide_secondary_only: bool,
     /// With auto-hide on: the dock hides only while a window lies where it stands, and comes back up when that window is minimised,
     /// closed or moved away (off: it hides whenever the pointer leaves it). A user on Discord, 2026-11-20.
     pub dock_autohide_windows: bool,
@@ -2845,6 +2847,7 @@ impl Default for Settings {
             dock_side_same: true,
             dock_side_size: 100,
             dock_autohide: false,
+            dock_autohide_secondary_only: false,
             dock_autohide_windows: false,
             dock_autohide_delay: 9,
             dock_autohide_slide: true,
@@ -3277,6 +3280,14 @@ pub const DEFAULT_SIDEBAR_WIDTH: f32 = 232.;
 pub const DEFAULT_EXPLORER_SIDEBAR_WIDTH: f32 = 366.;
 
 impl Settings {
+    /// The settings page and the dock menu must agree when switching back to all displays.
+    pub fn set_dock_autohide(&mut self, enabled: bool) {
+        self.dock_autohide = enabled;
+        if enabled {
+            self.dock_autohide_secondary_only = false;
+        }
+    }
+
     pub fn dock_position_for(&self, device: &str) -> DockPosition {
         if self.dock_position_per_display {
             self.dock_display_positions.get(device).copied().unwrap_or(self.dock_position)

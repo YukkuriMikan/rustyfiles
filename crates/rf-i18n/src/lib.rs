@@ -359,6 +359,8 @@ fn table(i: u16) -> Option<&'static HashMap<u32, &'static str>> {
             translations.entry(key_id("Alt+` diğer programlara kalsın")).or_insert("Alt＋半角/全角を他のアプリに渡す");
             translations.entry(key_id("Açıkken Alt+` (Tab'ın üstündeki tuş) yalnızca öndeki uygulamanın pencerelerini gösteren değiştiriciyi açmaz: tuş öndeki programa ve diğer kısayollara gider. Alt+Tab değişmez."))
                 .or_insert("Alt と Tab の上のキーで Dock のウィンドウ切り替えを開かず、IME のオン・オフなどに使えるようにします。Alt＋Tab は変わりません。");
+            translations.entry(key_id("Dock'u yalnızca ikincil ekranlarda otomatik gizle")).or_insert("サブディスプレイのDockだけを自動的に隠す");
+            translations.entry(key_id("Ana ekrandaki Dock görünür kalır. Bu seçeneği açtığınızda tüm ekranlarda otomatik gizleme kapanır.")).or_insert("メイン画面ではDockを表示したままにします。オンにすると、全画面向けの「Dockを自動的に隠す」はオフになります。");
             translations.entry(key_id("Sağ ada yalnızca ana ekranda")).or_insert("右のアイランドはメイン画面のみ");
             translations.entry(key_id("Diğer ekranlarda saat ve bildirim düğmesinin bulunduğu adayı gizler. Başlat ve uygulamalar için seçtiğiniz ayarlar korunur.")).or_insert("他のディスプレイでは、時計と通知ボタンのあるアイランドを非表示にします。スタートとアプリの表示設定は変わりません。");
             translations.entry(key_id("Dock konumu")).or_insert("Dockの共通位置");
