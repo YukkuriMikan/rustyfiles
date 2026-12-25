@@ -33,6 +33,8 @@ pub enum Msg {
     Follow(PathBuf),
     /// Only seek if the preview is still displaying this file when the message arrives.
     SeekVideo(PathBuf, i8),
+    /// The file list still has keyboard focus. Ask the preview to validate the displayed item.
+    DeleteIfShowing(PathBuf),
     /// Release the preview accepted for deletion without closing a newer one.
     CloseIfShowing(PathBuf),
     /// Two files side by side (Space on two selected files): left, right.
@@ -65,6 +67,7 @@ impl Msg {
             Msg::SeekVideo(p, by) => format!("{PREFIX}seek-video|{by}|{}", p.display()),
             // (U+001F, which no Windows path holds, parts the two)
             Msg::Compare(a, b) => format!("{PREFIX}compare|{}{PAIR}{}", a.display(), b.display()),
+            Msg::DeleteIfShowing(p) => format!("{PREFIX}delete-if|{}", p.display()),
             Msg::CloseIfShowing(p) => format!("{PREFIX}close-if|{}", p.display()),
             Msg::Close => format!("{PREFIX}close"),
             Msg::Reload => format!("{PREFIX}reload"),
@@ -108,6 +111,7 @@ impl Msg {
                 let (a, b) = arg.split_once(PAIR)?;
                 Msg::Compare(PathBuf::from(a), PathBuf::from(b))
             }
+            "delete-if" if !arg.is_empty() => Msg::DeleteIfShowing(PathBuf::from(arg)),
             "close-if" if !arg.is_empty() => Msg::CloseIfShowing(PathBuf::from(arg)),
             "close" => Msg::Close,
             "reload" => Msg::Reload,
@@ -237,6 +241,7 @@ mod tests {
             Msg::Follow(p.clone()),
             Msg::SeekVideo(p.clone(), -60),
             Msg::SeekVideo(p.clone(), 1),
+            Msg::DeleteIfShowing(p.clone()),
             Msg::CloseIfShowing(p.clone()),
             Msg::Compare(p.clone(), PathBuf::from(r"D:\yedek\ş|x.mp4")),
             Msg::Close,

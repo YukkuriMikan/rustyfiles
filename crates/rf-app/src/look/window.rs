@@ -76,6 +76,7 @@ pub struct LookWindow {
     /// The bar over the content is on the screen (only for `overlay_titlebar`; the other bar is always there).
     chrome_shown: bool,
     more_open: bool,
+    delete_press: Option<PathBuf>,
     pub(crate) busy: bool,
     /// Gövdeden sürükleme dosyayı dışarı sürükler (kendi sürüklemesi olmayan içerikte).
     pub(crate) drag_by_body: bool,
@@ -244,6 +245,7 @@ impl LookWindow {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut subs = vec![cx.observe_window_activation(window, |this: &mut Self, window, cx| {
+            this.delete_press = None;
             if window.is_window_active() {
                 this.was_active = true;
                 // tıklanınca ya da öne gelince tuşlar (Esc, Boşluk, F11…) bu pencereye gelsin
@@ -336,6 +338,7 @@ impl LookWindow {
             overlay_titlebar: false,
             chrome_shown: false,
             more_open: false,
+            delete_press: None,
             busy: false,
             drag_by_body: true,
             drag_from: None,
@@ -361,6 +364,12 @@ impl LookWindow {
         v.programmatic = (f32::from(b.size.width), f32::from(b.size.height));
         v.apply(prepared, false, window, cx);
         v
+    }
+
+    pub(crate) fn delete_preview(&self, path: &std::path::Path, window: &Window, cx: &App) {
+        if self.path == path && !self.pinned && self.other.is_none() && !self.more_open && crate::prompt::current(window, cx).is_none() {
+            super::app::request_delete(&self.path);
+        }
     }
 
     fn watch_focus_loss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -901,8 +910,8 @@ impl Render for LookWindow {
                 match k {
                     "delete" => {
                         cx.stop_propagation();
-                        if !ev.is_held && !v.pinned && v.other.is_none() && !v.more_open && crate::prompt::current(window, cx).is_none() {
-                            super::app::request_delete(&v.path);
+                        if !ev.is_held && !v.more_open && crate::prompt::current(window, cx).is_none() {
+                            v.delete_press = Some(v.path.clone());
                         }
                     }
                     "escape" | "space" => window.remove_window(),
@@ -923,6 +932,15 @@ impl Render for LookWindow {
                         }
                     }
                     _ => {}
+                }
+            }))
+            // Only return focus to the list after key-up so auto-repeat cannot delete its other selections.
+            .on_key_up(cx.listener(|v, ev: &KeyUpEvent, window, cx| {
+                if ev.keystroke.key == "delete" && let Some(path) = v.delete_press.take() {
+                    cx.stop_propagation();
+                    if !ev.keystroke.modifiers.modified() && !ev.keystroke.modifiers.shift {
+                        v.delete_preview(&path, window, cx);
+                    }
                 }
             }))
             .map(|d| {

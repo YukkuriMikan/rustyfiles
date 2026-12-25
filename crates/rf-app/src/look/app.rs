@@ -168,6 +168,9 @@ fn handle(msg: Msg, cx: &mut App) {
                 }
             });
         }
+        Msg::DeleteIfShowing(path) => {
+            LookManager::with_active(cx, |v, window, cx| v.delete_preview(&path, window, cx));
+        }
         Msg::CloseIfShowing(path) => {
             if LookManager::with_active(cx, |v, _, _| v.path == path && v.other.is_none()) == Some(true) {
                 LookManager::close(cx);

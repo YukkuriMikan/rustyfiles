@@ -932,6 +932,7 @@ pub struct Workspace {
     filter_arrow_used: bool,
     filter_input: Entity<InputState>,
     parent_backspace: ParentBackspace,
+    look_delete_press: Option<PathBuf>,
     sidebar_open: bool,
     sidebar_w: f32,
     sidebar_width_explorer_mode: bool,
@@ -2666,18 +2667,31 @@ impl Workspace {
                 return;
             }
             let key = &ev.keystroke;
-            let Some(by) = crate::look::viewers::video::seek_seconds(&key.key, &key.modifiers) else { return };
-            let Some(ws) = ws.upgrade() else { return };
-            let ws = ws.read(cx);
-            if ws.picker.is_some() || crate::keymap_editor::capturing(cx).is_some() {
+            let delete = key.key == "delete" && !key.modifiers.modified() && !key.modifiers.shift;
+            let seek = crate::look::viewers::video::seek_seconds(&key.key, &key.modifiers);
+            if !delete && seek.is_none() {
                 return;
             }
-            let tab = ws.active_tab().read(cx);
-            if !tab.focus.is_focused(window) || tab.renaming.is_some() || tab.selected.len() == 2 {
+            let Some(ws) = ws.upgrade() else { return };
+            let workspace = ws.read(cx);
+            if workspace.picker.is_some() || crate::keymap_editor::capturing(cx).is_some() {
+                return;
+            }
+            let tab = workspace.active_tab().read(cx);
+            if !tab.focus.is_focused(window) || tab.renaming.is_some() {
                 return;
             }
             let Some((path, entry)) = tab.preview_target() else { return };
-            if crate::icons::category(&entry) == crate::icons::Category::Video
+            if delete && LOOK_FOLLOWED.lock().unwrap().as_ref() == Some(&path) {
+                // DirectLook often leaves focus in the list. Do not let the regular Delete binding
+                // act on the whole selection. The preview must agree on the target at key-up.
+                ws.update(cx, |this, _| { this.look_delete_press.get_or_insert(path); });
+                cx.stop_propagation();
+                return;
+            }
+            if let Some(by) = seek
+                && tab.selected.len() != 2
+                && crate::icons::category(&entry) == crate::icons::Category::Video
                 && (rf_player::can_open(&path) || rf_win::preview_host::is_playable(&path))
                 && LOOK_FOLLOWED.lock().unwrap().as_ref() == Some(&path)
             {
@@ -2869,6 +2883,7 @@ impl Workspace {
             if !window.is_window_active() {
                 // Key-up may be delivered to a different application after switching away.
                 this.parent_backspace.reset();
+                this.look_delete_press = None;
             }
             // (a drag picture left on the screen after a drag goes when rustyfiles comes to the front: issue 80)
             if window.is_window_active() {
@@ -2964,6 +2979,7 @@ impl Workspace {
             filter_arrow_used: false,
             filter_input,
             parent_backspace: ParentBackspace::default(),
+            look_delete_press: None,
             sidebar_open: prefs.sidebar_open,
             compact: None,
             sidebar_w: if prefs.windows_file_explorer_theme {
@@ -12575,7 +12591,14 @@ impl Render for Workspace {
             .id("workspace")
             // Release at the workspace level so navigation, redraws and focus changes
             // between the filter and list do not lose the press state.
-            .capture_key_up(cx.listener(|this, ev: &KeyUpEvent, _, _| this.parent_backspace.release(&ev.keystroke)))
+            .capture_key_up(cx.listener(|this, ev: &KeyUpEvent, window, cx| {
+                this.parent_backspace.release(&ev.keystroke);
+                if ev.keystroke.key == "delete" && let Some(path) = this.look_delete_press.take()
+                    && !ev.keystroke.modifiers.modified() && !ev.keystroke.modifiers.shift && this.active_tab().read(cx).focus.is_focused(window)
+                {
+                    crate::look::ipc::send(crate::look::ipc::Msg::DeleteIfShowing(path), false);
+                }
+            }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, _| {
                 if let Some(path) = this.place_press.moved(ev.position, ev.pressed_button) {
                     crate::ops::drag_paths_out(vec![path]);
