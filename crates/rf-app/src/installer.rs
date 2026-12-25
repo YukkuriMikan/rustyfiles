@@ -411,7 +411,7 @@ pub fn open_releases() {
 }
 
 /// Checks after startup, then every two hours while notifications are enabled.
-pub fn spawn_checks(cx: &mut gpui_kit::App, changed: impl Fn(&mut gpui_kit::App) + 'static) {
+pub fn spawn_checks(cx: &mut gpui::App, changed: impl Fn(&mut gpui::App) + 'static) {
     // test copies don't look for updates, unless they fake one (RUSTYFILES_FAKE_UPDATE)
     let fake = std::env::var_os("RUSTYFILES_FAKE_UPDATE").is_some();
     // the Store edition: the Store updates it, the checks below ask the Store (asked first, so that a test copy of the package says
@@ -448,7 +448,7 @@ pub fn spawn_checks(cx: &mut gpui_kit::App, changed: impl Fn(&mut gpui_kit::App)
 }
 
 /// Redraws the windows a few times a second while a release check runs.
-pub async fn redraw_while_busy(cx: &mut gpui_kit::AsyncApp) {
+pub async fn redraw_while_busy(cx: &mut gpui::AsyncApp) {
     cx.background_executor().timer(Duration::from_millis(50)).await;
     while busy() {
         cx.update(|cx| cx.refresh_windows());
@@ -505,7 +505,7 @@ pub fn donate_answered(s: &mut crate::settings::Settings, donated: bool) {
 
 /// Counted at each start of the app that opens a window (not for test copies or a dialog-only start). The very first start of a
 /// new install also asks whether folders open in rustyfiles (`ask_first_start`).
-pub fn count_start(cx: &mut gpui_kit::App) {
+pub fn count_start(cx: &mut gpui::App) {
     if std::env::var_os("RUSTYFILES_CONFIG_DIR").is_some() {
         return;
     }
@@ -536,7 +536,7 @@ fn window_counts_as_a_start(test_copy: bool, start_just_counted: bool) -> bool {
 /// for 30 and 40 starts ([`star_due`], [`donate_due`]), never came. That is nearly everyone since running in the background became
 /// the default (1.2.2): the strips were seen by far fewer people from then on. A window opening beside an open one is not a start,
 /// as a second tab never was.
-pub fn count_window_from_none(cx: &mut gpui_kit::App) {
+pub fn count_window_from_none(cx: &mut gpui::App) {
     let test_copy = std::env::var_os("RUSTYFILES_CONFIG_DIR").is_some();
     if !window_counts_as_a_start(test_copy, START_COUNTED.swap(false, std::sync::atomic::Ordering::Relaxed)) {
         return;
@@ -565,7 +565,7 @@ static FIRST_START_ASK: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 /// VirusTotal matched the 1.3.0 Setup with "Registry Persistence Mechanisms in Recycle Bin" and "Bypass UAC Using DelegateExecute",
 /// and Microsoft Defender's cloud named it Trojan:Win32/Malgent and removed it from people's downloads (issues 3698, 3746, 2422).
 /// The same registrations after a Yes in a window are the user's choice, and an automated run never gets there.
-pub fn ask_first_start(cx: &mut gpui_kit::App) {
+pub fn ask_first_start(cx: &mut gpui::App) {
     if !FIRST_START_ASK.swap(false, std::sync::atomic::Ordering::Relaxed) {
         return;
     }
@@ -601,7 +601,7 @@ fn first_start_message() -> String {
         base
     }
 }
-fn first_start_question(dialogs: bool, window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
+fn first_start_question(dialogs: bool, window: &mut gpui::Window, cx: &mut gpui::App) {
     use crate::prompt::{Button, Check, Kind};
     let tick = std::rc::Rc::new(std::cell::Cell::new(dialogs));
     let picked = tick.clone();

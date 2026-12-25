@@ -1691,12 +1691,40 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
                 || {
                     let font = font_face_to_font(font_face, &self.locale)
                         .ok_or_else(|| Error::new(DWRITE_E_NOFONT, "Failed to create font"))?;
-                    let font_id = match context.text_system.font_to_font_id.get(&font) {
-                        Some(&font_id) => font_id,
+                    let selected = match context.text_system.font_to_font_id.get(&font) {
+                        Some(&font_id) => Some(font_id),
                         None => context
                             .text_system
-                            .select_and_cache_font(context.components, &font)
-                            .ok_or_else(|| Error::new(DWRITE_E_NOFONT, "Failed to create font"))?,
+                            .select_and_cache_font(context.components, &font),
+                    };
+                    // The family name may name another file than the one DirectWrite shaped with: two
+                    // fonts installed under one name (an app's own copy of Cascadia Mono beside Windows'
+                    // one), whose glyph ids differ, so the run drew another font's glyphs in their place
+                    // (Arabic typed in inalterm, 2026-12-22). A face from another file is cached as itself.
+                    let same_file = |id: FontId| {
+                        let ours =
+                            FontFileKey::for_face(&context.text_system.fonts[id.0].font_face);
+                        ours.is_some() && ours == FontFileKey::for_face(font_face)
+                    };
+                    let font_id = match selected {
+                        Some(font_id) if same_file(font_id) => font_id,
+                        _ => {
+                            let features = DirectWriteState::generate_font_features(
+                                &context.components.factory,
+                                &FontFeatures::default(),
+                            )
+                            .map_err(|_| Error::new(DWRITE_E_NOFONT, "Failed to create font"))?;
+                            let info = FontInfo {
+                                font_family_h: HSTRING::from(font.family.as_ref()),
+                                face_info: font_face_info(font_face),
+                                font_face: font_face.clone(),
+                                features,
+                                fallbacks: None,
+                                font_collection: context.text_system.system_font_collection.clone(),
+                                autohint: OnceLock::new(),
+                            };
+                            context.text_system.cache_font_info(info, font_face_key)
+                        }
                     };
                     context
                         .text_system

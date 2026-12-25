@@ -304,6 +304,28 @@ mod tests {
     }
 
     #[test]
+    fn arabic_names_are_found_without_hamza() {
+        let root = tree("ar");
+        for f in ["d/أحمد.txt", "d/تقرير ٢٠٢٦.txt"] {
+            std::fs::write(root.join(f), b"x").unwrap();
+        }
+        assert_eq!(run(&root, "احمد", 100).0, vec!["أحمد.txt"]);
+        assert_eq!(run(&root, "تقرير 2026", 100).0, vec!["تقرير ٢٠٢٦.txt"]);
+        assert_eq!(run(&root, "اح*.txt", 100).0, vec!["أحمد.txt"]);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn persian_names_are_found_with_and_without_the_half_space() {
+        let root = tree("fa");
+        std::fs::write(root.join("d/می\u{200C}خواهم.txt"), b"x").unwrap();
+        for typed in ["میخواهم", "می\u{200C}خواهم", "می*م.txt"] {
+            assert_eq!(run(&root, typed, 100).0, vec!["می\u{200C}خواهم.txt"], "{typed}");
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn max_results_and_cancel() {
         let root = tree("max");
         let (n, st) = run(&root, "*.txt", 2);

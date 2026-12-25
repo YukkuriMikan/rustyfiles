@@ -11,7 +11,7 @@
 
 use std::path::PathBuf;
 
-use gpui_kit::*;
+use gpui::*;
 use rf_win::dock::ownpins::{self, Changed};
 use rf_win::dock::pinorder::Placed;
 use rf_win::dock::{DockApp, PinnedApp};
@@ -28,7 +28,7 @@ pub fn path() -> Option<PathBuf> {
 pub fn effective_pins() -> Vec<PinnedApp> {
     // the list the island showed last; it stays while the file cannot be read for a moment
     static LAST_OWN: std::sync::Mutex<Option<Vec<PinnedApp>>> = std::sync::Mutex::new(None);
-    let Some(p) = path() else { return rf_win::dock::pins::read_pins() };
+    let Some(p) = path() else { return taskbar_pins() };
     // (a pinned app that updated itself into a new version folder is followed there first, or it would drop off the island)
     ownpins::heal(&p);
     let mut last = LAST_OWN.lock().unwrap_or_else(|e| e.into_inner());
@@ -39,11 +39,29 @@ pub fn effective_pins() -> Vec<PinnedApp> {
         }
         ownpins::Effective::Unreadable => {
             log::warn!("dock: {} could not be read; the pins shown before stay", p.display());
-            last.clone().unwrap_or_else(rf_win::dock::pins::read_pins)
+            last.clone().unwrap_or_else(taskbar_pins)
         }
         ownpins::Effective::Taskbar => {
             *last = None;
-            rf_win::dock::pins::read_pins()
+            taskbar_pins()
+        }
+    }
+}
+
+/// The Windows taskbar's pins, or the ones read last when the shell thread gave no answer in time. "No answer" was taken for "no
+/// pins": the island dropped every app that was not running and kept only the running ones, until the dock was switched off and on
+/// (a tester, with the merged glass bar: "around 20 icons ... reduced to 5-6, only the running ones").
+fn taskbar_pins() -> Vec<PinnedApp> {
+    static LAST: std::sync::Mutex<Option<Vec<PinnedApp>>> = std::sync::Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    match rf_win::dock::pins::read_pins_checked() {
+        Some(pins) => {
+            *last = Some(pins.clone());
+            pins
+        }
+        None => {
+            log::warn!("dock: the taskbar's pins could not be read in time; the pins shown before stay");
+            last.clone().unwrap_or_default()
         }
     }
 }
@@ -122,30 +140,44 @@ pub fn set_order(placed: Vec<Placed>, before: Vec<String>, cx: &mut App) {
     .detach();
 }
 
-/// Whether an app of the Start panel is on the dock (the middle island's effective pins or the left island's launchers).
-/// Blocks (disk, the shell): a worker thread.
-pub fn is_start_app_pinned(app: &rf_win::apps::App) -> bool {
+/// Returns `(can_pin, is_pinned)` for an app of the Start panel on the dock (the middle island's effective pins or the left island's
+/// launchers). Blocks (disk, the shell): a worker thread.
+pub fn start_app_dock_state(app: &rf_win::apps::App) -> (bool, bool) {
     use rf_win::dock::startdrag;
     let shortcut = startdrag::shortcut_of(app);
-    let Some(pin) = startdrag::dock_pin_of(app, shortcut.as_deref()) else { return false };
+    let Some(pin) = startdrag::dock_pin_of(app, shortcut.as_deref()) else { return (false, false) };
     let pins = effective_pins();
     let left = left_launchers();
-    startdrag::on_dock_lists(&pins, &left, &pin)
+    (true, startdrag::on_dock_lists(&pins, &left, &pin))
 }
 
 /// An app of the Start panel was dropped on the dock: it is added to the END of the dock's own list (a drop at a chosen place among the
 /// icons is not built), unless it is on it already, which is not said. On a worker thread; the island reads the list when it is written.
 pub fn pin_start_app(app: rf_win::apps::App, cx: &mut App) {
+    pin_start_app_then(app, cx, |_, _| {});
+}
+
+/// Same as [`pin_start_app`], invoking `on_done(pinned, cx)` once the write finishes so callers only report success when the pin was
+/// actually added.
+pub fn pin_start_app_then(app: rf_win::apps::App, cx: &mut App, on_done: impl FnOnce(bool, &mut App) + 'static) {
     cx.spawn(async move |cx| {
         let done = cx.background_executor().spawn(async move { apply_start_app(&app) }).await;
-        match done {
+        let pinned = match done {
             Ok(Changed::Written) => {
                 log::info!("dock: an app of the Start panel was added to the dock's own pin list");
                 cx.update(reload_islands);
+                true
             }
-            Ok(Changed::Same) => log::info!("dock: the app dropped on the dock is on the pin list already, or cannot be started again"),
-            Err(e) => log::warn!("dock: cannot add the dropped app to the pin list: {e:?}"),
-        }
+            Ok(Changed::Same) => {
+                log::info!("dock: the app dropped on the dock is on the pin list already, or cannot be started again");
+                false
+            }
+            Err(e) => {
+                log::warn!("dock: cannot add the dropped app to the pin list: {e:?}");
+                false
+            }
+        };
+        let _ = cx.update(|cx| on_done(pinned, cx));
     })
     .detach();
 }
@@ -240,7 +272,7 @@ pub fn pin_left_start_app(app: rf_win::apps::App, cx: &mut App) {
     .detach();
 }
 
-fn left_done(done: Result<Changed, ownpins::ChangeError>, cx: &mut gpui_kit::AsyncApp) {
+fn left_done(done: Result<Changed, ownpins::ChangeError>, cx: &mut gpui::AsyncApp) {
     match done {
         Ok(Changed::Written) => {
             log::info!("dock: the left island got a launcher of its own");
@@ -362,8 +394,8 @@ fn apply_desktop_path(path: &std::path::Path, is_dir: bool, name: String) -> Res
     }
 }
 
-/// The pin a shortcut (`.lnk`), a program (`.exe`) or a folder makes; `None` for any other file. A shortcut is copied into the dock's
-/// own folder here.
+/// The pin a shortcut (`.lnk` or `.url`), a program (`.exe`) or a folder makes; `None` for any other file. A shortcut is copied into
+/// the dock's own folder here.
 fn desktop_path_pin(path: &std::path::Path, is_dir: bool, name: String) -> Result<Option<ownpins::OwnPin>, ownpins::ChangeError> {
     use ownpins::{IconRec, LaunchRec, OwnPin};
     if is_dir {
@@ -390,6 +422,18 @@ fn desktop_path_pin(path: &std::path::Path, is_dir: bool, name: String) -> Resul
             icon: IconRec::File { path: target },
         };
         return Ok(Some(pin));
+    }
+    if ext == "url" {
+        let Some(parsed) = rf_win::dock::pins::pinned_from_shortcut(path, &name) else {
+            return Ok(None);
+        };
+        let Some(cfg_path) = self::path() else { return Err(ownpins::ChangeError::Disk("no config folder".into())) };
+        let copies = cfg_path.parent().map(|d| d.join(COPIES));
+        let pinned = match copies.as_deref() {
+            Some(dir) => rf_win::dock::startdrag::localized(parsed, dir),
+            None => parsed,
+        };
+        return Ok(Some(OwnPin::from_pinned(&pinned)));
     }
     if ext == "exe" {
         let pin = OwnPin {
@@ -472,41 +516,57 @@ fn retry_attempts<T>(attempts: usize, mut attempt: impl FnMut() -> Option<T>, mu
 
 /// The taskbar's pins for the seeding, `None` when the read cannot be believed: the shell did not answer, or it answered "no pins" while
 /// the pin folder could not be listed or held shortcuts that could not be read (an empty answer like that would make an empty list the
-/// dock's list for good).
+/// dock's list for good). Shortcuts that still cannot be read when the folder is looked at again a second later are broken: they are
+/// left out and the answer is believed.
 fn read_taskbar_for_seed() -> Option<Vec<PinnedApp>> {
     use rf_win::dock::pins;
-    // (each outcome leaves a line: issue 1336, a Dock that began with only the Recycle Bin and Downloads left nothing in the log to
-    // tell why; issue 3459, a single 15 s STA timeout left dock-pins.json unseeded until the user pinned again, so retry briefly)
-    let Some(reports) = retry_attempts(
-        SEED_ATTEMPTS,
-        || rf_win::sta::call(std::time::Duration::from_secs(15), || pins::inspect_pins(&pins::RealDisk)),
-        |attempt| {
-            log::warn!("dock: the shell did not answer with the taskbar's pins in time (attempt {attempt}/{SEED_ATTEMPTS}); retrying");
-            std::thread::sleep(SEED_RETRY_PAUSE);
-        },
-    ) else {
-        log::warn!("dock: the shell did not answer with the taskbar's pins in time; nothing is seeded now");
-        return None;
-    };
-    let apps: Vec<PinnedApp> = reports.iter().filter_map(|r| r.app.clone()).collect();
-    if !apps.is_empty() {
-        log::info!("dock: {} of the taskbar's {} pins are copied to the Dock", apps.len(), reports.len());
-        return Some(apps);
-    }
-    let listed = match pins::pin_folder() {
-        Some(dir) => match std::fs::read_dir(&dir) {
-            Ok(_) => true,
-            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
-        },
-        None => false,
-    };
-    let unreadable = reports.iter().filter(|r| r.facts.is_none()).count();
-    if ownpins::empty_read_is_believable(listed, unreadable) {
-        log::info!("dock: the taskbar has no pins that are apps ({} entries, folder listed: {listed}); the Dock begins with its places only", reports.len());
-        Some(apps)
-    } else {
-        log::warn!("dock: the taskbar's pins came back empty but could not be read properly (folder listed: {listed}, unreadable shortcuts: {unreadable}); nothing is seeded");
-        None
+    // the shortcuts that could not be read at the look before, when there was one
+    let mut unreadable_before: Option<Vec<String>> = None;
+    loop {
+        // (each outcome leaves a line: issue 1336, a Dock that began with only the Recycle Bin and Downloads left nothing in the log to
+        // tell why; issue 3459, a single 15 s STA timeout left dock-pins.json unseeded until the user pinned again, so retry briefly)
+        let Some(reports) = retry_attempts(
+            SEED_ATTEMPTS,
+            || rf_win::sta::call(std::time::Duration::from_secs(15), || pins::inspect_pins(&pins::RealDisk)),
+            |attempt| {
+                log::warn!("dock: the shell did not answer with the taskbar's pins in time (attempt {attempt}/{SEED_ATTEMPTS}); retrying");
+                std::thread::sleep(SEED_RETRY_PAUSE);
+            },
+        ) else {
+            log::warn!("dock: the shell did not answer with the taskbar's pins in time; nothing is seeded now");
+            return None;
+        };
+        let apps: Vec<PinnedApp> = reports.iter().filter_map(|r| r.app.clone()).collect();
+        if !apps.is_empty() {
+            log::info!("dock: {} of the taskbar's {} pins are copied to the Dock", apps.len(), reports.len());
+            return Some(apps);
+        }
+        let listed = match pins::pin_folder() {
+            Some(dir) => match std::fs::read_dir(&dir) {
+                Ok(_) => true,
+                Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+            },
+            None => false,
+        };
+        let unreadable: Vec<String> = reports.iter().filter(|r| r.unreadable()).map(|r| r.file.clone()).collect();
+        if ownpins::empty_read_is_believable(listed, unreadable.len()) {
+            log::info!("dock: the taskbar has no pins that are apps ({} entries, folder listed: {listed}); the Dock begins with its places only", reports.len());
+            return Some(apps);
+        }
+        // (a shortcut that still cannot be read a moment later is broken, not held: it is left out, as it is beside other pins. Without
+        // this one broken shortcut and no other pin made every "Pin to the dock" fail for good - Discord, 1.3.4-beta.3)
+        if listed && let Some(before) = &unreadable_before {
+            if ownpins::unreadable_lasts(before, &unreadable) {
+                log::warn!("dock: {} of the taskbar's shortcuts cannot be read twice in a row ({}); they are left out and the Dock begins with its places only", unreadable.len(), unreadable.join(", "));
+                return Some(apps);
+            }
+        }
+        if !listed || unreadable_before.is_some() {
+            log::warn!("dock: the taskbar's pins came back empty but could not be read properly (folder listed: {listed}, unreadable shortcuts: {}); nothing is seeded", unreadable.len());
+            return None;
+        }
+        unreadable_before = Some(unreadable);
+        std::thread::sleep(SEED_RETRY_PAUSE);
     }
 }
 

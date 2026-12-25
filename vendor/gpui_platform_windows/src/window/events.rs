@@ -2117,6 +2117,7 @@ impl WindowsWindowInner {
         // shows stutter from the interface thread's own work too.
         let frame_start = crate::frame_log::enabled().then(std::time::Instant::now);
         request_frame(RequestFrameOptions {
+            bypass_inactive_throttling: false,
             require_presentation: false,
             force_render,
             signal_at,
