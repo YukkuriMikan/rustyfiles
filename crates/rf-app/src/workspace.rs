@@ -932,7 +932,7 @@ pub struct Workspace {
     filter_arrow_used: bool,
     filter_input: Entity<InputState>,
     parent_backspace: ParentBackspace,
-    look_delete_press: Option<PathBuf>,
+    list_delete_down: bool,
     sidebar_open: bool,
     sidebar_w: f32,
     sidebar_width_explorer_mode: bool,
@@ -1694,20 +1694,94 @@ fn look_delete_target(
 
 // Dismissing a confirmation (including Escape), rejecting a stale request and failing the
 // operation all return the existing preview to its normal state without changing its file.
-struct LookDeleteReply(Option<crate::look::ipc::Msg>);
+struct LookDeleteReply {
+    message: Option<crate::look::ipc::Msg>,
+    queued: Option<futures::channel::oneshot::Sender<crate::look::ipc::Msg>>,
+}
+
+impl LookDeleteReply {
+    fn new(path: &Path) -> Self {
+        Self { message: Some(crate::look::ipc::Msg::AfterDelete(path.to_owned(), None)), queued: None }
+    }
+}
 
 impl Drop for LookDeleteReply {
     fn drop(&mut self) {
-        if let Some(message) = self.0.take() {
-            crate::look::ipc::send(message, false);
+        if let Some(message) = self.message.take() {
+            if let Some(tx) = self.queued.take() {
+                let _ = tx.send(message);
+            } else {
+                crate::look::ipc::send(message, false);
+            }
         }
     }
 }
 
-fn delete_from_quick_look(request: PathBuf, cx: &mut App) {
+// The list already resolved its full selection. DirectLook can release a video and follow
+// the result, but cannot replace the list's targets with its own or issue another delete.
+pub(crate) fn follow_list_delete(v: &mut FolderView, paths: &[PathBuf], cx: &mut Context<FolderView>) -> Option<crate::status_center::OnDone> {
+    use crate::look::ipc::{Msg, app_name};
+    if !crate::folder_view::QUICK_LOOK_OPEN.load(std::sync::atomic::Ordering::Relaxed) || v.deleting_preview.upgrade().is_some() {
+        return None;
+    }
+    let path = LOOK_FOLLOWED.lock().unwrap().clone()?;
+    if !paths.contains(&path) || v.preview_target()?.0 != path {
+        return None;
+    }
+    let row = v.preview_row(&path)?;
+    let mut reply = LookDeleteReply::new(&path);
+    let (tx, rx) = futures::channel::oneshot::channel::<Msg>();
+    reply.queued = Some(tx);
+    let prepare = Msg::PrepareDelete(path.clone());
+    // Serialize the two notifications even when the operation finishes immediately.
+    cx.background_spawn(async move {
+        let instance = app_name();
+        if rf_win::single_instance::send_to(&instance, &prepare.encode()) && let Ok(result) = rx.await {
+            let _ = rf_win::single_instance::send_to(&instance, &result.encode());
+        }
+    }).detach();
+    Some(preview_delete_completion(v, path, row, paths, reply, cx))
+}
+
+fn preview_delete_completion(
+    v: &mut FolderView, path: PathBuf, row: usize, paths: &[PathBuf],
+    mut reply: LookDeleteReply, cx: &mut Context<FolderView>,
+) -> crate::status_center::OnDone {
     use crate::look::ipc::Msg;
     use std::sync::atomic::Ordering;
-    let mut reply = LookDeleteReply(Some(Msg::AfterDelete(request.clone(), None)));
+    let successor = v.preview_successor(row, paths);
+    let location = v.location().clone();
+    let owner = cx.entity().downgrade();
+    let request = std::rc::Rc::new(path);
+    v.deleting_preview = std::rc::Rc::downgrade(&request);
+    Box::new(move |ok, cx| {
+        if !ok || !crate::folder_view::QUICK_LOOK_OPEN.load(Ordering::Relaxed)
+            || LOOK_FOLLOWED.lock().unwrap().as_ref() != Some(request.as_ref())
+        {
+            return;
+        }
+        let Some(owner) = owner.upgrade() else { return };
+        let v = owner.read(cx);
+        if v.location() != &location || v.renaming.is_some() || v.loading
+            || !v.deleting_preview.ptr_eq(&std::rc::Rc::downgrade(&request))
+        {
+            return;
+        }
+        let next = successor.and_then(|p| owner.update(cx, |v, cx| v.select_preview_successor(p, cx)));
+        *LOOK_FOLLOWED.lock().unwrap() = next.clone();
+        reply.message = Some(if next.is_some() {
+            Msg::AfterDelete((*request).clone(), next)
+        } else {
+            crate::folder_view::QUICK_LOOK_OPEN.store(false, Ordering::Relaxed);
+            Msg::CloseIfShowing((*request).clone())
+        });
+        drop(reply);
+    })
+}
+
+fn delete_from_quick_look(request: PathBuf, cx: &mut App) {
+    use std::sync::atomic::Ordering;
+    let reply = LookDeleteReply::new(&request);
     if !crate::folder_view::QUICK_LOOK_OPEN.load(Ordering::Relaxed) {
         return;
     }
@@ -1731,33 +1805,7 @@ fn delete_from_quick_look(request: PathBuf, cx: &mut App) {
             }
             view.update(cx, |v, cx| {
                 let Some(row) = v.preview_row(&target) else { return };
-                let location = v.location().clone();
-                let owner = cx.entity().downgrade();
-                let request = std::rc::Rc::new(request);
-                v.deleting_preview = std::rc::Rc::downgrade(&request);
-                let done: crate::status_center::OnDone = Box::new(move |ok, cx| {
-                    if !ok || !crate::folder_view::QUICK_LOOK_OPEN.load(Ordering::Relaxed)
-                        || LOOK_FOLLOWED.lock().unwrap().as_ref() != Some(request.as_ref())
-                    {
-                        return;
-                    }
-                    let Some(owner) = owner.upgrade() else { return };
-                    let v = owner.read(cx);
-                    if v.location() != &location || v.renaming.is_some() || v.loading
-                        || !v.deleting_preview.ptr_eq(&std::rc::Rc::downgrade(&request))
-                    {
-                        return;
-                    }
-                    let next = owner.update(cx, |v, cx| v.select_after_preview_delete(&request, row, cx));
-                    *LOOK_FOLLOWED.lock().unwrap() = next.clone();
-                    reply.0 = Some(if next.is_some() {
-                        Msg::AfterDelete((*request).clone(), next)
-                    } else {
-                        crate::folder_view::QUICK_LOOK_OPEN.store(false, Ordering::Relaxed);
-                        Msg::CloseIfShowing((*request).clone())
-                    });
-                    drop(reply);
-                });
+                let done = preview_delete_completion(v, request, row, std::slice::from_ref(&target), reply, cx);
                 v.delete_paths_then(vec![target], false, Some(done), window, cx);
             });
         });
@@ -2705,31 +2753,34 @@ impl Workspace {
                 return;
             }
             let key = &ev.keystroke;
-            let delete = key.key == "delete" && !key.modifiers.modified() && !key.modifiers.shift;
-            let seek = crate::look::viewers::video::seek_seconds(&key.key, &key.modifiers);
-            if !delete && seek.is_none() {
+            if key.key == "delete" && !key.modifiers.modified() && !key.modifiers.shift {
+                // Leave the first press to the list's DeleteItems binding. Auto-repeat must not
+                // delete the survivor selected after the preview advances.
+                if let Some(ws) = ws.upgrade() {
+                    ws.update(cx, |this, cx| {
+                        let tab = this.active_tab().read(cx);
+                        if tab.focus.is_focused(window) && tab.renaming.is_none() {
+                            if this.list_delete_down || tab.deleting_preview.upgrade().is_some() {
+                                cx.stop_propagation();
+                            }
+                            this.list_delete_down = true;
+                        }
+                    });
+                }
                 return;
             }
+            let Some(by) = crate::look::viewers::video::seek_seconds(&key.key, &key.modifiers) else { return };
             let Some(ws) = ws.upgrade() else { return };
-            let workspace = ws.read(cx);
-            if workspace.picker.is_some() || crate::keymap_editor::capturing(cx).is_some() {
+            let ws = ws.read(cx);
+            if ws.picker.is_some() || crate::keymap_editor::capturing(cx).is_some() {
                 return;
             }
-            let tab = workspace.active_tab().read(cx);
-            if !tab.focus.is_focused(window) || tab.renaming.is_some() {
+            let tab = ws.active_tab().read(cx);
+            if !tab.focus.is_focused(window) || tab.renaming.is_some() || tab.selected.len() == 2 {
                 return;
             }
             let Some((path, entry)) = tab.preview_target() else { return };
-            if delete && LOOK_FOLLOWED.lock().unwrap().as_ref() == Some(&path) {
-                // DirectLook often leaves focus in the list. Do not let the regular Delete binding
-                // act on the whole selection. The preview must agree on the target at key-up.
-                ws.update(cx, |this, _| { this.look_delete_press.get_or_insert(path); });
-                cx.stop_propagation();
-                return;
-            }
-            if let Some(by) = seek
-                && tab.selected.len() != 2
-                && crate::icons::category(&entry) == crate::icons::Category::Video
+            if crate::icons::category(&entry) == crate::icons::Category::Video
                 && (rf_player::can_open(&path) || rf_win::preview_host::is_playable(&path))
                 && LOOK_FOLLOWED.lock().unwrap().as_ref() == Some(&path)
             {
@@ -2921,7 +2972,7 @@ impl Workspace {
             if !window.is_window_active() {
                 // Key-up may be delivered to a different application after switching away.
                 this.parent_backspace.reset();
-                this.look_delete_press = None;
+                this.list_delete_down = false;
             }
             // (a drag picture left on the screen after a drag goes when rustyfiles comes to the front: issue 80)
             if window.is_window_active() {
@@ -3017,7 +3068,7 @@ impl Workspace {
             filter_arrow_used: false,
             filter_input,
             parent_backspace: ParentBackspace::default(),
-            look_delete_press: None,
+            list_delete_down: false,
             sidebar_open: prefs.sidebar_open,
             compact: None,
             sidebar_w: if prefs.windows_file_explorer_theme {
@@ -12633,12 +12684,10 @@ impl Render for Workspace {
             .id("workspace")
             // Release at the workspace level so navigation, redraws and focus changes
             // between the filter and list do not lose the press state.
-            .capture_key_up(cx.listener(|this, ev: &KeyUpEvent, window, cx| {
+            .capture_key_up(cx.listener(|this, ev: &KeyUpEvent, _, _| {
                 this.parent_backspace.release(&ev.keystroke);
-                if ev.keystroke.key == "delete" && let Some(path) = this.look_delete_press.take()
-                    && !ev.keystroke.modifiers.modified() && !ev.keystroke.modifiers.shift && this.active_tab().read(cx).focus.is_focused(window)
-                {
-                    crate::look::ipc::send(crate::look::ipc::Msg::DeleteIfShowing(path), false);
+                if ev.keystroke.key == "delete" {
+                    this.list_delete_down = false;
                 }
             }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, _| {

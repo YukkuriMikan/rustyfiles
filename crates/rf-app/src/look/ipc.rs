@@ -33,8 +33,8 @@ pub enum Msg {
     Follow(PathBuf),
     /// Only seek if the preview is still displaying this file when the message arrives.
     SeekVideo(PathBuf, i8),
-    /// The file list still has keyboard focus. Ask the preview to validate the displayed item.
-    DeleteIfShowing(PathBuf),
+    /// The file list owns this deletion. Only release the viewer and yield to its confirmation.
+    PrepareDelete(PathBuf),
     /// Complete only the outstanding deletion of this path. No replacement means cancellation or failure.
     AfterDelete(PathBuf, Option<PathBuf>),
     /// Close the last preview without closing a newer one.
@@ -69,7 +69,7 @@ impl Msg {
             Msg::SeekVideo(p, by) => format!("{PREFIX}seek-video|{by}|{}", p.display()),
             // (U+001F, which no Windows path holds, parts the two)
             Msg::Compare(a, b) => format!("{PREFIX}compare|{}{PAIR}{}", a.display(), b.display()),
-            Msg::DeleteIfShowing(p) => format!("{PREFIX}delete-if|{}", p.display()),
+            Msg::PrepareDelete(p) => format!("{PREFIX}prepare-delete|{}", p.display()),
             Msg::AfterDelete(p, next) => format!("{PREFIX}after-delete|{}{PAIR}{}", p.display(), next.as_deref().map(|p| p.to_string_lossy()).unwrap_or_default()),
             Msg::CloseIfShowing(p) => format!("{PREFIX}close-if|{}", p.display()),
             Msg::Close => format!("{PREFIX}close"),
@@ -114,7 +114,7 @@ impl Msg {
                 let (a, b) = arg.split_once(PAIR)?;
                 Msg::Compare(PathBuf::from(a), PathBuf::from(b))
             }
-            "delete-if" if !arg.is_empty() => Msg::DeleteIfShowing(PathBuf::from(arg)),
+            "prepare-delete" if !arg.is_empty() => Msg::PrepareDelete(PathBuf::from(arg)),
             "after-delete" => {
                 let (old, next) = arg.split_once(PAIR)?;
                 if old.is_empty() || next.contains(PAIR) { return None; }
@@ -274,7 +274,7 @@ mod tests {
             Msg::Follow(p.clone()),
             Msg::SeekVideo(p.clone(), -60),
             Msg::SeekVideo(p.clone(), 1),
-            Msg::DeleteIfShowing(p.clone()),
+            Msg::PrepareDelete(p.clone()),
             Msg::AfterDelete(p.clone(), None),
             Msg::AfterDelete(p.clone(), Some(PathBuf::from(r"Z:\次の写真.png"))),
             Msg::CloseIfShowing(p.clone()),
@@ -306,6 +306,15 @@ mod tests {
             assert_eq!(msg.encode(), format!("{}{wire}", super::TO_APP_PREFIX));
             assert_eq!(ToApp::decode(&msg.encode()), Some(ToApp::Step(arrow)));
         }
+    }
+
+    #[test]
+    fn file_list_can_only_request_preview_preparation() {
+        let path = PathBuf::from(r"D:\files\picture.png");
+        let prepare = Msg::PrepareDelete(path.clone()).encode();
+        assert_eq!(ToApp::decode(&prepare), None);
+        assert_eq!(Msg::decode(&ToApp::Delete(path).encode()), None);
+        assert_eq!(Msg::decode(&format!("{}delete-if|file", super::PREFIX)), None);
     }
 
     #[test]

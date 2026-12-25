@@ -369,24 +369,37 @@ impl LookWindow {
         v
     }
 
-    pub(crate) fn deleting(&self, path: &std::path::Path) -> bool {
-        self.delete_focus.is_some() && self.path == path && self.other.is_none()
+    fn displays(&self, path: &std::path::Path) -> bool {
+        self.path == path || self.other.as_deref() == Some(path)
     }
 
-    pub(crate) fn delete_preview(&mut self, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
-        if self.path != path || self.delete_focus.is_some() || self.pinned || self.other.is_some() || self.more_open
-            || crate::prompt::current(window, cx).is_some()
-            || !path.to_str().is_some_and(|s| !s.is_empty() && !s.contains(['\n', '\r', '\0']))
-        {
-            return;
+    pub(crate) fn deleting(&self, path: &std::path::Path) -> bool {
+        self.delete_focus.is_some() && self.displays(path)
+    }
+
+    pub(crate) fn prepare_delete(&mut self, path: &std::path::Path, focused: bool) -> bool {
+        if !self.displays(path) || self.delete_focus.is_some() || self.pinned {
+            return false;
         }
         // Allow the owner's confirmation to cover this window without destroying its geometry or keyboard focus.
-        self.delete_focus = Some(window.is_window_active());
+        self.delete_focus = Some(focused);
         if self.topmost {
             rf_win::look::win::set_topmost(self.hwnd, false);
         }
         if self.viewer.name() == "video" {
             self.viewer.cleanup();
+        }
+        true
+    }
+
+    // Only a real key press in this preview can request a single-file deletion. A message
+    // from the list must never reissue its Delete or change the set of selected paths.
+    fn delete_preview(&mut self, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
+        if self.other.is_some() || self.more_open || crate::prompt::current(window, cx).is_some()
+            || !path.to_str().is_some_and(|s| !s.is_empty() && !s.contains(['\n', '\r', '\0']))
+            || !self.prepare_delete(path, window.is_window_active())
+        {
+            return;
         }
         rf_win::look::win::allow_any_foreground();
         let path = self.path.clone();

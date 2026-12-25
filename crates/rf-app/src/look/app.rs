@@ -155,8 +155,8 @@ fn handle(msg: Msg, cx: &mut App) {
                 }
             });
         }
-        Msg::DeleteIfShowing(path) => {
-            LookManager::with_active(cx, |v, window, cx| v.delete_preview(&path, window, cx));
+        Msg::PrepareDelete(path) => {
+            LookManager::with_active(cx, |v, _, _| v.prepare_delete(&path, false));
         }
         Msg::AfterDelete(path, next) => {
             LookManager::with_active(cx, |v, window, cx| v.finish_delete(&path, next, window, cx));

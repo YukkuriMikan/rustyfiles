@@ -6022,24 +6022,33 @@ impl FolderView {
         })
     }
 
-    pub(crate) fn select_after_preview_delete(&mut self, path: &Path, row: usize, cx: &mut Context<Self>) -> Option<PathBuf> {
-        let removed = self.preview_row(path);
-        let gap = removed.unwrap_or(row);
+    // Snapshot a path, not a row number: a watcher may remove any subset of the batch
+    // before the operation completes. Never preview another file scheduled for deletion.
+    pub(crate) fn preview_successor(&self, row: usize, paths: &[PathBuf]) -> Option<PathBuf> {
+        let deleting: HashSet<&Path> = paths.iter().map(|path| path.as_path()).collect();
+        if matches!(self.location(), Location::Home) {
+            let items = &self.home_groups.iter().find(|g| g.kind == 5)?.items;
+            let i = next_preview_row(items.len(), row, |i| !items[i].1 && !deleting.contains(items[i].0.as_path()))?;
+            return Some(items[i].0.clone());
+        }
+        let i = next_preview_row(self.visible.len(), row, |i| {
+            let ei = self.visible[i];
+            !self.entry(ei).is_dir() && self.path_of(ei).is_some_and(|p| !deleting.contains(p.as_path()))
+        })?;
+        self.path_of(self.visible[i])
+    }
+
+    pub(crate) fn select_preview_successor(&mut self, next: PathBuf, cx: &mut Context<Self>) -> Option<PathBuf> {
+        let i = self.preview_row(&next)?;
         if matches!(self.location(), Location::Home) {
             let group = self.home_groups.iter().position(|g| g.kind == 5)?;
-            let items = &self.home_groups[group].items;
-            let i = next_preview_row(items.len(), gap, |i| !items[i].1 && items[i].0 != path)?;
             self.recent_selected.clear();
             self.home_select((group, i), cx);
-            return self.home_selected.clone();
+        } else {
+            self.select_only(i);
+            self.reveal_item(i);
+            cx.notify();
         }
-        let i = next_preview_row(self.visible.len(), gap, |i| {
-            Some(i) != removed && !self.entry(self.visible[i]).is_dir()
-        })?;
-        let next = self.path_of(self.visible[i])?;
-        self.select_only(i);
-        self.reveal_item(i);
-        cx.notify();
         Some(next)
     }
 
@@ -15394,6 +15403,7 @@ mod extend_selection_tests {
         for (before, after, gap, expected) in [
             ("cX/a", "c/a", 1, Some(b'a')), ("c/X", "c/", 2, Some(b'c')),
             ("Xa", "a", 0, Some(b'a')), ("/X/", "//", 1, None), ("X", "", 0, None),
+            ("aXXX/d", "a/d", 2, Some(b'd')), ("abXXX", "ab", 3, Some(b'b')), ("XXX", "", 1, None),
         ] {
             assert_eq!(next(before, gap), expected);
             assert_eq!(next(after, gap), expected);

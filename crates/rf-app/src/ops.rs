@@ -1182,7 +1182,12 @@ impl FolderView {
             (rf_core::Location::DiskUsage(_), Some(dv)) => dv.read(cx).selected_path().into_iter().collect(),
             _ => self.selection_paths(),
         };
-        self.delete_paths(paths, permanent, window, cx);
+        let after = if !permanent && self.focus.is_focused(window) {
+            crate::workspace::follow_list_delete(self, &paths, cx)
+        } else {
+            None
+        };
+        self.delete_paths_then(paths, permanent, after, window, cx);
     }
 
     /// Deletes `paths` the way the selection is deleted (the same question first, the same Status Center work). The sidebar's
