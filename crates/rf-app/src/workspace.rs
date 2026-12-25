@@ -1680,6 +1680,51 @@ fn look_owner_index(showing: Option<&std::path::Path>, targets: &[Option<PathBuf
     targets.iter().position(|t| t.as_deref() == Some(showing))
 }
 
+// Delete must never fall back to the newest window, or to the path supplied over IPC.
+// The item may have changed between the key press and the main UI receiving it.
+fn look_delete_target(
+    request: &Path, followed: Option<&Path>, current: Option<&Path>, selected: impl FnOnce() -> Vec<PathBuf>,
+) -> Option<PathBuf> {
+    if followed != Some(request) || current != Some(request) {
+        return None;
+    }
+    selected().into_iter().find(|p| p == request)
+}
+
+fn delete_from_quick_look(request: PathBuf, cx: &mut App) {
+    use std::sync::atomic::Ordering;
+    if !crate::folder_view::QUICK_LOOK_OPEN.load(Ordering::Relaxed) {
+        return;
+    }
+    let followed = LOOK_FOLLOWED.lock().unwrap().clone();
+    for (handle, ws) in open_workspaces(cx).into_iter().rev() {
+        let Some(ws) = ws.upgrade() else { continue };
+        let ws = ws.read(cx);
+        if ws.picker().is_some() || ws.dialog.is_some() || ws.bulk.is_some() {
+            continue;
+        }
+        let view = ws.active_view();
+        let tab = view.read(cx);
+        if tab.loading || tab.renaming.is_some() {
+            continue;
+        }
+        let Some((path, _)) = tab.preview_target() else { continue };
+        let Some(target) = look_delete_target(&request, followed.as_deref(), Some(&path), || tab.selection_paths()) else { continue };
+        let _ = handle.update(cx, |_, window, cx| {
+            if crate::prompt::current(window, cx).is_some() || crate::conflict_dialog::current(window, cx).is_some() {
+                return;
+            }
+            // A topmost preview can cover the confirmation or keep the file open.
+            crate::folder_view::QUICK_LOOK_OPEN.store(false, Ordering::Relaxed);
+            *LOOK_FOLLOWED.lock().unwrap() = None;
+            crate::look::ipc::send(crate::look::ipc::Msg::CloseIfShowing(request), false);
+            window.activate_window();
+            view.update(cx, |v, cx| v.delete_paths(vec![target], false, window, cx));
+        });
+        return;
+    }
+}
+
 /// DirectLook asked for the next or the previous item (an arrow key in its window): the list it shows the picture of moves its
 /// selection by one and DirectLook is sent the item now selected. Only while DirectLook was opened from our list.
 fn step_quick_look(forward: bool, cx: &mut App) {
@@ -2082,6 +2127,10 @@ pub fn route_ipc_shown(msg: String, cx: &mut App) -> bool {
             crate::folder_view::QUICK_LOOK_OPEN.store(false, std::sync::atomic::Ordering::Relaxed);
             *LOOK_FOLLOWED.lock().unwrap() = None;
             crate::quick_search::preview_closed(cx);
+            return true;
+        }
+        Some(crate::look::ipc::ToApp::Delete(path)) => {
+            delete_from_quick_look(path, cx);
             return true;
         }
         Some(crate::look::ipc::ToApp::Step(forward)) => {
@@ -13056,6 +13105,20 @@ mod tests {
         assert_eq!(look_pair(&[(a.clone(), false), (c.clone(), true)], none), None);
         // an item inside an archive has no path to open
         assert_eq!(look_pair(&[(a.clone(), false), (b.clone(), false)], |p: &Path| p == b.as_path()), None);
+    }
+
+    #[test]
+    fn directlook_delete_requires_the_same_preview_and_a_current_selection() {
+        use super::look_delete_target;
+        let a = Path::new(r"Z:\one\example.png");
+        let b = Path::new(r"Z:\two\example.png");
+        let selected = || vec![b.to_owned(), a.to_owned()];
+        assert_eq!(look_delete_target(a, Some(a), Some(a), selected), Some(a.to_owned()));
+        assert_eq!(look_delete_target(a, Some(a), Some(a), || vec![b.to_owned()]), None);
+        for stale in [None, Some(b)] {
+            assert_eq!(look_delete_target(a, stale, Some(a), selected), None);
+            assert_eq!(look_delete_target(a, Some(a), stale, selected), None);
+        }
     }
 
     #[test]

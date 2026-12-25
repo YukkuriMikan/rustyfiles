@@ -33,6 +33,8 @@ pub enum Msg {
     Follow(PathBuf),
     /// Only seek if the preview is still displaying this file when the message arrives.
     SeekVideo(PathBuf, i8),
+    /// Release the preview accepted for deletion without closing a newer one.
+    CloseIfShowing(PathBuf),
     /// Two files side by side (Space on two selected files): left, right.
     Compare(PathBuf, PathBuf),
     Close,
@@ -63,6 +65,7 @@ impl Msg {
             Msg::SeekVideo(p, by) => format!("{PREFIX}seek-video|{by}|{}", p.display()),
             // (U+001F, which no Windows path holds, parts the two)
             Msg::Compare(a, b) => format!("{PREFIX}compare|{}{PAIR}{}", a.display(), b.display()),
+            Msg::CloseIfShowing(p) => format!("{PREFIX}close-if|{}", p.display()),
             Msg::Close => format!("{PREFIX}close"),
             Msg::Reload => format!("{PREFIX}reload"),
             Msg::Quit => format!("{PREFIX}quit"),
@@ -105,6 +108,7 @@ impl Msg {
                 let (a, b) = arg.split_once(PAIR)?;
                 Msg::Compare(PathBuf::from(a), PathBuf::from(b))
             }
+            "close-if" if !arg.is_empty() => Msg::CloseIfShowing(PathBuf::from(arg)),
             "close" => Msg::Close,
             "reload" => Msg::Reload,
             "quit" => Msg::Quit,
@@ -116,7 +120,7 @@ impl Msg {
 }
 
 /// DirectLook'tan rustyfiles'a giden ileti.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToApp {
     /// Önizleme penceresi kapandı (rustyfiles "açık" bilgisini bırakır).
     LookClosed,
@@ -124,6 +128,8 @@ pub enum ToApp {
     OpenSettings,
     /// An arrow key in DirectLook: the list's selection moves to the next (true) or the previous item, and DirectLook shows that.
     Step(bool),
+    /// The path identifies the selection to check. Only the file manager chooses the actual targets.
+    Delete(PathBuf),
 }
 
 impl ToApp {
@@ -133,6 +139,7 @@ impl ToApp {
             ToApp::OpenSettings => format!("{TO_APP_PREFIX}settings"),
             ToApp::Step(true) => format!("{TO_APP_PREFIX}next"),
             ToApp::Step(false) => format!("{TO_APP_PREFIX}prev"),
+            ToApp::Delete(path) => format!("{TO_APP_PREFIX}delete|{}", path.display()),
         }
     }
 
@@ -142,7 +149,10 @@ impl ToApp {
             "settings" => Some(ToApp::OpenSettings),
             "next" => Some(ToApp::Step(true)),
             "prev" => Some(ToApp::Step(false)),
-            _ => None,
+            request => {
+                let path = request.strip_prefix("delete|")?;
+                (!path.is_empty() && !path.contains(['\n', '\r', '\0'])).then(|| ToApp::Delete(PathBuf::from(path)))
+            }
         }
     }
 }
@@ -227,6 +237,7 @@ mod tests {
             Msg::Follow(p.clone()),
             Msg::SeekVideo(p.clone(), -60),
             Msg::SeekVideo(p.clone(), 1),
+            Msg::CloseIfShowing(p.clone()),
             Msg::Compare(p.clone(), PathBuf::from(r"D:\yedek\ş|x.mp4")),
             Msg::Close,
             Msg::Reload,
@@ -247,6 +258,11 @@ mod tests {
 
     #[test]
     fn messages_to_rustyfiles() {
+        let delete = ToApp::Delete(PathBuf::from(r"Z:\資料\サンプル 1.png"));
+        assert_eq!(ToApp::decode(&delete.encode()), Some(delete));
+        for bad in ["delete", "delete|", "delete|a\nb", "delete|a\rb", "delete|a\0b"] {
+            assert_eq!(ToApp::decode(&format!("{}{bad}", super::TO_APP_PREFIX)), None);
+        }
         for m in [ToApp::LookClosed, ToApp::OpenSettings, ToApp::Step(true), ToApp::Step(false)] {
             assert_eq!(ToApp::decode(&m.encode()), Some(m));
         }

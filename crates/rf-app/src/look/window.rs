@@ -899,6 +899,12 @@ impl Render for LookWindow {
                     return;
                 }
                 match k {
+                    "delete" => {
+                        cx.stop_propagation();
+                        if !ev.is_held && !v.pinned && v.other.is_none() && !v.more_open && crate::prompt::current(window, cx).is_none() {
+                            super::app::request_delete(&v.path);
+                        }
+                    }
                     "escape" | "space" => window.remove_window(),
                     "enter" => {
                         v.open_file();

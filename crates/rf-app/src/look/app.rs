@@ -44,6 +44,19 @@ pub(crate) fn step(forward: bool) {
     });
 }
 
+pub(crate) fn request_delete(path: &std::path::Path) {
+    // The file manager may have to bring its confirmation dialog in front of DirectLook.
+    let Some(name) = path.to_str() else { return };
+    if name.is_empty() || name.contains(['\n', '\r', '\0']) {
+        return;
+    }
+    rf_win::look::win::allow_any_foreground();
+    let request = ToApp::Delete(path.to_owned());
+    std::thread::spawn(move || {
+        let _ = rf_win::single_instance::send_to(&rf_win::single_instance::instance_name(), &request.encode());
+    });
+}
+
 /// Ayarlar sayfasını rustyfiles'ta açar (çalışmıyorsa başlatır).
 fn open_settings() {
     std::thread::spawn(|| {
@@ -154,6 +167,11 @@ fn handle(msg: Msg, cx: &mut App) {
                     v.seek_video(by, cx);
                 }
             });
+        }
+        Msg::CloseIfShowing(path) => {
+            if LookManager::with_active(cx, |v, _, _| v.path == path && v.other.is_none()) == Some(true) {
+                LookManager::close(cx);
+            }
         }
         Msg::Close => LookManager::close(cx),
         Msg::Reload => {
