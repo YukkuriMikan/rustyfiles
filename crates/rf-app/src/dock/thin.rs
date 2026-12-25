@@ -456,7 +456,9 @@ pub fn layout_applied(cx: &mut App) {
 
 fn zone_now(mon: MonId, cx: &App) -> Option<Zone> {
     let full = host::visible_glass_rect_on(mon, Kind::Middle, cx)?;
-    let (left, right) = (host::visible_glass_rect_on(mon, Kind::Left, cx)?, host::visible_glass_rect_on(mon, Kind::Right, cx)?);
+    let left = host::visible_glass_rect_on(mon, Kind::Left, cx)?;
+    // An absent clock island excludes no pixels from the middle island's hover zone.
+    let right = host::visible_glass_rect_on(mon, Kind::Right, cx).unwrap_or_default();
     let unit = host::dock_unit_on(mon, cx)?;
     let monitor = host::dock_monitors(cx).into_iter().find(|(id, _)| *id == mon)?.1.rect;
     let edge = host::dock_edge_on(mon, cx);

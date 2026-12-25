@@ -460,7 +460,8 @@ pub fn toggle_start_reported(cx: &mut App) -> bool {
 pub fn toggle_right_by_key(id: PanelId, toggle: fn(MonId, &mut App), cx: &mut App) -> bool {
     let pointer = host::monitor_at_pointer(cx);
     let open_on = panel(cx).and_then(|p| p.open).is_some_and(|o| o == id).then(|| host::active(cx));
-    let mon = rf_win::dock::monitors::key_target(open_on, pointer);
+    let target = rf_win::dock::monitors::key_target(open_on, pointer);
+    let mon = if cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_right_main_only) { MonId::HOME } else { target };
     if host::visible_glass_rect_on(mon, Kind::Right, cx).is_none() {
         return false;
     }

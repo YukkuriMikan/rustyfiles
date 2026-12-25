@@ -356,6 +356,11 @@ fn table(i: u16) -> Option<&'static HashMap<u32, &'static str>> {
             translations.entry(key_id("Simge görünümünde öğenin boşluğuna sol tıklayarak seç")).or_insert("アイコン表示で項目内の余白を左クリックして選択");
             translations.entry(key_id("Simge veya adın yanındaki boşluğa tıklamak öğeyi seçer. Sürüklemek seçim kutusu çizer. Sağ tıklama değişmez."))
                 .or_insert("アイコンや名前の横の余白をクリックすると、その項目を選択します。ドラッグは範囲選択のままで、右クリックの動作も変わりません。");
+            translations.entry(key_id("Alt+` diğer programlara kalsın")).or_insert("Alt＋半角/全角を他のアプリに渡す");
+            translations.entry(key_id("Açıkken Alt+` (Tab'ın üstündeki tuş) yalnızca öndeki uygulamanın pencerelerini gösteren değiştiriciyi açmaz: tuş öndeki programa ve diğer kısayollara gider. Alt+Tab değişmez."))
+                .or_insert("Alt と Tab の上のキーで Dock のウィンドウ切り替えを開かず、IME のオン・オフなどに使えるようにします。Alt＋Tab は変わりません。");
+            translations.entry(key_id("Sağ ada yalnızca ana ekranda")).or_insert("右のアイランドはメイン画面のみ");
+            translations.entry(key_id("Diğer ekranlarda saat ve bildirim düğmesinin bulunduğu adayı gizler. Başlat ve uygulamalar için seçtiğiniz ayarlar korunur.")).or_insert("他のディスプレイでは、時計と通知ボタンのあるアイランドを非表示にします。スタートとアプリの表示設定は変わりません。");
             translations.entry(key_id("Dock konumu")).or_insert("Dockの共通位置");
             translations.entry(key_id("Konumu ayarlanmamış ekranlarda da bu kenar kullanılır.")).or_insert("個別に指定していないディスプレイにもこの位置を使います。");
             translations.entry(key_id("Her ekran için ayrı Dock konumu")).or_insert("ディスプレイごとにDockの位置を指定");

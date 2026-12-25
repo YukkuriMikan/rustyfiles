@@ -1,6 +1,8 @@
 //! English translations: (Turkish source string, English). Generated table; keep keys unique.
 
 pub const EN: &[(&str, &str)] = &[
+    ("Sağ ada yalnızca ana ekranda", "Right island on the main display only"),
+    ("Diğer ekranlarda saat ve bildirim düğmesinin bulunduğu adayı gizler. Başlat ve uygulamalar için seçtiğiniz ayarlar korunur.", "Hide the island with the clock and notification button on other displays. Start and app settings are unchanged."),
     ("Dock konumu", "Dock position"),
     ("Konumu ayarlanmamış ekranlarda da bu kenar kullanılır.", "Displays without a custom position also use this edge."),
     ("Her ekran için ayrı Dock konumu", "Set the Dock position per display"),

@@ -2312,6 +2312,8 @@ pub struct Settings {
     /// A dock on every monitor, not only the primary one (on by default; the dock itself is opt-in). The other
     /// monitors' docks hold the Start logo and search, the apps, and the clock and bell. Off, or with one monitor: the single dock of before.
     pub dock_all_monitors: bool,
+    /// Keep the clock and notification island on the primary monitor, independently of Start.
+    pub dock_right_main_only: bool,
     /// With a dock on every monitor: whether every dock shows every running app, or an app only where its window is.
     pub dock_apps_where: DockAppsWhere,
     /// With a dock on every monitor: keep idle pinned apps on the main screen's dock only; other screens' docks show only running
@@ -2916,6 +2918,7 @@ impl Default for Settings {
             dock_start_size: 100,
             dock_size: Default::default(),
             dock_all_monitors: true,
+            dock_right_main_only: false,
             dock_apps_where: DockAppsWhere::All,
             dock_pins_main_only: false,
             // (the parts' own values: true, so the one switch `dock_enabled` brings them all; see `dock/parts.rs`)
