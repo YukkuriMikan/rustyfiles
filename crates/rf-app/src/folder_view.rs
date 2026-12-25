@@ -846,7 +846,7 @@ struct Marquee {
     /// off, as in Explorer (issue 4633).
     toggle: bool,
     // Only a release in the same tile of the same listing can turn a padding press into a click.
-    tile_click: Option<(u64, usize)>,
+    tile_click: Option<(u64, usize, MouseDownEvent)>,
 }
 
 impl Marquee {
@@ -865,8 +865,9 @@ impl Marquee {
         dragged
     }
 
-    fn clicks_tile(&self, generation: u64, vi: usize, at: Point<Pixels>) -> bool {
-        self.tile_click == Some((generation, vi)) && !self.beyond_threshold(at)
+    fn tile_press(&self, generation: u64, vi: usize, at: Point<Pixels>) -> Option<&MouseDownEvent> {
+        let (listing, tile, down) = self.tile_click.as_ref()?;
+        (*listing == generation && *tile == vi && !self.beyond_threshold(at)).then_some(down)
     }
 }
 
@@ -7388,26 +7389,27 @@ impl FolderView {
                         this.hover_pick = None;
                         this.slow_click = None;
                         this.drag_origin = None;
-                        // Padding still starts a selection box, even on a selected tile. Defer the pick until release.
-                        if ev.click_count == 1 && !ev.modifiers.modified() && cx.global::<crate::settings::Settings>().tile_padding_select {
+                        // Keep the item's click count and modifiers until we know this is not a box drag.
+                        if cx.global::<crate::settings::Settings>().tile_padding_select {
                             cx.stop_propagation();
-                            this.on_background_left_down(ev, Some(vi), window, cx);
+                            crate::hover_tip::press(cx);
+                            window.focus(&this.focus, cx);
+                            this.start_marquee(ev, Some(vi));
                         }
                         return;
                     }
                     this.on_row_mouse_down(vi, ev, window, cx);
                 }),
             )
-            .on_mouse_up(MouseButton::Left, cx.listener(move |this, ev: &MouseUpEvent, _, cx| {
-                if tile && !ev.modifiers.modified() && this.marquee.as_ref().is_some_and(|m| {
-                    m.clicks_tile(this.view_gen, vi, this.content_point(ev.position))
-                }) {
-                    this.select_only(vi);
-                    this.reveal_item(vi);
-                    cx.notify();
-                } else if !tile || this.hits_name(ei, ev.position) {
-                    this.on_row_mouse_up(vi, ev, cx);
+            .on_mouse_up(MouseButton::Left, cx.listener(move |this, ev: &MouseUpEvent, window, cx| {
+                if tile && let Some(m) = &this.marquee {
+                    let Some(down) = m.tile_press(this.view_gen, vi, this.content_point(ev.position)).cloned() else { return };
+                    this.marquee = None;
+                    this.begin_row_click(vi, &down, window, cx);
+                } else if tile && !this.hits_name(ei, ev.position) && !cx.global::<crate::settings::Settings>().tile_padding_select {
+                    return;
                 }
+                this.on_row_mouse_up(vi, ev, cx);
             }))
             .on_mouse_down(
                 MouseButton::Right,
@@ -7420,7 +7422,7 @@ impl FolderView {
                 }),
             )
             .on_mouse_down(MouseButton::Middle, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                if !tile || this.hits_name(ei, ev.position) {
+                if !tile || this.hits_name(ei, ev.position) || cx.global::<crate::settings::Settings>().tile_padding_select {
                     this.middle_open(vi, ev.modifiers.shift, ev.position, cx);
                 }
             }))
@@ -7475,6 +7477,10 @@ impl FolderView {
         crate::hover_tip::press(cx);
         // (a press on an item of a window that is not in front leaves it there until the press is not a drag: issue 169)
         rf_win::press_activate::press_on_item();
+        self.begin_row_click(vi, ev, window, cx);
+    }
+
+    fn begin_row_click(&mut self, vi: usize, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // before anything changes: was this the only selected item, in a focused, active list?
         let on_name = std::mem::take(&mut self.name_hit);
         let on_icon = std::mem::take(&mut self.icon_hit);
@@ -8084,7 +8090,7 @@ impl FolderView {
         point(pos.x - b.origin.x - off.x, pos.y - b.origin.y - off.y)
     }
 
-    fn on_background_left_down(&mut self, ev: &MouseDownEvent, tile: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_background_left_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         // Settings → "Double-click an empty area to go up": when both clicks were made on the empty area of
         // this listing (a double click that opened this folder does not also leave it)
@@ -8100,11 +8106,15 @@ impl FolderView {
             self.up(cx);
             return;
         }
-        if tile.is_none() && !(ev.modifiers.control || ev.modifiers.shift) && !self.selected.is_empty() {
+        if !(ev.modifiers.control || ev.modifiers.shift) && !self.selected.is_empty() {
             self.selected.clear();
             self.focus_walk = false;
             cx.notify();
         }
+        self.start_marquee(ev, None);
+    }
+
+    fn start_marquee(&mut self, ev: &MouseDownEvent, tile: Option<usize>) {
         self.removal_gap = None;
         if !can_marquee(self.error.is_some(), self.visible.len()) {
             return;
@@ -8112,7 +8122,7 @@ impl FolderView {
         let p = self.content_point(ev.position);
         let base = if ev.modifiers.control || ev.modifiers.shift { self.selected.clone() } else { HashSet::new() };
         let toggle = ev.modifiers.control && !ev.modifiers.shift;
-        self.marquee = Some(Marquee { start: p, cur: p, base, toggle, tile_click: tile.map(|vi| (self.view_gen, vi)) });
+        self.marquee = Some(Marquee { start: p, cur: p, base, toggle, tile_click: tile.map(|vi| (self.view_gen, vi, ev.clone())) });
     }
 
     /// The pointer moved while a selection box is being drawn, wherever it is now: over the list, over another part of the window
@@ -8161,7 +8171,11 @@ impl FolderView {
     fn update_marquee(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
         let cur = self.content_point(pos);
         let Some(m) = self.marquee.as_mut() else { return };
+        let pending = m.tile_click.is_some();
         let dragged = m.move_to(cur);
+        if pending && dragged {
+            self.first_click = None;
+        }
         if m.tile_click.is_some() {
             return;
         }
@@ -11380,7 +11394,7 @@ impl FolderView {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, ev: &MouseDownEvent, window, cx| {
-                            this.on_background_left_down(ev, None, window, cx);
+                            this.on_background_left_down(ev, window, cx);
                         }),
                     )
                     .on_mouse_down(
@@ -15638,15 +15652,33 @@ mod marquee_tests {
     #[test]
     fn padding_click_requires_the_same_tile_and_never_survives_a_drag() {
         let start = point(px(40.), px(50.));
-        let mut m = Marquee { start, cur: start, base: Default::default(), toggle: false, tile_click: Some((7, 2)) };
+        let mut m = Marquee { start, cur: start, base: Default::default(), toggle: false, tile_click: Some((7, 2, Default::default())) };
         assert!(!m.move_to(point(px(42.), px(48.))));
-        assert!(m.clicks_tile(7, 2, m.cur));
-        assert!(!m.clicks_tile(7, 3, start));
-        assert!(!m.clicks_tile(8, 2, start));
-        assert!(!m.clicks_tile(7, 2, point(px(37.), px(50.))));
+        assert!(m.tile_press(7, 2, m.cur).is_some());
+        assert!(m.tile_press(7, 3, start).is_none());
+        assert!(m.tile_press(8, 2, start).is_none());
+        assert!(m.tile_press(7, 2, point(px(37.), px(50.))).is_none());
         assert!(m.move_to(point(px(40.), px(53.))));
         assert!(!m.move_to(start));
-        assert!(!m.clicks_tile(7, 2, start));
+        assert!(m.tile_press(7, 2, start).is_none());
+    }
+
+    #[test]
+    fn padding_preserves_the_original_click_count_and_modifiers_until_release() {
+        let start = point(px(40.), px(50.));
+        for count in [1, 2] {
+            for (shift, control, alt) in [(false, false, false), (true, false, false), (false, true, false), (true, true, false), (false, false, true)] {
+                let mut down = super::MouseDownEvent { click_count: count, position: start, ..Default::default() };
+                down.modifiers.shift = shift;
+                down.modifiers.control = control;
+                down.modifiers.alt = alt;
+                let mut m = Marquee { start, cur: start, base: Default::default(), toggle: control && !shift, tile_click: Some((7, 2, down)) };
+                let ev = m.tile_press(7, 2, start).unwrap();
+                assert_eq!((ev.click_count, ev.modifiers.shift, ev.modifiers.control, ev.modifiers.alt), (count, shift, control, alt));
+                assert!(m.move_to(point(px(50.), px(50.))));
+                assert!(m.tile_press(7, 2, start).is_none());
+            }
+        }
     }
 
     #[test]

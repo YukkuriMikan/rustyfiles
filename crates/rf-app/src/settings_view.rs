@@ -5334,7 +5334,7 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         p,
         L::MousePointerClick,
         t!("Simge görünümünde öğenin boşluğuna sol tıklayarak seç"),
-        Some(t!("Simge veya adın yanındaki boşluğa tıklamak öğeyi seçer. Sürüklemek seçim kutusu çizer. Sağ tıklama değişmez.")),
+        Some(t!("Öğenin içindeki boşlukta çift tıklama, Shift veya Ctrl ile tıklama ve orta tıklama da çalışır. Sürükleme ve sağ tıklama değişmez.")),
         sw("tile-padding-select", p, s.tile_padding_select, |s, v| s.tile_padding_select = v),
     ));
     v.push(card(p, L::FolderUp, t!("Yukarı çıkınca önceki klasörü seç"), None, sw("prev-sel", p, s.select_previous_on_up, |s, v| s.select_previous_on_up = v)));

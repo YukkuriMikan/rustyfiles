@@ -1547,7 +1547,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Ayrıntılar görünümünde yalnızca ad ve simgeyle seç", "Select only by name or icon in Details view"),
     ("Sağ tıklama için en az ad genişliği (karakter)", "Minimum name width for right-clicks (characters)"),
     ("Simge görünümünde öğenin boşluğuna sol tıklayarak seç", "Select items by left-clicking their padding in Icons view"),
-    ("Simge veya adın yanındaki boşluğa tıklamak öğeyi seçer. Sürüklemek seçim kutusu çizer. Sağ tıklama değişmez.", "Click beside an icon or name to select the item. Dragging still draws a selection box. Right-clicks are unchanged."),
+    ("Öğenin içindeki boşlukta çift tıklama, Shift veya Ctrl ile tıklama ve orta tıklama da çalışır. Sürükleme ve sağ tıklama değişmez.", "Double-click, Shift-click, Ctrl-click and middle-click also work in the space around the icon or name. Dragging and right-clicking are unchanged."),
     ("Ayrıntılar ve simge görünümünde kısa adların sağ tıklama alanını genişletir. Kapalıyken adın kendi genişliği kullanılır.", "Extends the right-click area of short names in Details and Icons views. Turn off to use the actual name width."),
     ("Satırın geri kalanı boş alan gibi davranır. Seçim kutusu yalnızca ada veya simgeye değdiğinde öğeyi seçer.", "The rest of the row acts as empty space. A selection box must touch the name or icon to select the item."),
     ("Ayrıntılar ve Sütunlar görünümünde. Kapalıyken öğe, satırının neresinden tutulursa tutulsun sürüklenir.", "In the Details and Columns views. Off: an item is dragged from anywhere on its row."),

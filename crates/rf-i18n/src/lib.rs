@@ -354,8 +354,8 @@ fn table(i: u16) -> Option<&'static HashMap<u32, &'static str>> {
             translations.entry(key_id("Odak geri geldiğinde süre sıfırlanır. Sabitlenmiş pencereler açık kalır. Yukarıdaki seçenek açıksa pencere hemen kapanır."))
                 .or_insert("フォーカスが戻ると時間をリセットします。ピン留め中は閉じません。上の設定がオンの場合はすぐに閉じます。");
             translations.entry(key_id("Simge görünümünde öğenin boşluğuna sol tıklayarak seç")).or_insert("アイコン表示で項目内の余白を左クリックして選択");
-            translations.entry(key_id("Simge veya adın yanındaki boşluğa tıklamak öğeyi seçer. Sürüklemek seçim kutusu çizer. Sağ tıklama değişmez."))
-                .or_insert("アイコンや名前の横の余白をクリックすると、その項目を選択します。ドラッグは範囲選択のままで、右クリックの動作も変わりません。");
+            translations.entry(key_id("Öğenin içindeki boşlukta çift tıklama, Shift veya Ctrl ile tıklama ve orta tıklama da çalışır. Sürükleme ve sağ tıklama değişmez."))
+                .or_insert("項目内の余白でも、ダブルクリック、Shift・Ctrlを押しながらのクリック、中クリックが使えます。左右のドラッグと右クリックは変わりません。");
             translations.entry(key_id("Alt+` diğer programlara kalsın")).or_insert("Alt＋半角/全角を他のアプリに渡す");
             translations.entry(key_id("Açıkken Alt+` (Tab'ın üstündeki tuş) yalnızca öndeki uygulamanın pencerelerini gösteren değiştiriciyi açmaz: tuş öndeki programa ve diğer kısayollara gider. Alt+Tab değişmez."))
                 .or_insert("Alt と Tab の上のキーで Dock のウィンドウ切り替えを開かず、IME のオン・オフなどに使えるようにします。Alt＋Tab は変わりません。");
