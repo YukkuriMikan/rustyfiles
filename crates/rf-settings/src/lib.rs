@@ -3280,14 +3280,6 @@ pub const DEFAULT_SIDEBAR_WIDTH: f32 = 232.;
 pub const DEFAULT_EXPLORER_SIDEBAR_WIDTH: f32 = 366.;
 
 impl Settings {
-    /// The settings page and the dock menu must agree when switching back to all displays.
-    pub fn set_dock_autohide(&mut self, enabled: bool) {
-        self.dock_autohide = enabled;
-        if enabled {
-            self.dock_autohide_secondary_only = false;
-        }
-    }
-
     pub fn dock_position_for(&self, device: &str) -> DockPosition {
         if self.dock_position_per_display {
             self.dock_display_positions.get(device).copied().unwrap_or(self.dock_position)

@@ -332,7 +332,7 @@ pub(crate) fn entries() -> Vec<Entry> {
             L::ArrowDownToLine,
             t!("Dock'u otomatik gizle"),
             Some(t!("Dock ekranın altında saklanır, imleç alt kenara gelince çıkar ve imleç ayrılınca yeniden saklanır. Açıkken pencereler için yer ayırmaz.")),
-            Control::Switch(|s| s.dock_autohide, Settings::set_dock_autohide),
+            Control::Switch(|s| s.dock_autohide, |s, v| s.dock_autohide = v),
         ),
         e(
             "dock-autohide-secondary-only",
@@ -342,12 +342,7 @@ pub(crate) fn entries() -> Vec<Entry> {
             L::Monitor,
             t!("Dock'u yalnızca ikincil ekranlarda otomatik gizle"),
             Some(t!("Ana ekrandaki Dock görünür kalır. Bu seçeneği açtığınızda tüm ekranlarda otomatik gizleme kapanır.")),
-            Control::Switch(|s| s.dock_autohide_secondary_only, |s, v| {
-                s.dock_autohide_secondary_only = v;
-                if v {
-                    s.dock_autohide = false;
-                }
-            }),
+            Control::Switch(|s| s.dock_autohide_secondary_only, |s, v| s.dock_autohide_secondary_only = v),
         ),
         e(
             "dock-autohide-windows",
@@ -1984,14 +1979,19 @@ mod tests {
         let mut s = Settings { dock_enabled: true, dock_autohide: true, ..Default::default() };
         let rows = entries();
         let get = |key: &str| rows.iter().find(|e| e.field == key).unwrap();
-        change_once(get("dock_autohide_secondary_only"), &mut s);
+        let toggle = |key: &str, s: &mut Settings| {
+            let old = s.clone();
+            change_once(get(key), s);
+            crate::settings::resolve_autohide_scope(&old, s);
+        };
+        toggle("dock_autohide_secondary_only", &mut s);
         assert!(s.dock_autohide_secondary_only && !s.dock_autohide);
         for field in ["dock_autohide_windows", "dock_autohide_delay", "dock_autohide_slide", "dock_reveal_delay"] {
             assert_eq!(get(field).state(&s), RowState::Live);
         }
-        change_once(get("dock_autohide"), &mut s);
+        toggle("dock_autohide", &mut s);
         assert!(s.dock_autohide && !s.dock_autohide_secondary_only);
-        change_once(get("dock_autohide"), &mut s);
+        toggle("dock_autohide", &mut s);
         assert!(!Needs::AutoHide.met(&s));
     }
 

@@ -709,7 +709,7 @@ impl MenuView {
             Row::TrayCompact => crate::settings::update(cx, |st| st.dock_tray_compact = !st.dock_tray_compact),
             Row::TrayTwoRows => crate::settings::update(cx, |st| st.dock_tray_two_rows = !st.dock_tray_two_rows),
             Row::TrayAllIcons => crate::settings::update(cx, |st| st.dock_tray_all_icons = !st.dock_tray_all_icons),
-            Row::AutoHide => crate::settings::update(cx, |st| st.set_dock_autohide(!st.dock_autohide)),
+            Row::AutoHide => crate::settings::update(cx, |st| st.dock_autohide = !st.dock_autohide),
             Row::LockIcons => crate::settings::update(cx, |st| st.dock_lock_icons = !st.dock_lock_icons),
             Row::Labels => crate::settings::update(cx, |st| st.dock_labels = !st.dock_labels),
             Row::Magnify(m) => crate::settings::update(cx, move |st| st.dock_magnify = m),

@@ -308,10 +308,23 @@ pub(crate) fn window_theme_changed(old: &Settings, new: &Settings) -> bool {
         || old.windows_file_explorer_theme != new.windows_file_explorer_theme || old.explorer_metrics != new.explorer_metrics
 }
 
+/// Both the dock menu and the settings page can enable auto-hide (issue 112).
+/// Resolve the scope once per edit so each control only writes its own preference.
+pub(crate) fn resolve_autohide_scope(old: &Settings, new: &mut Settings) {
+    if new.dock_autohide && !old.dock_autohide {
+        new.dock_autohide_secondary_only = false;
+    } else if new.dock_autohide_secondary_only && !old.dock_autohide_secondary_only {
+        new.dock_autohide = false;
+    }
+}
+
 /// Mutates the global settings, applies side effects, saves in the background and refreshes windows.
 pub fn update(cx: &mut App, f: impl FnOnce(&mut Settings)) {
     let old = cx.global::<Settings>().clone();
-    cx.update_global::<Settings, _>(|s, _| f(s));
+    cx.update_global::<Settings, _>(|s, _| {
+        f(s);
+        resolve_autohide_scope(&old, s);
+    });
     #[cfg(windows)]
     if old.hyperdrive_enabled && !cx.global::<Settings>().hyperdrive_enabled
         && crate::hyperdrive::mount::defer(crate::hyperdrive::mount::End::Disable, cx) {

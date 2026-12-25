@@ -573,7 +573,7 @@ impl MenuSettings {
         s.dock_tray_compact = self.tray_compact;
         s.dock_tray_two_rows = self.tray_two_rows;
         s.dock_tray_all_icons = self.tray_all_icons;
-        s.set_dock_autohide(self.autohide);
+        s.dock_autohide = self.autohide;
         s.dock_lock_icons = self.lock_icons;
         s.dock_labels = self.labels;
         s.dock_magnify = self.magnify;
@@ -640,10 +640,8 @@ mod tests {
         assert!(msg.starts_with(MENU_SETTINGS_PREFIX) && !msg.contains('\n'), "one line on the pipe: {msg}");
         let mut main = Settings::default();
         main.dock_enabled = !dock.dock_enabled;
-        main.dock_autohide_secondary_only = true;
         MenuSettings::decode(&msg).expect("the message reads back").apply(&mut main);
         assert_eq!(MenuSettings::of(&main), MenuSettings::of(&dock));
-        assert!(!main.dock_autohide_secondary_only);
         assert_eq!(main.dock_enabled, !dock.dock_enabled, "a setting the menu does not change stays the main app's");
         assert_eq!(MenuSettings::decode("C:\\Users\\x"), None, "a folder to open is not this message");
         assert_eq!(MenuSettings::decode(&format!("{MENU_SETTINGS_PREFIX}{{broken")), None);
