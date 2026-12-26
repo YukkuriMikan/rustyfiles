@@ -2,6 +2,7 @@
 
 pub const EN: &[(&str, &str)] = &[
     ("Açıkken tüm tepsi simgeleri görünür. Kapalıyken sağ adada her zaman gösterilecek simgeleri seçebilirsiniz.", "When on, all tray icons are shown. When off, choose which icons to always show on the right island."),
+    ("Bildirim silindiğinde veya simgeye tıkladığınızda simge önceki yerine döner.", "The icon returns to its previous position when you clear the notification or click the icon."),
     ("Bildirimli simgeleri geçici olarak göster", "Temporarily show icons with notifications"),
     ("Her zaman gösterilecek simgeleri seç", "Choose which icons to always show"),
     ("Dock çalışmıyor. Dock'u açıp yeniden deneyin.", "Turn on the Dock and try again."),
