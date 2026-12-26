@@ -14,7 +14,7 @@ use gpui::*;
 use rf_core::desktop::grid::IconSize;
 use rf_core::desktop::items::{ItemId, Origin};
 use rf_core::desktop::store::SortName;
-use rf_win::ctxmenu::{ExtraItem, MenuOutcome, ShellItem, ShellTarget};
+use rf_win::ctxmenu::{ExtraItem, ExtraRow, MenuOutcome, ShellItem, ShellTarget};
 use rf_win::fileops::Transfer;
 use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
@@ -118,6 +118,72 @@ const DESKTOP_MENU_REFRESH: u32 = 1;
 const DESKTOP_MENU_DISPLAY: u32 = 2;
 const DESKTOP_MENU_PERSONALIZE: u32 = 3;
 const DESKTOP_MENU_OPEN_IN_RF: u32 = 4;
+const DESKTOP_MENU_NEXT_BACKGROUND: u32 = 5;
+const LAYOUT_BASE: u32 = 10;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LayoutCommand {
+    View(ViewCmd),
+    Sort(SortName),
+}
+
+fn access_label(label: &str, key: char) -> String {
+    format!("{} (&{key})", label.replace('&', "&&"))
+}
+
+// The native menu runs on the shell STA. Send it only labels and command IDs;
+// the layout store and the mapping back to view actions stay with the desktop.
+fn classic_layout(
+    ctx: &BgCtx,
+    store: &rf_core::desktop::store::Store,
+    shown: bool,
+) -> (Vec<ExtraRow>, Vec<LayoutCommand>) {
+    let mut commands = Vec::new();
+    let mut command = |cmd, label, checked, enabled| {
+        let id = LAYOUT_BASE + commands.len() as u32;
+        commands.push(cmd);
+        ExtraRow::Command { item: ExtraItem { id, label, enabled }, checked }
+    };
+    let mut view = Vec::new();
+    for row in view_menu(ctx) {
+        match row {
+            Row::Sep => view.push(ExtraRow::Separator),
+            Row::More => {}
+            Row::Cmd(cmd, enabled) => {
+                let (label, checked) = match cmd {
+                    ViewCmd::Size(s) => {
+                        let key = match s { IconSize::Large => 'R', IconSize::Medium => 'M', IconSize::Small => 'N' };
+                        (format!("{}\t{}", access_label(size_label(s), key), size_hint(s)), store.icon_size_step() == s)
+                    }
+                    ViewCmd::AutoArrange => (access_label(t!("Simgeleri otomatik düzenle"), 'A'), store.auto_arrange),
+                    ViewCmd::AlignToGrid => (access_label(t!("Simgeleri kılavuz çizgisine hizala"), 'I'), store.align_to_grid),
+                    ViewCmd::ShowIcons => (access_label(t!("Masaüstü öğelerini göster"), 'D'), enabled && shown),
+                };
+                view.push(command(LayoutCommand::View(cmd), label, checked, enabled));
+            }
+        }
+    }
+    let mut rows = vec![ExtraRow::Submenu { label: access_label(crate::i18n::tx("Görünüm", "View"), 'V'), rows: view }];
+    if !ctx.hide_sort {
+        let sort = store.sort;
+        let keys = SORT_ORDER.into_iter().map(|k| {
+            let key = match k { SortName::Name => 'N', SortName::Size => 'Z', SortName::Type => 'T', SortName::Modified => 'D' };
+            let mut label = access_label(sort_label(k), key);
+            if let Some(hint) = sort_hint(sort.key, sort.descending, k) {
+                label.push('\t');
+                label.push_str(hint);
+            }
+            command(LayoutCommand::Sort(k), label, sort.key == k, true)
+        }).collect();
+        rows.push(ExtraRow::Submenu { label: access_label(t!("Sıralama ölçütü"), 'O'), rows: keys });
+    }
+    if !ctx.hide_refresh {
+        let label = format!("{}\tCtrl+R", access_label(t!("Yenile"), 'E'));
+        rows.push(ExtraRow::Command { item: ExtraItem { id: DESKTOP_MENU_REFRESH, label, enabled: true }, checked: false });
+    }
+    rows.push(ExtraRow::Separator);
+    (rows, commands)
+}
 
 impl DesktopView {
     fn item_shell_target(&self, ids: &[ItemId], user_only: bool, single: bool) -> Option<ShellTarget> {
@@ -225,6 +291,30 @@ impl DesktopView {
         Pending::Ready(Rc::new(vec![Item::action(why, MenuIcon::None, |_, _| {}).enabled(false)]))
     }
 
+    fn apply_layout_command(&mut self, cmd: LayoutCommand, cx: &mut Context<Self>) {
+        match cmd {
+            LayoutCommand::View(ViewCmd::Size(s)) => self.set_icon_size(s, cx),
+            LayoutCommand::View(ViewCmd::AutoArrange) => {
+                let on = !self.store.get().auto_arrange;
+                self.set_auto_arrange_mode(on, cx);
+            }
+            LayoutCommand::View(ViewCmd::AlignToGrid) => {
+                let on = !self.store.get().align_to_grid;
+                self.set_align(on, cx);
+            }
+            LayoutCommand::View(ViewCmd::ShowIcons) => {
+                if !super::choices::hidden_by_settings() {
+                    self.set_show_icons(super::choices::menu_hidden(), cx);
+                }
+            }
+            LayoutCommand::Sort(k) => {
+                let now = self.store.get().sort;
+                let (key, descending) = sort_choice(now.key, now.descending, k);
+                self.sort_by(key, descending, cx);
+            }
+        }
+    }
+
     /// The menu of the empty desktop, at the pointer. WHICH commands it holds, and in which groups, is `menu_plan::background_menu`'s
     /// (tested; it follows Windows 11's own menu); this draws them.
     pub(super) fn show_background_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -232,18 +322,30 @@ impl DesktopView {
         let read_only = self.read_only();
         let shift = shift_held();
         let menu_set = &cx.global::<crate::settings::Settings>().menu;
+        let layout_ctx = BgCtx {
+            icons_forced_hidden: super::choices::hidden_by_settings(),
+            slideshow: self.slideshow_running(),
+            hide_refresh: !menu_set.refresh,
+            hide_sort: !menu_set.sort,
+            hide_terminal: !menu_set.terminal,
+            ..Default::default()
+        };
+        let shown = !super::choices::menu_hidden();
         if should_use_classic(menu_set.always_classic, menu_set.shift_classic, shift) && !read_only {
             if let Some(dir) = self.backend.as_ref().and_then(|b| b.target_dir()) {
                 let pt = cursor();
-                let extra = vec![
-                    ExtraItem { id: DESKTOP_MENU_REFRESH, label: t!("Yenile\tCtrl+R").into(), enabled: true },
+                let (prefix, commands) = classic_layout(&layout_ctx, &self.store.get(), shown);
+                let mut extra = vec![
                     ExtraItem { id: DESKTOP_MENU_DISPLAY, label: t!("Görüntü ayarları").into(), enabled: true },
                     ExtraItem { id: DESKTOP_MENU_PERSONALIZE, label: t!("Kişiselleştir").into(), enabled: true },
                     ExtraItem { id: DESKTOP_MENU_OPEN_IN_RF, label: t!("rustyfiles'ta aç").into(), enabled: true },
                 ];
+                if layout_ctx.slideshow {
+                    extra.insert(0, ExtraItem { id: DESKTOP_MENU_NEXT_BACKGROUND, label: t!("Sonraki masaüstü arka planı").into(), enabled: true });
+                }
                 let (tx, rx) = oneshot::channel();
                 rf_win::sta::run_menu(move |owner| {
-                    let r = rf_win::ctxmenu::show_for_background(owner, &dir, pt, shift, &extra);
+                    let r = rf_win::ctxmenu::show_background_with_prefix(owner, &dir, pt, shift, &extra, &prefix);
                     if let Err(e) = &r {
                         log::warn!("desktop native background menu: {e:#}");
                     }
@@ -252,6 +354,12 @@ impl DesktopView {
                 cx.spawn(async move |_, cx| {
                     let outcome = rx.await;
                     let _ = me.update(cx, |v, cx| match outcome {
+                        Ok(Some(MenuOutcome::Custom(id))) if id >= LAYOUT_BASE => {
+                            if let Some(&cmd) = commands.get((id - LAYOUT_BASE) as usize) {
+                                v.apply_layout_command(cmd, cx);
+                            }
+                        }
+                        Ok(Some(MenuOutcome::Custom(DESKTOP_MENU_NEXT_BACKGROUND))) => v.next_background(),
                         Ok(Some(MenuOutcome::Custom(DESKTOP_MENU_REFRESH))) => v.refresh(cx),
                         Ok(Some(MenuOutcome::Custom(DESKTOP_MENU_DISPLAY))) => v.open_settings_page("ms-settings:display"),
                         Ok(Some(MenuOutcome::Custom(DESKTOP_MENU_PERSONALIZE))) => v.open_settings_page("ms-settings:personalization"),
@@ -276,28 +384,26 @@ impl DesktopView {
             undo: undo.map(str::to_string),
             redo: redo.map(str::to_string),
             has_folder: self.backend.as_ref().and_then(|b| b.target_dir()).is_some(),
-            icons_forced_hidden: super::choices::hidden_by_settings(),
-            slideshow: self.slideshow_running(),
-            hide_refresh: !cx.global::<crate::settings::Settings>().menu.refresh,
-            hide_sort: !cx.global::<crate::settings::Settings>().menu.sort,
-            hide_terminal: !cx.global::<crate::settings::Settings>().menu.terminal,
+            ..layout_ctx
         };
         let p = crate::theme::Palette::for_window(window);
         // the chosen one of a group is marked with a dot in front (a check mark is for switches)
         let dot = |on: bool| if on { MenuIcon::Dot(p.text) } else { MenuIcon::None };
-        let shown = !super::choices::menu_hidden();
 
         let view_items: Vec<Item> = view_menu(&ctx)
             .into_iter()
             .map(|row| match row {
                 Row::Sep | Row::More => Item::Separator,
-                Row::Cmd(cmd, enabled) => match cmd {
-                    ViewCmd::Size(s) => Item::action(size_label(s), dot(size == s), act(&me, move |v, _, cx| v.set_icon_size(s, cx))).hint(size_hint(s)),
-                    ViewCmd::AutoArrange => Item::action(t!("Simgeleri otomatik düzenle"), MenuIcon::None, act(&me, move |v, _, cx| v.set_auto_arrange_mode(!auto, cx))).checked(auto),
-                    ViewCmd::AlignToGrid => Item::action(t!("Simgeleri kılavuz çizgisine hizala"), MenuIcon::None, act(&me, move |v, _, cx| v.set_align(!align, cx))).checked(align),
-                    ViewCmd::ShowIcons => Item::action(t!("Masaüstü öğelerini göster"), MenuIcon::None, act(&me, move |v, _, cx| v.set_show_icons(!shown, cx))).checked(shown && enabled),
+                Row::Cmd(cmd, enabled) => {
+                    let run = act(&me, move |v, _, cx| v.apply_layout_command(LayoutCommand::View(cmd), cx));
+                    match cmd {
+                        ViewCmd::Size(s) => Item::action(size_label(s), dot(size == s), run).hint(size_hint(s)),
+                        ViewCmd::AutoArrange => Item::action(t!("Simgeleri otomatik düzenle"), MenuIcon::None, run).checked(auto),
+                        ViewCmd::AlignToGrid => Item::action(t!("Simgeleri kılavuz çizgisine hizala"), MenuIcon::None, run).checked(align),
+                        ViewCmd::ShowIcons => Item::action(t!("Masaüstü öğelerini göster"), MenuIcon::None, run).checked(shown && enabled),
+                    }
+                    .enabled(enabled)
                 }
-                .enabled(enabled),
             })
             .collect();
         let sort_items: Vec<Item> = SORT_ORDER
@@ -306,11 +412,7 @@ impl DesktopView {
                 let item = Item::action(
                     sort_label(k),
                     dot(sort.key == k),
-                    act(&me, move |v, _, cx| {
-                        let now = v.store.get().sort;
-                        let (key, descending) = sort_choice(now.key, now.descending, k);
-                        v.sort_by(key, descending, cx)
-                    }),
+                    act(&me, move |v, _, cx| v.apply_layout_command(LayoutCommand::Sort(k), cx)),
                 );
                 // (the chosen row says which way it runs: choosing it again turns the order round)
                 match sort_hint(sort.key, sort.descending, k) {
@@ -557,7 +659,45 @@ fn invoke_shell(me: &Me, session: u64, id: u32, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::should_use_classic;
+    use super::{BgCtx, DESKTOP_MENU_REFRESH, ExtraRow, IconSize, LAYOUT_BASE, LayoutCommand, SORT_ORDER, SortName, ViewCmd, classic_layout, should_use_classic};
+    use rf_core::desktop::store::Store;
+
+    #[test]
+    fn classic_desktop_maps_the_selected_rows_to_layout_commands() {
+        let mut store = Store::default();
+        store.set_icon_size(IconSize::Small);
+        store.auto_arrange = true;
+        store.align_to_grid = false;
+        store.sort.key = SortName::Modified;
+        store.sort.descending = true;
+        let (rows, actions) = classic_layout(&BgCtx::default(), &store, true);
+        let [ExtraRow::Submenu { rows: view, .. }, ExtraRow::Submenu { rows: sort, .. },
+            ExtraRow::Command { item, .. }, ExtraRow::Separator] = &rows[..] else { panic!("wrong desktop menu order") };
+        assert_eq!(item.id, DESKTOP_MENU_REFRESH);
+        let cmds = |rows: &[ExtraRow]| rows.iter().filter_map(|r| match r {
+            ExtraRow::Command { item, checked } => Some((actions[(item.id - LAYOUT_BASE) as usize], *checked, item.enabled)),
+            _ => None,
+        }).collect::<Vec<_>>();
+        assert_eq!(cmds(view), [
+            (LayoutCommand::View(ViewCmd::Size(IconSize::Large)), false, true),
+            (LayoutCommand::View(ViewCmd::Size(IconSize::Medium)), false, true),
+            (LayoutCommand::View(ViewCmd::Size(IconSize::Small)), true, true),
+            (LayoutCommand::View(ViewCmd::AutoArrange), true, true),
+            (LayoutCommand::View(ViewCmd::AlignToGrid), false, true),
+            (LayoutCommand::View(ViewCmd::ShowIcons), true, true),
+        ]);
+        assert_eq!(cmds(sort), SORT_ORDER.map(|k| (LayoutCommand::Sort(k), k == SortName::Modified, true)));
+        assert!(matches!(sort.last(), Some(ExtraRow::Command { item, .. }) if item.label.ends_with('↓')));
+    }
+
+    #[test]
+    fn classic_desktop_respects_hidden_commands_and_forced_icon_visibility() {
+        let ctx = BgCtx { hide_sort: true, hide_refresh: true, icons_forced_hidden: true, ..Default::default() };
+        let (rows, actions) = classic_layout(&ctx, &Store::default(), true);
+        let [ExtraRow::Submenu { rows: view, .. }, ExtraRow::Separator] = &rows[..] else { panic!("unexpected menu item") };
+        assert!(matches!(view.last(), Some(ExtraRow::Command { item, checked: false }) if !item.enabled));
+        assert_eq!(actions.last(), Some(&LayoutCommand::View(ViewCmd::ShowIcons)));
+    }
 
     #[test]
     fn classic_menu_setting_matrix() {

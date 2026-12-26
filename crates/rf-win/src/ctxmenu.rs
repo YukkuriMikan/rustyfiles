@@ -53,6 +53,15 @@ pub struct ExtraItem {
     pub enabled: bool,
 }
 
+/// App commands at the head of a native menu. Labels may include an access
+/// key and a tab-separated shortcut, as in Windows' own menu rows.
+#[derive(Debug)]
+pub enum ExtraRow {
+    Command { item: ExtraItem, checked: bool },
+    Submenu { label: String, rows: Vec<ExtraRow> },
+    Separator,
+}
+
 const EXTRA_BASE: u32 = 0x9000;
 
 struct Pidl(*mut ITEMIDLIST);
@@ -291,7 +300,7 @@ pub fn show_for_items(
     extra: &[ExtraItem],
 ) -> anyhow::Result<MenuOutcome> {
     let cm = menu_for_items(owner, items)?;
-    run_menu(owner, &cm, working_dir(&ShellTarget::Items(items.to_vec())).as_deref(), items, screen, extended, true, extra, None)
+    run_menu(owner, &cm, working_dir(&ShellTarget::Items(items.to_vec())).as_deref(), items, screen, extended, true, extra, None, &[])
 }
 
 /// Menu for one item (used by the sidebar).
@@ -315,7 +324,7 @@ pub fn show_for_one_with_new(
     new_labels: Option<(&str, &str)>,
 ) -> anyhow::Result<MenuOutcome> {
     let cm = menu_for_one(owner, item)?;
-    run_menu(owner, &cm, working_dir(&ShellTarget::One(item.to_path_buf())).as_deref(), &[item.to_path_buf()], screen, extended, false, extra, new_labels)
+    run_menu(owner, &cm, working_dir(&ShellTarget::One(item.to_path_buf())).as_deref(), &[item.to_path_buf()], screen, extended, false, extra, new_labels, &[])
 }
 
 /// Background (empty space) menu of a folder.
@@ -326,8 +335,20 @@ pub fn show_for_background(
     extended: bool,
     extra: &[ExtraItem],
 ) -> anyhow::Result<MenuOutcome> {
+    show_background_with_prefix(owner, dir, screen, extended, extra, &[])
+}
+
+/// The desktop owns its layout; an ordinary folder's shell menu cannot change it.
+pub fn show_background_with_prefix(
+    owner: HWND,
+    dir: &Path,
+    screen: (i32, i32),
+    extended: bool,
+    extra: &[ExtraItem],
+    prefix: &[ExtraRow],
+) -> anyhow::Result<MenuOutcome> {
     let (cm, _site) = menu_for_background(owner, dir)?;
-    run_menu(owner, &cm, Some(dir), &[], screen, extended, false, extra, None)
+    run_menu(owner, &cm, Some(dir), &[], screen, extended, false, extra, None, prefix)
 }
 
 // ---------- the shell menu as data (rendered by the app's own Fluent menu) ----------
@@ -1222,6 +1243,39 @@ fn insert_sidebar_new(menu: windows::Win32::UI::WindowsAndMessaging::HMENU, new:
     }
 }
 
+fn insert_rows(menu: windows::Win32::UI::WindowsAndMessaging::HMENU, rows: &[ExtraRow]) -> windows::core::Result<()> {
+    use windows::Win32::UI::WindowsAndMessaging::{MF_CHECKED, MF_POPUP};
+
+    // SAFETY: successful insertion transfers submenu ownership to its parent.
+    // A failed insertion leaves it unattached and we must release it here.
+    unsafe {
+        for (i, row) in rows.iter().enumerate() {
+            let pos = i as u32;
+            match row {
+                ExtraRow::Separator => InsertMenuW(menu, pos, MF_BYPOSITION | MF_SEPARATOR, 0, PCWSTR::null())?,
+                ExtraRow::Command { item, checked } => {
+                    let label = crate::wide::wide(&item.label);
+                    let mut flags = MF_BYPOSITION | MF_STRING;
+                    if *checked { flags |= MF_CHECKED; }
+                    if !item.enabled { flags |= MF_GRAYED; }
+                    InsertMenuW(menu, pos, flags, (EXTRA_BASE + item.id) as usize, PCWSTR(label.as_ptr()))?;
+                }
+                ExtraRow::Submenu { label, rows } => {
+                    let title = crate::wide::wide(label);
+                    let sub = CreatePopupMenu()?;
+                    if let Err(e) = insert_rows(sub, rows).and_then(|()| {
+                        InsertMenuW(menu, pos, MF_BYPOSITION | MF_POPUP | MF_STRING, sub.0 as usize, PCWSTR(title.as_ptr()))
+                    }) {
+                        let _ = DestroyMenu(sub);
+                        return Err(e);
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn run_menu(
     owner: HWND,
     cm: &IContextMenu,
@@ -1232,6 +1286,7 @@ fn run_menu(
     can_rename: bool,
     extra: &[ExtraItem],
     new_labels: Option<(&str, &str)>,
+    prefix: &[ExtraRow],
 ) -> anyhow::Result<MenuOutcome> {
     unsafe {
         let hmenu = CreatePopupMenu()?;
@@ -1241,6 +1296,10 @@ fn run_menu(
             return Err(e.into());
         }
         insert_extras(hmenu, extra);
+        if let Err(e) = insert_rows(hmenu, prefix) {
+            let _ = DestroyMenu(hmenu);
+            return Err(e.into());
+        }
         if let Some((new, folder)) = new_labels {
             insert_sidebar_new(hmenu, new, folder);
         }
@@ -1846,6 +1905,33 @@ mod background_cascading_menus {
                 let _ = windows::Win32::UI::WindowsAndMessaging::DestroyMenu(self.0);
             }
         }
+    }
+
+    #[test]
+    fn native_prefix_preserves_shell_rows_and_marks_the_submenu_choices() -> anyhow::Result<()> {
+        use super::{EXTRA_BASE, ExtraItem, ExtraRow, insert_rows};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreatePopupMenu, GetMenuItemID, GetMenuState, GetSubMenu, InsertMenuW, MF_BYPOSITION, MF_CHECKED, MF_GRAYED, MF_STRING,
+        };
+        // SAFETY: all handles belong to this test thread and the root guard destroys the tree.
+        unsafe {
+            let root = MenuGuard(CreatePopupMenu()?);
+            InsertMenuW(root.0, 0, MF_BYPOSITION | MF_STRING, 12, windows::core::w!("Existing"))?;
+            let child = ExtraRow::Command { item: ExtraItem { id: 11, label: "Small".into(), enabled: false }, checked: true };
+            insert_rows(root.0, &[
+                ExtraRow::Submenu { label: "View".into(), rows: vec![child] },
+                ExtraRow::Separator,
+            ])?;
+            let sub = GetSubMenu(root.0, 0);
+            assert!(!sub.is_invalid());
+            assert_eq!(GetMenuItemID(sub, 0), EXTRA_BASE + 11);
+            let flags = GetMenuState(sub, 0, MF_BYPOSITION);
+            assert_ne!(flags, u32::MAX);
+            assert_ne!(flags & MF_CHECKED.0, 0);
+            assert_ne!(flags & MF_GRAYED.0, 0);
+            assert_eq!(GetMenuItemID(root.0, 2), 12);
+        }
+        Ok(())
     }
 
     fn canon(p: &Path) -> anyhow::Result<String> {
