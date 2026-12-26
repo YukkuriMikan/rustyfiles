@@ -2058,6 +2058,9 @@ fn make_islands(dock: &mut Dock, geo: &Geo, scale: f32, lines: Option<&rf_win::d
         dock.left = Some(entity);
     }
     if let Some((handle, hwnd, entity)) = middle {
+        if !rf_win::appvolume::discrete_wheel(hwnd, &gpui_platform_windows::SMOOTH_SCROLL) {
+            log::warn!("dock: could not disable smoothing for app volume wheel events");
+        }
         dock.placed.push(Placed { kind: Kind::Middle, handle, hwnd, glass: middle_glass });
         dock.middle = Some(entity);
     }

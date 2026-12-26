@@ -35,7 +35,7 @@ use crate::dock::winops;
 use crate::sysstatus::audio;
 
 /// One notch of the wheel, in hundredths of the full level.
-pub const STEP: i32 = 5;
+pub const STEP: i32 = 1;
 /// How far up the parents a sound's owner is looked for.
 const DEPTH: usize = 24;
 
@@ -53,15 +53,12 @@ impl Level {
     }
 }
 
-/// The level after `notches` of the wheel (up is positive): to the next multiple of [`STEP`] in that direction, then a step for each
-/// further notch, never below 0 or above 100. Turning up takes the mute off; turning down leaves it.
+/// One percentage point per detent, clamped to the mixer's range (issue 21).
 pub fn stepped(now: Level, notches: i32) -> Level {
     if notches == 0 {
         return now;
     }
-    let cur = now.percent();
-    let grid = if notches > 0 { cur.div_euclid(STEP) } else { (cur + STEP - 1).div_euclid(STEP) };
-    let next = ((grid + notches) * STEP).clamp(0, 100);
+    let next = now.percent().saturating_add(notches.saturating_mul(STEP)).clamp(0, 100);
     Level { volume: next as f32 / 100.0, muted: now.muted && notches < 0 }
 }
 
@@ -69,6 +66,47 @@ pub fn stepped(now: Level, notches: i32) -> Level {
 pub fn combined(levels: &[Level]) -> Option<Level> {
     let first = *levels.first()?;
     Some(levels.iter().skip(1).fold(first, |a, l| Level { volume: a.volume.max(l.volume), muted: a.muted && l.muted }))
+}
+
+/// A volume knob needs each detent immediately (issue 21). GPUI otherwise
+/// spreads it over frames, discarding the tail on reversal and leaving a
+/// fractional notch in the volume accumulator. Only the middle island's
+/// synchronous wheel dispatch bypasses smoothing, never a list or panel.
+pub fn discrete_wheel(hwnd: isize, smooth: &'static std::sync::atomic::AtomicBool) -> bool {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+    use windows::Win32::UI::WindowsAndMessaging::{WM_MOUSEWHEEL, WM_NCDESTROY};
+
+    unsafe extern "system" fn wheel(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, id: usize, data: usize) -> LRESULT {
+        // SAFETY: the subclass is attached on the window thread with a static
+        // flag. Synchronous dispatch returns before the next queued message.
+        unsafe {
+            if msg == WM_MOUSEWHEEL {
+                let smooth = &*(data as *const AtomicBool);
+                let previous = smooth.swap(false, Ordering::Relaxed);
+                let result = DefSubclassProc(h, msg, wp, lp);
+                smooth.store(previous, Ordering::Relaxed);
+                return result;
+            }
+            if msg == WM_NCDESTROY {
+                let _ = RemoveWindowSubclass(h, Some(wheel), id);
+            }
+            DefSubclassProc(h, msg, wp, lp)
+        }
+    }
+
+    // SAFETY: the caller owns this island; the reference outlives its HWND.
+    unsafe { SetWindowSubclass(HWND(hwnd as *mut _), Some(wheel), 1, std::ptr::from_ref(smooth) as usize).as_bool() }
+}
+
+/// Fine wheels can reverse mid-notch. Do not charge a new turn for the
+/// unfinished fraction in the opposite direction.
+pub fn app_notches(rest: &mut f32, turned: f32) -> i32 {
+    if turned.is_finite() && *rest * turned < 0.0 {
+        *rest = 0.0;
+    }
+    take_notches(rest, turned)
 }
 
 /// The whole notches in what the wheel has turned so far: `turned` (in notches, a part of one for a fine wheel or a touchpad) is added
@@ -603,31 +641,25 @@ mod tests {
     }
 
     #[test]
-    fn a_notch_goes_to_the_next_multiple_of_the_step() {
-        assert_eq!(stepped(at(50), 1).percent(), 55);
-        assert_eq!(stepped(at(50), -1).percent(), 45);
-        // from between two steps: to the next one in that direction, not a whole step further
-        assert_eq!(stepped(at(63), 1).percent(), 65);
-        assert_eq!(stepped(at(63), -1).percent(), 60);
-        assert_eq!(stepped(at(63), 3).percent(), 75);
-        assert_eq!(stepped(at(63), -2).percent(), 55);
-        // the ends
-        assert_eq!(stepped(at(98), 1).percent(), 100);
-        assert_eq!(stepped(at(100), 4).percent(), 100);
-        assert_eq!(stepped(at(3), -1).percent(), 0);
-        assert_eq!(stepped(at(0), -5).percent(), 0);
-        assert_eq!(stepped(at(0), 1).percent(), 5);
+    fn a_notch_moves_the_app_by_one_percentage_point() {
+        for start in 0..=100 {
+            for steps in -20..=20 {
+                assert_eq!(stepped(at(start), steps).percent(), (start + steps).clamp(0, 100));
+            }
+        }
+        assert_eq!(stepped(stepped(at(63), -1), 1), at(63));
+        assert_eq!(stepped(stepped(at(0), -1), 1), at(1));
         // nothing turned: as it was, to the last digit
         assert_eq!(stepped(Level { volume: 0.634, muted: true }, 0), Level { volume: 0.634, muted: true });
         // a level out of range is read as the nearest end
-        assert_eq!(stepped(Level { volume: 1.7, muted: false }, -1).percent(), 95);
+        assert_eq!(stepped(Level { volume: 1.7, muted: false }, -1).percent(), 99);
     }
 
     #[test]
     fn turning_up_takes_the_mute_off_and_turning_down_leaves_it() {
         let muted = Level { volume: 0.4, muted: true };
-        assert_eq!(stepped(muted, 1), Level { volume: 0.45, muted: false });
-        assert_eq!(stepped(muted, -1), Level { volume: 0.35, muted: true });
+        assert_eq!(stepped(muted, 1), Level { volume: 0.41, muted: false });
+        assert_eq!(stepped(muted, -1), Level { volume: 0.39, muted: true });
         assert!(!stepped(at(40), -1).muted && !stepped(at(40), 1).muted);
     }
 
@@ -639,6 +671,18 @@ mod tests {
         let m = |p: i32| Level { volume: p as f32 / 100.0, muted: true };
         assert_eq!(combined(&[m(30), at(20)]), Some(at(30)), "one of them still sounds");
         assert_eq!(combined(&[m(30), m(60)]), Some(m(60)));
+    }
+
+    #[test]
+    fn reversing_an_app_wheel_takes_the_first_notch_without_a_delay() {
+        let mut rest = 0.0;
+        assert_eq!(app_notches(&mut rest, -1.75), -1);
+        assert_eq!(app_notches(&mut rest, 1.0), 1);
+        assert_eq!(app_notches(&mut rest, 0.5), 0);
+        assert_eq!(app_notches(&mut rest, -0.25), 0);
+        assert_eq!(app_notches(&mut rest, -0.75), -1);
+        assert_eq!(app_notches(&mut rest, 1.0), 1);
+        assert_eq!(rest, 0.0);
     }
 
     #[test]
