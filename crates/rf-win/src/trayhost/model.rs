@@ -64,6 +64,7 @@ impl Changes {
     pub const VERSION: u8 = 8;
     pub const CALLBACK: u8 = 16;
     pub const OWNER: u8 = 32;
+    pub const BALLOON_CLEARED: u8 = 64;
     pub fn has(self, bit: u8) -> bool {
         self.0 & bit != 0
     }
@@ -497,7 +498,9 @@ impl TrayModel {
         }
         if let Some(b) = d.balloon() {
             if b.is_removal() {
-                self.icons[at].balloon = None;
+                if self.icons[at].balloon.take().is_some() {
+                    ch.set(Changes::BALLOON_CLEARED);
+                }
             } else {
                 self.balloon_seq += 1;
                 new_balloon = true;
@@ -840,11 +843,12 @@ mod tests {
         assert_eq!(o.events, vec![TrayEvent::Balloon(id)]);
         let b = m.icons()[0].balloon.clone().unwrap();
         assert_eq!((b.title.as_str(), b.text.as_str(), b.seq, b.at_ms), ("title", "body", 1, 42));
-        // an empty text removes the balloon, and says nothing
+        // Withdrawal wakes the strip once, without announcing another balloon.
         d.info.clear();
-        let o = m.apply(&req(Nim::Modify, d), none());
+        let o = m.apply(&req(Nim::Modify, d.clone()), none());
         assert!(m.icons()[0].balloon.is_none());
-        assert!(o.events.is_empty());
+        assert_eq!(o.events, vec![TrayEvent::Changed(id, Changes(Changes::BALLOON_CLEARED))]);
+        assert!(m.apply(&req(Nim::Modify, d), none()).events.is_empty());
         // a modify without NIF_INFO leaves a balloon alone and announces nothing new
         let mut d2 = data(1, 1, nif::INFO);
         d2.info = "again".into();

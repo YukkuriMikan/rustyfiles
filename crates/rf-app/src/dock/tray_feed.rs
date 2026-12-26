@@ -8,7 +8,7 @@
 //! snapshot ([`Feed::snapshot`]), so nothing the strip does on the interface thread opens a process, converts a picture or waits for
 //! the host. A burst of hints is one rebuild (everything queued is drained first) and rebuilds are at least [`GAP`] apart, with the
 //! last one always made, so a program that changes its tip a hundred times a second costs the interface at most about 25 wake-ups
-//! a second, and a change that alters nothing the strip draws (a balloon, a version) wakes nobody.
+//! a second, and a change that alters nothing the strip draws (a balloon with alerts off, a version) wakes nobody.
 //!
 //! WHAT RUNS WHEN. With the setting off nothing is attached: no thread, no timer, no lookup; [`Feed::snapshot`] is `None`, so the
 //! strip draws nothing and the island is as it was. [`attach`] (called by `shell::trayhost` when the host is up) starts the pump;
@@ -237,6 +237,8 @@ pub struct Converter {
     owners: HashMap<IconKey, OwnerRef>,
     programs: HashMap<IconKey, String>,
     seen: HashMap<IconId, Seen>,
+    alerts: bool,
+    app_ids: HashMap<(u32, String), Option<String>>,
     /// Counts every change of any icon, so a generation is never used twice, not even by an icon that left and came back.
     next_generation: u64,
 }
@@ -254,6 +256,8 @@ impl Converter {
             owners: HashMap::new(),
             programs: HashMap::new(),
             seen: HashMap::new(),
+            alerts: false,
+            app_ids: HashMap::new(),
             next_generation: 0,
         }
     }
@@ -391,13 +395,21 @@ impl Converter {
             self.seen.insert(ic.id, Seen { image_generation: ic.image_generation, tip: tip.clone(), picture: picture.clone(), generation });
             owners.insert(key, (ic.hwnd_handle(), ic.owner_pid));
             self.programs.insert(key, ic.owner_exe.clone());
-            out.push(TrayIcon { key, id, tip, picture, generation });
+            let (balloon, app_id) = if self.alerts {
+                let app_id = self.app_ids.entry((ic.owner_pid, ic.owner_exe.clone()))
+                    .or_insert_with(|| rf_win::dock::identity::process_aumid(ic.owner_pid));
+                (ic.balloon.as_ref().map(|b| (b.seq, b.at_ms)), app_id.clone())
+            } else {
+                (None, None)
+            };
+            out.push(TrayIcon { key, id, tip, picture, generation, balloon, app_id });
         }
         self.owners = owners;
         self.counts = counts;
         // what left the model is forgotten (its picture goes with it)
         self.seen.retain(|id, _| present.contains(id));
         self.path_cache.retain(|k, _| live_paths.contains(k));
+        self.app_ids.retain(|k, _| self.alerts && live_paths.contains(k));
         out
     }
 }
@@ -444,6 +456,7 @@ struct Inner {
     wake: Option<Sender<()>>,
     /// The island's buttons as last told ([`Feed::set_buttons_shown`]): the three indicators, and Windows Security.
     shown: (OwnButtons, bool),
+    alerts: bool,
 }
 
 pub struct Feed {
@@ -652,7 +665,7 @@ impl Feed {
 
 impl Default for Inner {
     fn default() -> Self {
-        Inner { port: None, published: None, epoch: 0, seq: 0, subs: Vec::new(), next_sub: 0, pump: None, wake: None, shown: (OWN_BUTTONS, true) }
+        Inner { port: None, published: None, epoch: 0, seq: 0, subs: Vec::new(), next_sub: 0, pump: None, wake: None, alerts: false, shown: (OWN_BUTTONS, true) }
     }
 }
 
@@ -683,7 +696,10 @@ fn run_pump(feed: Arc<Feed>, port: Arc<dyn HostPort>, events: Receiver<TrayEvent
     // anything (`left_out`) and how many icons are Explorer's own or carry a GUID, which is what the rule goes by)
     let mut said = FeedCounts::default();
     let mut rebuild = |conv: &mut Converter| {
-        let (buttons, security_shown) = feed.lock().shown;
+        let g = feed.lock();
+        let (buttons, security_shown) = g.shown;
+        conv.alerts = g.alerts;
+        drop(g);
         conv.set_shown(buttons, security_shown);
         let icons = conv.convert(&port.snapshot());
         if conv.counts() != said {
@@ -727,6 +743,17 @@ fn global() -> &'static Arc<Feed> {
 /// The shell host calls this when its tray host is up. Keep the returned guard as long as the host runs; dropping it detaches.
 pub fn attach(view: TrayView, events: Receiver<TrayEvent>) -> Attachment {
     global().attach(Arc::new(view), events, Box::new(RealPaths), GAP)
+}
+
+/// Wake the worker to include or drop notification metadata immediately.
+pub(super) fn set_alerts(on: bool) {
+    let mut g = global().lock();
+    if g.alerts != on {
+        g.alerts = on;
+        if let Some(wake) = &g.wake {
+            let _ = wake.try_send(());
+        }
+    }
 }
 
 /// The right island tells the feed which of its own buttons it draws now (issue 2741; [`Feed::set_buttons_shown`]).
@@ -949,6 +976,21 @@ mod tests {
     }
 
     #[test]
+    fn alerts_forward_balloon_identity_without_rebuilding_the_image() {
+        let h = FakeHost::new(false);
+        let s = spec(1, 1, 10, "a.exe", "a");
+        h.add(&s);
+        h.balloon(s.as_ref());
+        let mut c = Converter::new(table(&[]).0);
+        let muted = c.convert(&h.view.snapshot());
+        assert_eq!(muted[0].balloon, None);
+        c.alerts = true;
+        let shown = c.convert(&h.view.snapshot());
+        assert_eq!(shown[0].balloon.map(|b| b.0), Some(1));
+        assert_eq!(shown[0].generation, muted[0].generation);
+    }
+
+    #[test]
     fn an_icons_generation_moves_with_its_picture_or_tip_and_with_nothing_else() {
         let h = FakeHost::new(false);
         let mut s = spec(1, 1, 10, "a.exe", "bir");
@@ -956,7 +998,7 @@ mod tests {
         h.add(&s);
         let mut c = Converter::new(table(&[]).0);
         let g0 = c.convert(&h.view.snapshot())[0].generation;
-        // a balloon, a version, the same tip again: nothing the strip draws
+        // a balloon with alerts off, a version, the same tip again: nothing the strip draws
         h.balloon(s.as_ref());
         h.set_tip(s.as_ref(), "bir");
         let same = c.convert(&h.view.snapshot());

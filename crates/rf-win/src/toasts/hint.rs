@@ -3,13 +3,13 @@
 //! THE SIGNAL is a plain directory-change wait (`ReadDirectoryChangesW`, through `crate::watch`) on Windows' notification folder,
 //! `%LOCALAPPDATA%\Microsoft\Windows\Notifications`, where the notification database lives. A change there is only a HINT that the
 //! list may have changed: the worker then waits for the folder to settle ([`super::HINT_SETTLE`]), keeps at least
-//! [`super::HINT_MIN_GAP`] between two reads (the rule is [`super::read_at`], kept by [`HintTimer`]), and counts the list once. Nothing polls: with no change in the folder the thread
+//! [`super::HINT_MIN_GAP`] between two reads (the rule is [`super::read_at`], kept by [`HintTimer`]), and counts the list once. By default, with no change in the folder the thread
 //! sleeps in a channel and the only other wake-up is the panel closing. While the bell's panel is open the worker is paused ([`Dot::pause`]): the
 //! panel watches the folder itself, and a second read of the same list for a hint would only be waste. That every new notification touches the folder is an
 //! observation of the research and is not guaranteed by Windows; if the folder cannot be watched ([`Dot::hinted`] is false) the dot is only as
 //! fresh as the last time the panel was open, and the panel says what it saw when it closes ([`Dot::set`]).
 //!
-//! Only a COUNT is kept: the notifications read for it are dropped on the spot, with their texts.
+//! The optional tray summary also retains sender identities and notification keys, never notification text.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
@@ -19,11 +19,33 @@ use super::{Access, HintNotice, HintTimer};
 use crate::sysstatus::{Subscription, init_mta};
 use crate::watch::DirWatch;
 
-/// What the dot knows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The creation time distinguishes replacements when Windows recycles an id.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct SenderInfo {
+    pub id: u32,
+    pub created: i64,
+    pub app_id: String,
+    pub app: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DotCount {
     pub access: Access,
     pub count: usize,
+    pub sources: Vec<SenderInfo>,
+}
+
+impl DotCount {
+    pub fn from_panel(s: &super::Snapshot, track: bool) -> Self {
+        let sources = if track {
+            s.toasts.iter().map(|t| SenderInfo {
+                id: t.id, created: t.created, app_id: t.app_id.clone(), app: t.app.clone(),
+            }).collect()
+        } else {
+            Vec::new()
+        };
+        Self { access: s.access, count: s.toasts.len(), sources }
+    }
 }
 
 enum Msg {
@@ -97,6 +119,10 @@ impl Dot {
 /// Starts the worker: one read now, then one per genuine folder change. `callback` runs on the worker's thread, only when the count
 /// differs from the one told before.
 pub fn start(callback: impl Fn(DotCount) + Send + 'static) -> Dot {
+    start_tracking(false, callback)
+}
+
+pub fn start_tracking(track: bool, callback: impl Fn(DotCount) + Send + 'static) -> Dot {
     let (tx, rx) = channel::<Msg>();
     let hint_tx = tx.clone();
     let dir = notifications_dir().filter(|d| d.is_dir());
@@ -116,28 +142,40 @@ pub fn start(callback: impl Fn(DotCount) + Send + 'static) -> Dot {
         // (the timer only decides WHEN; every wait below is the time it asks for, so a second hint inside the wait cannot shorten it)
         let mut timer = HintTimer::default();
         let tell = |c: DotCount, last: &mut Option<DotCount>| {
-            if *last != Some(c) {
-                callback(c);
+            if last.as_ref() != Some(&c) {
+                callback(c.clone());
                 *last = Some(c);
             }
         };
         let read = |last_read: &mut Option<Instant>| -> (Option<DotCount>, Instant, bool) {
             let before = dir.as_deref().map(db_stamp);
-            let got = super::listener::count_now().map(|(access, count)| DotCount { access, count });
+            let got = if track {
+                super::listener::current_summary()
+            } else {
+                super::listener::count_now().map(|(access, count)| DotCount { access, count, sources: Vec::new() })
+            };
             let after = dir.as_deref().map(db_stamp);
             let finished = Instant::now();
             *last_read = Some(finished);
-            let may_read = got.is_some_and(|c| c.access.may_read());
+            let may_read = got.as_ref().is_some_and(|c| c.access.may_read());
             let wrote_self = may_read && matches!((before, after), (Some(a), Some(b)) if a != b);
             (got, finished, wrote_self)
         };
         let (initial, finished, wrote_self) = read(&mut last_read);
+        let read_ok = initial.is_some();
         if let Some(c) = initial {
             tell(c, &mut last);
         }
-        log_notice("dot", timer.read_done(initial.is_some(), finished, wrote_self));
+        log_notice("dot", timer.read_done(read_ok, finished, wrote_self));
+        let mut paused = false;
+        let mut verify_at = finished + Duration::from_secs(60);
         loop {
-            let msg = match timer.due(last_read) {
+            // While a sender is outstanding, reconcile missed directory changes. The
+            // panel owns refreshes when open. A healthy idle watch never polls.
+            let fallback = (track && !paused && (!hinted || last.as_ref().is_some_and(|c| !c.sources.is_empty())))
+                .then_some(verify_at);
+            let due = timer.due(last_read).into_iter().chain(fallback).min();
+            let msg = match due {
                 None => match rx.recv() {
                     Ok(m) => Some(m),
                     Err(_) => break,
@@ -151,17 +189,28 @@ pub fn start(callback: impl Fn(DotCount) + Send + 'static) -> Dot {
             match msg {
                 Some(Msg::Quit) => break,
                 Some(Msg::Set(c)) => {
-                    tell(c, &mut last);
                     let now = Instant::now();
                     last_read = Some(now);
+                    verify_at = now + Duration::from_secs(60);
                     timer.panel_told(now, c.access.may_read() && c.count > 0);
+                    tell(c, &mut last);
                 }
                 Some(Msg::Hint(at)) => timer.hint(at),
-                Some(Msg::Pause(p)) => timer.set_paused(p, Instant::now()),
+                Some(Msg::Pause(p)) => {
+                    paused = p;
+                    timer.set_paused(p, Instant::now());
+                }
                 None => {
-                    let before = last;
+                    let before = last.clone();
                     let (got, finished, wrote_self) = read(&mut last_read);
+                    if got.is_some() || fallback.is_some_and(|at| at <= finished) {
+                        verify_at = finished + Duration::from_secs(60);
+                    }
                     if let Some(c) = got {
+                        tell(c, &mut last);
+                    } else if fallback.is_some_and(|at| at <= finished) && let Some(mut c) = last.clone() {
+                        // A failed verification cannot leave stale icons permanently visible.
+                        c.sources.clear();
                         tell(c, &mut last);
                     }
                     log_notice("dot", timer.read_done(last != before, finished, wrote_self));
@@ -180,5 +229,25 @@ pub fn start(callback: impl Fn(DotCount) + Send + 'static) -> Dot {
         _end: Subscription::new(move || {
             let _ = quit.send(Msg::Quit);
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sender_change_with_the_same_count_only_affects_opted_in_readers() {
+        let mut snap = super::super::Snapshot {
+            access: Access::Granted, toasts: super::super::fake_toasts(100000), remove_refused: false,
+        };
+        let count = DotCount::from_panel(&snap, false);
+        let alerts = DotCount::from_panel(&snap, true);
+        snap.toasts[0].body.clear();
+        snap.toasts[0].title.clear();
+        assert_eq!(alerts, DotCount::from_panel(&snap, true));
+        snap.toasts[0].id += 10;
+        assert_eq!(count, DotCount::from_panel(&snap, false));
+        assert_ne!(alerts, DotCount::from_panel(&snap, true));
     }
 }

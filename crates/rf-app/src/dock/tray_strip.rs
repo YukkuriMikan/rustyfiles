@@ -30,6 +30,9 @@
 //! goes under it moves the ring along, and a click goes to the icon the ring is on. NOTHING CALLS `focus_strip` ON ITS OWN: the lead wires a key to it at the merge (the fake
 //! source can call it once after a delay, `RUSTYFILES_TRAY_FAKE_FOCUS_MS`).
 
+#[path = "tray_alerts.rs"]
+mod alerts;
+
 #[path = "tray_picker.rs"]
 pub(super) mod picker;
 
@@ -118,6 +121,9 @@ pub struct TrayState {
     snap: Option<TraySnapshot>,
     ids: Vec<StableId>,
     order: TrayOrder,
+    alerts: alerts::Alerts,
+    next_alert: Option<u64>,
+    alert_timer: Option<(u64, Task<()>)>,
     order_path: Option<PathBuf>,
     /// Where the order file stands: it is read when the first snapshot arrives, not at the dock's start.
     order_load: OrderLoad,
@@ -166,17 +172,23 @@ impl TrayState {
 
     fn rearrange(&mut self) {
         self.arr = self.order.arrange(&self.ids);
-        self.lay = ts::layout(&self.arr.all, &self.arr.hidden, self.limit);
+        self.lay = self.placed_layout();
+        self.next_alert = self.alerts.reveal(self.snap.as_ref(), &mut self.lay, alerts::now_ms());
+    }
+
+    fn placed_layout(&self) -> Layout {
+        let mut lay = ts::layout(&self.arr.all, &self.arr.hidden, self.limit);
         // Keep the ordinary drag placements in their original slots. Only explicit pins
         // may extend the strip, and unplaced icons still wait behind the chevron.
         let pinned = |i: usize| self.order.always_shown(&self.ids[i]);
-        if self.lay.overflow.iter().copied().any(pinned) {
+        if lay.overflow.iter().copied().any(pinned) {
             let cap = ts::capacity(self.limit);
-            self.lay.visible = self.arr.strip().into_iter().enumerate()
+            lay.visible = self.arr.strip().into_iter().enumerate()
                 .filter_map(|(slot, i)| (slot < cap || pinned(i)).then_some(i)).collect();
-            self.lay.overflow.retain(|&i| !pinned(i));
-            self.lay.chevron = !self.lay.overflow.is_empty();
+            lay.overflow.retain(|&i| !pinned(i));
+            lay.chevron = !lay.overflow.is_empty();
         }
+        lay
     }
 
     /// The strip's room now: the cap of the work area, or none while every icon is shown.
@@ -293,6 +305,8 @@ pub fn start(right: Entity<RightIsland>, cx: &mut App) {
     ts::set_compact(cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_tray_compact));
     ts::set_two_rows(cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_tray_two_rows));
     let all_icons = cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_tray_all_icons);
+    let alerts = cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_tray_alerts);
+    super::tray_feed::set_alerts(alerts);
     let path = crate::settings::app_dir().map(|d| d.join(tray_order::FILE));
     let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
     let tx = Mutex::new(tx);
@@ -306,6 +320,9 @@ pub fn start(right: Entity<RightIsland>, cx: &mut App) {
         snap: None,
         ids: Vec::new(),
         order: TrayOrder::new(),
+        alerts: alerts::Alerts::new(alerts),
+        next_alert: None,
+        alert_timer: None,
         order_path: path,
         order_load: OrderLoad::NotYet,
         unreadable: false,
@@ -401,6 +418,48 @@ pub fn layout_changed(cx: &mut App) {
     refresh(cx);
 }
 
+pub fn apply_alerts(enabled: bool, cx: &mut App) {
+    let Some(st) = cx.try_global::<TrayState>() else { return };
+    if st.alerts.enabled == enabled { return; }
+    super::tray_feed::set_alerts(enabled);
+    cx.global_mut::<TrayState>().alerts = alerts::Alerts::new(enabled);
+    update_alerts(cx);
+}
+
+pub fn set_sources(sources: Vec<rf_win::toasts::hint::SenderInfo>, cx: &mut App) {
+    let Some(st) = cx.try_global::<TrayState>() else { return };
+    if !st.alerts.enabled || st.alerts.sources == sources { return; }
+    cx.global_mut::<TrayState>().alerts.replace(sources);
+    update_alerts(cx);
+}
+
+fn update_alerts(cx: &mut App) {
+    if !cx.has_global::<TrayState>() { return; }
+    cx.update_global::<TrayState, _>(|st, _| {
+        st.rearrange();
+        st.follow_ring();
+    });
+    after_change(cx);
+}
+
+fn schedule_expiry(cx: &mut App) {
+    let Some(st) = cx.try_global::<TrayState>() else { return };
+    if st.alert_timer.as_ref().map(|t| t.0) == st.next_alert { return; }
+    let timer = st.next_alert.map(|at| {
+        let delay = Duration::from_millis(at.saturating_sub(alerts::now_ms()));
+        (at, cx.spawn(async move |cx| {
+            cx.background_executor().timer(delay).await;
+            cx.update(|cx| {
+                if cx.has_global::<TrayState>() {
+                    cx.global_mut::<TrayState>().alert_timer = None;
+                    update_alerts(cx);
+                }
+            });
+        }))
+    });
+    cx.global_mut::<TrayState>().alert_timer = timer;
+}
+
 fn refresh(cx: &mut App) {
     if !cx.has_global::<TrayState>() {
         return;
@@ -432,6 +491,7 @@ fn refresh(cx: &mut App) {
 
 /// The state changed: the island gets its new width, the host its new rectangles, the open panel its new size.
 fn after_change(cx: &mut App) {
+    schedule_expiry(cx);
     let Some(st) = cx.try_global::<TrayState>() else { return };
     let (right, extra, gone) = (st.right.clone(), st.lay.extra_width(), st.snap.is_none());
     if let Some(r) = right.upgrade() {
@@ -906,7 +966,7 @@ pub fn hover_move(src: Source, cx: &mut App) {
 }
 
 /// Hands one hover kind to the program that owns the icon at `src`.
-fn tell_hover(src: Source, kind: ClickKind, cx: &App) {
+fn tell_hover(src: Source, kind: ClickKind, cx: &mut App) {
     let Some(icon) = cx.try_global::<TrayState>().and_then(|st| st.icon_of(src)) else { return };
     let at = geo::cursor().or_else(|| source_rect(src, cx).map(|r| (r.left, r.top))).unwrap_or((0, 0));
     deliver(icon, kind, at, cx);
@@ -1089,10 +1149,15 @@ fn finish_click(ps: &PressState, cursor: (i32, i32), cx: &mut App) {
     }
 }
 
-fn deliver(icon: usize, kind: ClickKind, at: (i32, i32), cx: &App) {
+fn deliver(icon: usize, kind: ClickKind, at: (i32, i32), cx: &mut App) {
     let Some((key, id)) = cx.try_global::<TrayState>().and_then(|s| s.icons().get(icon)).map(|i| (i.key, i.id.clone())) else { return };
     if !tray_source::deliver_click(key, TrayClick { kind, at, id }) {
         log::debug!("tray: a click on an icon that is not there any more");
+    } else if !matches!(kind, ClickKind::HoverIn | ClickKind::HoverMove | ClickKind::HoverOut) {
+        let st = cx.global_mut::<TrayState>();
+        if let Some(snap) = &st.snap && st.alerts.clicked(snap, key, alerts::now_ms()) {
+            update_alerts(cx);
+        }
     }
 }
 
@@ -1311,6 +1376,9 @@ mod tests {
             snap: None,
             ids: Vec::new(),
             order: TrayOrder::new(),
+            alerts: Default::default(),
+            next_alert: None,
+            alert_timer: None,
             order_path: None,
             order_load: super::OrderLoad::Done,
             unreadable: false,
@@ -1449,6 +1517,25 @@ mod tests {
         st.rearrange();
         assert_eq!(st.lay.visible, vec![0, 1, 2, 3]);
         assert_eq!(st.lay.overflow, vec![4, 5]);
+    }
+
+    #[test]
+    fn temporary_icons_do_not_displace_pins_or_change_the_picker() {
+        let mut st = loaded(480.0);
+        let pin = st.ids[5].clone();
+        assert!(st.order.set_always_shown(&st.ids, &pin, true));
+        let before = st.order.to_json();
+        st.alerts.enabled = true;
+        let mut snap = tray_source::test_snapshot(0);
+        snap.icons[4].balloon = Some((1, super::alerts::now_ms()));
+        let _ = st.set_snapshot(Some(snap), Some(480.0));
+        assert_eq!(st.lay.visible, [0, 1, 2, 3, 5, 4]);
+        assert!(!st.lay.chevron);
+        assert_eq!(st.placed_layout().overflow, [4]);
+        let _ = st.set_snapshot(Some(tray_source::test_snapshot(0)), Some(480.0));
+        assert_eq!(st.lay.visible, [0, 1, 2, 3, 5]);
+        assert!(st.lay.chevron);
+        assert_eq!(before, st.order.to_json());
     }
 
     #[test]

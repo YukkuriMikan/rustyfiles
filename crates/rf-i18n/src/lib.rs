@@ -362,6 +362,7 @@ fn table(i: u16) -> Option<&'static HashMap<u32, &'static str>> {
             translations.entry(key_id("Dock'u yalnızca ikincil ekranlarda otomatik gizle")).or_insert("サブディスプレイのDockだけを自動的に隠す");
             translations.entry(key_id("Ana ekrandaki Dock görünür kalır. Bu seçeneği açtığınızda tüm ekranlarda otomatik gizleme kapanır.")).or_insert("メイン画面ではDockを表示したままにします。オンにすると、全画面向けの「Dockを自動的に隠す」はオフになります。");
             translations.entry(key_id("Açıkken tüm tepsi simgeleri görünür. Kapalıyken sağ adada her zaman gösterilecek simgeleri seçebilirsiniz.")).or_insert("オンにするとすべてのトレイアイコンを表示します。オフにすると、右のアイランドに常に表示するアイコンを個別に選べます。");
+            translations.entry(key_id("Bildirimli simgeleri geçici olarak göster")).or_insert("通知があるアイコンを一時的に表示");
             translations.entry(key_id("Her zaman gösterilecek simgeleri seç")).or_insert("常に表示するトレイアイコンを選択");
             translations.entry(key_id("Dock çalışmıyor. Dock'u açıp yeniden deneyin.")).or_insert("Dockを有効にしてから、もう一度お試しください。");
             translations.entry(key_id("Şu anda kullanılabilir tepsi simgesi yok.")).or_insert("現在、表示できるトレイアイコンはありません。");

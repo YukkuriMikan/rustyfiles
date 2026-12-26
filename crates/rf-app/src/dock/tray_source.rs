@@ -76,6 +76,9 @@ pub struct TrayIcon {
     /// The program's tip, as given (the strip cleans it). May be empty.
     pub tip: String,
     pub picture: Option<Arc<Bitmap>>,
+    /// Host sequence and arrival time only. Never copy balloon content into the strip.
+    pub balloon: Option<(u64, u64)>,
+    pub app_id: Option<String>,
     /// Changes whenever the picture or the tip changes.
     pub generation: u64,
 }
@@ -245,7 +248,7 @@ mod fake {
                     // each message makes the mail square a little lighter
                     let rgb = if mail { f.rgb.map(|c| c.saturating_add((self.messages * 24).min(120) as u8)) } else { f.rgb };
                     let generation = if mail { 1 + u64::from(self.messages) } else { 1 };
-                    TrayIcon { key: f.key, id: f.id, tip, picture: Some(Arc::new(square(rgb))), generation }
+                    TrayIcon { key: f.key, id: f.id, tip, balloon: None, app_id: None, picture: Some(Arc::new(square(rgb))), generation }
                 })
                 .collect();
             TraySnapshot { generation: self.generation + 1, icons, programs: Default::default() }
@@ -285,7 +288,10 @@ mod fake {
     }
 
     pub fn snapshot() -> TraySnapshot {
-        with(|s| s.model.snapshot())
+        let mut snap = with(|s| s.model.snapshot());
+        // Match the notification panel's sample mail app for end-to-end checks.
+        snap.programs.insert(101, "Deneme Posta.exe".into());
+        snap
     }
 
     pub fn subscribe(cb: Callback) -> Subscription {

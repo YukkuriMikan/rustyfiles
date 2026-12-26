@@ -2255,6 +2255,8 @@ pub struct Settings {
     /// panel. The strip grows to the left as far as its icons need, and the island's width follows. A dock that is off by default
     /// (a new setting) and has its own switch on the Dock page and in the island's menu.
     pub dock_tray_all_icons: bool,
+    /// Temporarily reveal hidden tray icons for pending notifications.
+    pub dock_tray_alerts: bool,
     /// Turning the mouse wheel over a running app's icon in the dock turns that app's own sound level up or down (on; issue 21).
     pub dock_scroll_volume: bool,
     /// With `dock_scroll_volume`, the wheel over a dock app's icon turns the system's overall volume instead of the app's own level,
@@ -2898,6 +2900,7 @@ impl Default for Settings {
             dock_tray_compact: false,
             dock_tray_two_rows: false,
             dock_tray_all_icons: false,
+            dock_tray_alerts: false,
             dock_scroll_volume: true,
             dock_scroll_volume_overall: false,
             dock_magnify: DockMagnify::Full,

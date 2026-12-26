@@ -54,6 +54,14 @@ fn choose(id: &StableId, on: bool, cx: &mut App) {
     }
 }
 
+fn toggle_alerts(_: &mut Window, cx: &mut App) {
+    crate::settings::update(cx, |s| s.dock_tray_alerts = !s.dock_tray_alerts);
+    let settings = cx.global::<crate::settings::Settings>();
+    super::super::control::tell_main_app(settings);
+    super::apply_alerts(settings.dock_tray_alerts, cx);
+    super::super::notif_state::sync(cx);
+}
+
 fn toggle_all(_: &mut Window, cx: &mut App) {
     crate::settings::update(cx, |s| s.dock_tray_all_icons = !s.dock_tray_all_icons);
     let settings = cx.global::<crate::settings::Settings>();
@@ -84,16 +92,20 @@ impl Render for Picker {
             .child(h_flex().items_center().gap_2()
                 .child(div().flex_1().child(t!("Tepsi simgelerinin tümü adada")))
                 .child(switch("tray-picker-all", &p, all, toggle_all)))
+            .child(h_flex().items_center().gap_2()
+                .child(div().flex_1().child(t!("Bildirimli simgeleri geçici olarak göster")))
+                .child(switch("tray-picker-alerts", &p, st.alerts.enabled, toggle_alerts)))
             .child(div().text_color(p.text_secondary).text_size(px(12.)).child(hint));
 
         let pal = super::super::panel::palette(cx);
         let mut rows = v_flex().gap_1().p_2();
         // Keep rows in place while toggling, even when the strip order changes.
+        let permanent = st.placed_layout();
         let mut seen = std::collections::HashSet::new();
         for (i, icon) in st.icons().iter().enumerate() {
             if !seen.insert(&icon.id) { continue; }
             let id = icon.id.clone();
-            let on = if all { st.order.place_of(&id) == Dest::Strip } else { st.lay.visible.contains(&i) };
+            let on = if all { st.order.place_of(&id) == Dest::Strip } else { permanent.visible.contains(&i) };
             let tip = rules::clean(&icon.tip).replace(['\r', '\n'], " ");
             let program = st.snap.as_ref().and_then(|s| s.programs.get(&icon.key)).map_or("", |name| name.trim());
             let title = if !tip.is_empty() {

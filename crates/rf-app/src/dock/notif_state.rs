@@ -1,14 +1,6 @@
-//! What the dock keeps of the notification list while the bell's panel is CLOSED: a count, nothing else (for the bell's badge).
-//!
-//! It is read once when the dock starts, again when the panel closes (the panel tells what it last saw) and, when the notification
-//! folder of Windows changes, once per burst of changes (`rf_win::toasts::hint`: a plain directory-change wait, no polling). So the
-//! badge is as fresh as the last signal; if the folder cannot be watched it is as fresh as the last time the panel was open. The
-//! texts of the notifications are never kept here: they are read for the count and dropped.
-//!
-//! While the panel is open the folder's changes are not read at all ([`panel_open`]): the panel polls the list itself.
-//!
-//! Everything starts only with the setting "rustyfiles bildirim panelini kullan" (`dock_own_notifications`, on by default); switched
-//! off, the worker and the folder watch end and the bell shows no badge (it opens Windows' own centre as before).
+//! The dock keeps a badge count and, when temporary tray icons are enabled, sender
+//! identities. The panel and the directory watcher share a feed. Notification text
+//! is never retained here. Changing the mode invalidates queued worker results.
 
 use futures::StreamExt;
 use gpui::*;
@@ -21,22 +13,28 @@ pub struct NotifState {
     pub access: Access,
     pub count: usize,
     dot: Option<Dot>,
+    tracking: bool,
+    epoch: u64,
     /// The bell's panel is open (it reads the list itself, so the worker's hint reads are paused).
     panel_open: bool,
     right: Entity<RightIsland>,
     /// The channel the worker's thread tells through (kept so that a worker started later uses the same task).
-    tx: futures::channel::mpsc::UnboundedSender<DotCount>,
+    tx: futures::channel::mpsc::UnboundedSender<(u64, DotCount)>,
 }
 
 impl Global for NotifState {}
 
 /// Sets the state up (nothing runs yet): called once, when the right island exists.
 pub fn init(right: Entity<RightIsland>, cx: &mut App) {
-    let (tx, mut rx) = futures::channel::mpsc::unbounded::<DotCount>();
-    cx.set_global(NotifState { access: Access::NotAsked, count: 0, dot: None, panel_open: false, right, tx });
+    let (tx, mut rx) = futures::channel::mpsc::unbounded::<(u64, DotCount)>();
+    cx.set_global(NotifState { access: Access::NotAsked, count: 0, dot: None, tracking: false, epoch: 0, panel_open: false, right, tx });
     cx.spawn(async move |cx| {
-        while let Some(c) = rx.next().await {
-            cx.update(|cx| apply(c, cx));
+        while let Some((epoch, c)) = rx.next().await {
+            cx.update(|cx| {
+                if cx.try_global::<NotifState>().is_some_and(|s| s.epoch == epoch && !s.panel_open) {
+                    apply(c, cx);
+                }
+            });
         }
     })
     .detach();
@@ -44,8 +42,9 @@ pub fn init(right: Entity<RightIsland>, cx: &mut App) {
 }
 
 fn apply(c: DotCount, cx: &mut App) {
-    if !cx.has_global::<NotifState>() {
-        return;
+    let Some(state) = cx.try_global::<NotifState>() else { return };
+    if state.tracking {
+        super::tray_strip::set_sources(c.sources, cx);
     }
     let right = {
         let s = cx.global_mut::<NotifState>();
@@ -76,15 +75,21 @@ pub fn sync(cx: &mut App) {
     if !cx.has_global::<NotifState>() {
         return;
     }
-    let on = cx.try_global::<crate::settings::Settings>().is_none_or(|s| s.dock_own_notifications);
-    let running = cx.global::<NotifState>().dot.is_some();
-    if on == running {
+    let settings = cx.try_global::<crate::settings::Settings>();
+    let tracking = settings.is_some_and(|s| s.dock_tray_alerts);
+    let on = tracking || settings.is_none_or(|s| s.dock_own_notifications);
+    let state = cx.global_mut::<NotifState>();
+    if on == state.dot.is_some() && tracking == state.tracking {
         return;
     }
+    state.dot = None;
+    state.tracking = tracking;
+    state.epoch += 1;
     if on {
-        let tx = cx.global::<NotifState>().tx.clone();
-        let dot = toasts::hint::start(move |c| {
-            let _ = tx.unbounded_send(c);
+        let epoch = state.epoch;
+        let tx = state.tx.clone();
+        let dot = toasts::hint::start_tracking(tracking, move |c| {
+            let _ = tx.unbounded_send((epoch, c));
         });
         log::debug!("notifications: the badge's count is followed (the folder is watched: {})", dot.hinted());
         let s = cx.global_mut::<NotifState>();
@@ -117,17 +122,16 @@ pub fn panel_open(open: bool, cx: &mut App) {
 
 /// The number on the bell's badge (issue 1953): the count of notifications, while the badge is worn.
 pub fn badge(cx: &App) -> Option<usize> {
+    if cx.try_global::<crate::settings::Settings>().is_some_and(|s| !s.dock_own_notifications) { return None; }
     cx.try_global::<NotifState>().filter(|s| s.dot.is_some() && toasts::dot_visible(s.access, s.count)).map(|s| s.count)
 }
 
 /// The open panel found this: the badge follows at once, and the worker takes it as the count.
-pub fn told_by_panel(access: Access, count: usize, cx: &mut App) {
-    if !cx.has_global::<NotifState>() {
-        return;
-    }
-    let c = DotCount { access, count };
-    if let Some(dot) = cx.global::<NotifState>().dot.as_ref() {
-        dot.set(c);
+pub fn told_by_panel(snapshot: &toasts::Snapshot, cx: &mut App) {
+    let Some(s) = cx.try_global::<NotifState>() else { return };
+    let c = DotCount::from_panel(snapshot, s.tracking);
+    if let Some(dot) = s.dot.as_ref() {
+        dot.set(c.clone());
     }
     apply(c, cx);
 }

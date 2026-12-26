@@ -272,6 +272,16 @@ fn raw_access(l: &UserNotificationListener) -> RawAccess {
 
 /// One reading of the list. Blocks for the few milliseconds the call takes (this thread is not the UI's). `None` when the list could
 /// not be had this time although access is granted (a passing error of Windows' notification service): that is not an empty list.
+pub(super) fn current_summary() -> Option<super::hint::DotCount> {
+    let snapshot = if let Some(f) = fake_from_env() {
+        fake_snapshot(f, &fake_toasts(now_unix()))
+    } else {
+        let listener = UserNotificationListener::Current().ok()?;
+        read(Some(&listener))?
+    };
+    Some(super::hint::DotCount::from_panel(&snapshot, true))
+}
+
 fn read(listener: Option<&UserNotificationListener>) -> Option<Snapshot> {
     let Some(l) = listener else { return Some(Snapshot::empty(Access::Unavailable)) };
     let access = access_of(raw_access(l));

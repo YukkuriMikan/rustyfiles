@@ -300,7 +300,7 @@ impl NotifView {
         let groups = notif_model::keep_group_order(&prev_keys, &prev_ids, &snap.toasts, raw_groups);
         let order = toasts::draw_order(&snap.toasts, &groups);
         self.cursor = toasts::keep_cursor(&self.order, self.cursor, &order);
-        notif_state::told_by_panel(snap.access, snap.toasts.len(), cx);
+        notif_state::told_by_panel(&snap, cx);
         // (a notification that left and is no longer listed is done with)
         self.leaving.retain(|(id, _, _)| snap.toasts.iter().any(|t| t.id == *id));
         self.groups = groups;
