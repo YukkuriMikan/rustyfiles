@@ -11,7 +11,7 @@ use super::model::IconId;
 use super::shared::{Shared, bump};
 use super::traits::OwnerSend;
 use crate::tray_wire::Point;
-use crate::tray_wire::click::{ClickOptions, HostEvent, IconRef, anchor_for, callbacks, callbacks_unknown, grants_foreground};
+use crate::tray_wire::click::{ClickOptions, HostEvent, IconRef, anchor_for, callbacks, callbacks_unknown, ev, grants_foreground};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClickRequest {
@@ -52,6 +52,49 @@ pub fn owner_alive(owners: &dyn OwnerSend, hwnd: isize, pid: u32) -> bool {
 /// An icon's owner as a caller saw it: `(window handle, process id)`.
 pub type OwnerRef = (isize, u32);
 
+/// Programs with a native tooltip need the matching close even if the icon leaves
+/// the strip before the pointer does (issue 3084). Never replay a button event.
+#[derive(Clone, Copy)]
+pub(crate) struct Popup {
+    pub id: IconId,
+    owner: OwnerRef,
+    uid: u32,
+    callback: u32,
+    missed_sweep: bool,
+    retry_close: bool,
+}
+
+fn retry_leave(shared: &Shared, id: IconId, owner: OwnerRef) {
+    if let Some(p) = shared.state.lock().popup.as_mut().filter(|p| p.id == id && p.owner == owner) {
+        p.retry_close = true;
+    }
+}
+
+/// Take the old target under the model lock, but validate and notify it outside.
+/// A stale callback must never reach a different process using the same HWND.
+pub(crate) fn finish_popup(shared: &Shared, owners: &dyn OwnerSend, force: bool) {
+    let popup = {
+        let mut st = shared.state.lock();
+        let Some(p) = st.popup else { return };
+        let current = st.model.get(p.id).is_some_and(|i| {
+            !i.hidden() && (i.hwnd_handle(), i.owner_pid) == p.owner && i.uid == p.uid
+                && i.callback == Some(p.callback) && i.version == crate::tray_wire::IconVersion::V4
+        });
+        if !force && current && (!p.retry_close || p.missed_sweep) {
+            return;
+        }
+        st.popup = None;
+        p
+    };
+    let (hwnd, pid) = popup.owner;
+    if owner_alive(owners, hwnd, pid) {
+        let lp = crate::tray_wire::click::pack_lparam_v4(ev::NIN_POPUPCLOSE, popup.uid);
+        if owners.send_notify(hwnd, popup.callback, 0, lp) {
+            bump(&shared.counters.clicks_sent);
+        }
+    }
+}
+
 pub fn deliver(shared: &Shared, owners: &dyn OwnerSend, req: &ClickRequest) -> ClickOutcome {
     deliver_expecting(shared, owners, req, None)
 }
@@ -72,7 +115,15 @@ pub fn deliver_expecting(shared: &Shared, owners: &dyn OwnerSend, req: &ClickReq
     }
     let Some(callback) = callback else { return ClickOutcome::NoCallback };
     if !owner_alive(owners, hwnd, pid) {
-        shared.drop_icon(req.id);
+        // A single inconclusive lookup during pointer motion is not an icon
+        // deletion. Fail closed and let the periodic sweep check the owner again.
+        if matches!(req.event, HostEvent::HoverIn | HostEvent::HoverMove | HostEvent::HoverOut) {
+            if req.event == HostEvent::HoverOut {
+                retry_leave(shared, req.id, (hwnd, pid));
+            }
+        } else {
+            shared.drop_icon(req.id, (hwnd, pid));
+        }
         bump(&shared.counters.clicks_dropped);
         return ClickOutcome::OwnerGone;
     }
@@ -86,8 +137,23 @@ pub fn deliver_expecting(shared: &Shared, owners: &dyn OwnerSend, req: &ClickReq
     // (an icon whose version Explorer holds and we never saw gets the messages of every version: see `callbacks_unknown`)
     let list = if version_known { callbacks(IconRef { uid, version }, req.event, anchor, req.opts) } else { callbacks_unknown(uid, req.event, anchor, req.opts) };
     for cb in list {
+        if cb.event == ev::NIN_POPUPOPEN {
+            finish_popup(shared, owners, true);
+        }
         if !owners.send_notify(hwnd, callback, cb.wparam, cb.lparam) {
+            if cb.event == ev::NIN_POPUPCLOSE {
+                retry_leave(shared, req.id, (hwnd, pid));
+            }
             return ClickOutcome::Failed { sent };
+        }
+        if cb.event == ev::NIN_POPUPOPEN {
+            shared.state.lock().popup = Some(Popup {
+                id: req.id, owner: (hwnd, pid), uid, callback, missed_sweep: false, retry_close: false,
+            });
+            // A concurrent delete may have arrived while the callback was queued.
+            finish_popup(shared, owners, false);
+        } else if cb.event == ev::NIN_POPUPCLOSE {
+            shared.state.lock().popup.take_if(|p| p.id == req.id && p.owner == (hwnd, pid));
         }
         sent += 1;
         bump(&shared.counters.clicks_sent);
@@ -99,8 +165,24 @@ pub fn deliver_expecting(shared: &Shared, owners: &dyn OwnerSend, req: &ClickReq
 pub fn sweep(shared: &Shared, owners: &dyn OwnerSend) -> usize {
     let list = shared.state.lock().model.owners();
     // (the questions are asked with no lock held)
-    let dead: Vec<IconId> = list.into_iter().filter(|(_, hwnd, pid)| !owner_alive(owners, *hwnd, *pid)).map(|(id, _, _)| id).collect();
-    dead.into_iter().filter(|id| shared.drop_icon(*id)).count()
+    let mut dropped = 0;
+    for (id, hwnd, pid) in list {
+        let alive = owner_alive(owners, hwnd, pid);
+        // A visible native popup would outlive its only way to get a close.
+        // Give that owner one more sweep, without sending anything while unverified.
+        if let Some(p) = shared.state.lock().popup.as_mut().filter(|p| p.id == id && p.owner == (hwnd, pid)) {
+            if !alive && !p.missed_sweep {
+                p.missed_sweep = true;
+                continue;
+            }
+            p.missed_sweep = !alive;
+        }
+        if !alive && shared.drop_icon(id, (hwnd, pid)) {
+            dropped += 1;
+        }
+    }
+    finish_popup(shared, owners, false);
+    dropped
 }
 
 #[cfg(test)]
@@ -220,6 +302,56 @@ mod tests {
         assert_eq!(deliver(&s, &o, &click(id, HostEvent::MiddleClick)), ClickOutcome::Sent(2));
         let kinds: Vec<isize> = o.sent().iter().map(|s| s.3).collect();
         assert_eq!(kinds, vec![ev::WM_LBUTTONDBLCLK as isize, ev::WM_LBUTTONUP as isize, ev::WM_MBUTTONDOWN as isize, ev::WM_MBUTTONUP as isize]);
+    }
+
+    fn rich_hover(id: IconId, event: HostEvent) -> ClickRequest {
+        ClickRequest { opts: ClickOptions { rich_popups: true }, ..click(id, event) }
+    }
+
+    #[test]
+    fn a_transient_owner_miss_on_leave_keeps_the_icon_and_closes_the_popup_on_recovery() {
+        let (s, id) = shared_with(IconVersion::V4, 0x1234, 0, 50);
+        let o = FakeOwners::new();
+        o.add_window(0x1234, 50);
+        assert_eq!(deliver(&s, &o, &rich_hover(id, HostEvent::HoverIn)), ClickOutcome::Sent(2));
+        o.remove_window(0x1234);
+        assert_eq!(deliver(&s, &o, &rich_hover(id, HostEvent::HoverOut)), ClickOutcome::OwnerGone);
+        assert_eq!(o.sent().len(), 2);
+        o.add_window(0x1234, 50);
+        assert_eq!(sweep(&s, &o), 0);
+        assert_eq!(s.snapshot().icons.len(), 1);
+        assert_eq!(o.sent().last().unwrap().3, ev::NIN_POPUPCLOSE as isize);
+        assert_eq!(sweep(&s, &o), 0);
+        assert_eq!(o.sent().len(), 3);
+    }
+
+    #[test]
+    fn the_sweep_still_retires_an_orphaned_popup_without_contacting_a_reused_handle() {
+        let (s, id) = shared_with(IconVersion::V4, 0x1234, 0, 50);
+        let o = FakeOwners::new();
+        o.add_window(0x1234, 50);
+        deliver(&s, &o, &rich_hover(id, HostEvent::HoverIn));
+        o.remove_window(0x1234);
+        assert_eq!(sweep(&s, &o), 0);
+        o.add_window(0x1234, 51);
+        assert_eq!(sweep(&s, &o), 1);
+        assert!(s.state.lock().popup.is_none());
+        assert_eq!(o.sent().len(), 2);
+    }
+
+    #[test]
+    fn a_single_missed_sweep_while_hovered_does_not_orphan_the_popup() {
+        let (s, id) = shared_with(IconVersion::V4, 0x1234, 0, 50);
+        let o = FakeOwners::new();
+        o.add_window(0x1234, 50);
+        deliver(&s, &o, &rich_hover(id, HostEvent::HoverIn));
+        o.remove_window(0x1234);
+        assert_eq!(sweep(&s, &o), 0);
+        o.add_window(0x1234, 50);
+        assert_eq!(sweep(&s, &o), 0);
+        assert_eq!(deliver(&s, &o, &rich_hover(id, HostEvent::HoverOut)), ClickOutcome::Sent(1));
+        assert_eq!(o.sent().len(), 3);
+        assert_eq!(o.sent().last().unwrap().3, ev::NIN_POPUPCLOSE as isize);
     }
 
     #[test]

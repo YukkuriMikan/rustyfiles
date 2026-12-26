@@ -183,7 +183,13 @@ impl Core {
     /// `TaskbarCreated` reached our window: Explorer (re)created its taskbar. The model is kept (programs add their icons again and
     /// the model merges them); the relay looks for the new window at the next message.
     pub fn on_taskbar_created(&self) {
+        self.close_popup();
         self.relay.invalidate();
+    }
+
+    /// Close any native hover UI before asking programs to re-register.
+    pub fn close_popup(&self) {
+        clicks::finish_popup(&self.shared, &*self.owners, true);
     }
 
     /// Explorer's tray window as of now, for the window code that mirrors its rectangle.
@@ -302,6 +308,9 @@ impl Core {
         }
         let prep = self.prepare(req, verdict);
         let out = self.shared.apply(req, prep);
+        if !out.events.is_empty() {
+            clicks::finish_popup(&self.shared, &*self.owners, false);
+        }
         self.count_nim(req.message, Some(out.note));
         if matches!(out.note, ApplyNote::ModifyUnknown | ApplyNote::DeleteUnknown | ApplyNote::VersionRefused) {
             self.say_unknown(req, verdict);
@@ -554,6 +563,33 @@ mod tests {
         let mut v = data(1, 1, 0);
         v.timeout_or_version = version;
         block(&req(Nim::SetVersion, v))
+    }
+
+    #[test]
+    fn removing_a_hovered_icon_closes_its_popup_only_for_the_original_owner() {
+        use crate::tray_wire::click::{ClickOptions, HostEvent, ev};
+        for reused in [false, true] {
+            let r = rig(None, CoreConfig::default());
+            r.owners.add_window(1, 42);
+            r.core.on_copydata(DW_NOTIFY_ICON, &icon_block(Nim::Add, 1, 1, nif::MESSAGE, 0), raw());
+            r.core.on_copydata(DW_NOTIFY_ICON, &version_msg(4), raw());
+            let id = r.core.shared.snapshot().icons[0].id;
+            let enter = ClickRequest {
+                id, event: HostEvent::HoverIn, cursor: Default::default(), icon_top_left: Default::default(),
+                opts: ClickOptions { rich_popups: true },
+            };
+            assert_eq!(r.core.click(&enter), ClickOutcome::Sent(2));
+            if reused { r.owners.add_window(1, 43); }
+            r.core.on_copydata(DW_NOTIFY_ICON, &icon_block(Nim::Delete, 1, 1, 0, 0), raw());
+            assert!(r.core.shared.snapshot().icons.is_empty());
+            let sent = r.owners.sent();
+            assert_eq!(sent.len(), if reused { 2 } else { 3 });
+            if !reused {
+                assert_eq!(sent[2].3, crate::tray_wire::click::pack_lparam_v4(ev::NIN_POPUPCLOSE, 1));
+            }
+            r.core.close_popup();
+            assert_eq!(sent, r.owners.sent());
+        }
     }
 
     #[test]

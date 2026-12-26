@@ -88,6 +88,7 @@ pub(crate) fn bump(c: &AtomicU64) {
 
 pub(crate) struct State {
     pub model: TrayModel,
+    pub popup: Option<super::clicks::Popup>,
     /// The rectangle (screen coordinates) the interface reports for each icon, for `Shell_NotifyIconGetRect`.
     pub rects: HashMap<IconId, Rect>,
     /// LOG-ONLY mode: the keys of the icons seen, and nothing else about them.
@@ -108,7 +109,7 @@ impl Shared {
     pub fn new() -> (Shared, Receiver<TrayEvent>) {
         let (tx, rx) = bounded(EVENT_QUEUE);
         let s = Shared {
-            state: Mutex::new(State { model: TrayModel::new(), rects: HashMap::new(), seen_keys: HashSet::new(), fallback_rect: None }),
+            state: Mutex::new(State { model: TrayModel::new(), popup: None, rects: HashMap::new(), seen_keys: HashSet::new(), fallback_rect: None }),
             generation: AtomicU64::new(0),
             beat: AtomicU64::new(0),
             counters: Counters::default(),
@@ -213,9 +214,14 @@ impl Shared {
     }
 
     /// Removes an icon whose owner is gone. True if it was there.
-    pub(crate) fn drop_icon(&self, id: IconId) -> bool {
+    pub(crate) fn drop_icon(&self, id: IconId, owner: super::clicks::OwnerRef) -> bool {
         let (removed, g) = {
             let mut st = self.state.lock();
+            // A re-add can replace the owner while the caller checks the window.
+            if st.model.get(id).is_none_or(|i| (i.hwnd_handle(), i.owner_pid) != owner) {
+                return false;
+            }
+            st.popup.take_if(|p| p.id == id);
             st.rects.remove(&id);
             let r = st.model.remove(id);
             (r, st.model.generation())

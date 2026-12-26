@@ -743,6 +743,9 @@ fn wndproc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             LRESULT(0)
         }
         WM_CLOSE => {
+            if let Some(core) = core_rc() {
+                core.close_popup();
+            }
             destroy_own(hwnd);
             LRESULT(0)
         }

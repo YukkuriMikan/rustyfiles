@@ -143,6 +143,8 @@ pub struct TrayState {
     /// (and each one's shadow layer, `icon_shadow`: made with it, retired with it)
     images: HashMap<IconKey, (u64, Arc<RenderImage>, Option<Arc<RenderImage>>)>,
     hover: Option<Source>,
+    hover_key: Option<IconKey>,
+    hover_watch: Option<Task<()>>,
     press: Option<PressState>,
     drag: Option<Drag>,
     kb: Option<Keyboard>,
@@ -168,6 +170,14 @@ impl TrayState {
             Source::Overflow(k) => self.lay.overflow.get(k).copied(),
             Source::Chevron => None,
         }
+    }
+
+    fn key_at_source(&self, src: Source) -> Option<IconKey> {
+        Some(self.icons().get(self.icon_of(src)?)?.key)
+    }
+
+    fn hovered_icon(&self) -> Option<usize> {
+        self.index_of(self.hover_key?)
     }
 
     fn rearrange(&mut self) {
@@ -255,6 +265,8 @@ impl TrayState {
         if self.snap.is_none() {
             self.kb = None;
             self.hover = None;
+            self.hover_key = None;
+            self.hover_watch = None;
             // a host that comes back must be told where the icons are again, even when they come back where they were
             SENT.with(|s| s.borrow_mut().forget());
         }
@@ -333,6 +345,8 @@ pub fn start(right: Entity<RightIsland>, cx: &mut App) {
         ovf: ts::OvfLimits::for_work(1920.0, 1040.0),
         images: HashMap::new(),
         hover: None,
+        hover_key: None,
+        hover_watch: None,
         press: None,
         drag: None,
         kb: None,
@@ -509,8 +523,13 @@ fn after_change(cx: &mut App) {
     // an open tip follows what the icon under the pointer says now (its tip or its place changed)
     let hovered = cx.try_global::<TrayState>().and_then(|s| s.hover);
     if let Some(src) = hovered {
-        let anchor = tip_anchor(src, cx);
-        super::tray_tip::update(anchor, cx);
+        let st = cx.global::<TrayState>();
+        if st.hover_key != st.key_at_source(src) {
+            hover(src, false, cx);
+        } else {
+            let anchor = tip_anchor(src, cx);
+            super::tray_tip::update(anchor, cx);
+        }
     }
 }
 
@@ -938,7 +957,29 @@ pub fn hover(src: Source, on: bool, cx: &mut App) {
             if let Some(old) = current {
                 tell_hover(old, ClickKind::HoverOut, cx);
             }
-            cx.update_global::<TrayState, _>(|s, _| s.hover = Some(src));
+            let watch = cx.spawn(async move |cx| {
+                // GPUI can miss a leave across windows. Native popups (issue 3084) also
+                // need a leave when there is no text for our own tooltip to track.
+                loop {
+                    cx.background_executor().timer(Duration::from_millis(100)).await;
+                    if !cx.update(|cx| {
+                        let Some(st) = cx.try_global::<TrayState>() else { return false };
+                        if st.hover != Some(src) { return false; }
+                        if st.hover_key != st.key_at_source(src) || host::is_fullscreen(cx)
+                            || source_rect(src, cx).is_none_or(|r| geo::cursor().is_some_and(|p| rules::pointer_off(p, r)))
+                        {
+                            hover(src, false, cx);
+                            return false;
+                        }
+                        true
+                    }) { break; }
+                }
+            });
+            cx.update_global::<TrayState, _>(|s, _| {
+                s.hover = Some(src);
+                s.hover_key = s.key_at_source(src);
+                s.hover_watch = Some(watch);
+            });
             if !pressed {
                 tell_hover(src, ClickKind::HoverIn, cx);
             }
@@ -947,7 +988,11 @@ pub fn hover(src: Source, on: bool, cx: &mut App) {
         super::tray_tip::hover(anchor, cx);
     } else if current == Some(src) {
         tell_hover(src, ClickKind::HoverOut, cx);
-        cx.update_global::<TrayState, _>(|s, _| s.hover = None);
+        cx.update_global::<TrayState, _>(|s, _| {
+            s.hover = None;
+            s.hover_key = None;
+            s.hover_watch = None;
+        });
         // (moving from one cell to the next is a leave and then an enter in one go: the tip is told only if nothing was entered)
         cx.defer(|cx| {
             if cx.try_global::<TrayState>().is_some_and(|s| s.hover.is_none()) {
@@ -960,14 +1005,19 @@ pub fn hover(src: Source, on: bool, cx: &mut App) {
 /// The pointer moved inside a source. Only the source the pointer stands on is told and never while a button is held.
 pub fn hover_move(src: Source, cx: &mut App) {
     let Some(st) = cx.try_global::<TrayState>() else { return };
-    if st.hover == Some(src) && st.press.is_none() {
+    if st.press.is_some() { return; }
+    if st.hover == Some(src) {
         tell_hover(src, ClickKind::HoverMove, cx);
+    } else if st.hover.is_none() && source_rect(src, cx).zip(geo::cursor()).is_some_and(|(r, p)| !rules::pointer_off(p, r)) {
+        // The toolkit can still consider this cell hovered after a missed leave.
+        hover(src, true, cx);
     }
 }
 
-/// Hands one hover kind to the program that owns the icon at `src`.
+/// A notification can move another icon into this cell before the leave arrives.
 fn tell_hover(src: Source, kind: ClickKind, cx: &mut App) {
-    let Some(icon) = cx.try_global::<TrayState>().and_then(|st| st.icon_of(src)) else { return };
+    let Some(st) = cx.try_global::<TrayState>() else { return };
+    let Some(icon) = st.hovered_icon() else { return };
     let at = geo::cursor().or_else(|| source_rect(src, cx).map(|r| (r.left, r.top))).unwrap_or((0, 0));
     deliver(icon, kind, at, cx);
 }
@@ -1389,6 +1439,8 @@ mod tests {
             ovf: ts::OvfLimits::for_work(2560.0, 1392.0),
             images: HashMap::new(),
             hover: None,
+            hover_key: None,
+            hover_watch: None,
             press: None,
             drag: None,
             kb: None,
@@ -1409,6 +1461,20 @@ mod tests {
         }
         let _ = st.set_snapshot(Some(snap), Some(work_width));
         st
+    }
+
+    #[test]
+    fn a_hover_follows_the_original_icon_when_the_strip_is_reordered() {
+        let mut st = loaded(2560.0);
+        let src = Source::Strip(0);
+        st.hover = Some(src);
+        st.hover_key = st.key_at_source(src);
+        let key = st.hover_key.unwrap();
+        assert!(st.move_icon(st.icon_of(src).unwrap(), Dest::Hidden, 0));
+        assert_ne!(st.hover_key, st.key_at_source(src));
+        assert_eq!(st.icons()[st.hovered_icon().unwrap()].key, key);
+        let _ = st.set_snapshot(None, None);
+        assert!(st.hover_key.is_none());
     }
 
     #[test]
