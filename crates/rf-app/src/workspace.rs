@@ -7051,7 +7051,7 @@ impl Workspace {
         if !root {
             items.extend(crate::sidebar_groups::menu_items(&path, cx));
         }
-        if !root && cx.global::<crate::settings::Settings>().menu.tags && !cx.global::<crate::tags::Tags>().0.defs.is_empty() {
+        if !root && cx.global::<crate::settings::Settings>().menu.tags {
             items.push(Item::sub(t!("Etiketler"), MenuIcon::Lucide(L::Tag), crate::tags::menu_items(std::slice::from_ref(&path), cx)));
         }
         items.extend([
@@ -9955,27 +9955,75 @@ impl Workspace {
         // The tags are known at once, the pins and drives above them a moment later: drawn before those, the coloured tag rows stood
         // at the top of the sidebar for the first 90 ms of a cold start and then jumped down (seen frame by frame:
         // a red and blue flash when a folder is opened with the app closed). They wait for the places.
-        let tag_defs = if shown("tags") && places_loaded { cx.global::<crate::tags::Tags>().0.defs.clone() } else { Vec::new() };
-        if !tag_defs.is_empty() {
-            col = col.child(self.sidebar_fold(header(t!("Etiketler")), t!("Etiketler"), "tags", folded("tags"), rail, p, cx));
-        }
-        let tag_defs = if folded("tags") { Vec::new() } else { tag_defs };
-        for d in tag_defs {
-            let loc = Location::Tag(d.id);
-            let active = cur == loc;
-            col = col.child(self.sidebar_item(
-                ("sb-tag", d.id as usize).into(),
-                L::Tag,
-                crate::tags::color(d.color),
-                crate::i18n::td(&d.name),
-                loc,
-                active,
-                false,
-                None,
-                p,
-                cx,
-                &[],
-            ));
+        if shown("tags") && places_loaded {
+            use crate::tags::editor;
+            let heading = self.sidebar_fold(header(t!("Etiketler")), t!("Etiketler"), "tags", folded("tags"), rail, p, cx);
+            let add = div()
+                .id("sb-new-tag").role(Role::Button).aria_label(t!("Yeni etiket"))
+                .size(px(24.)).flex_shrink_0().flex().items_center().justify_center()
+                .rounded(theme::RADIUS_SM).cursor_pointer().hover(|s| s.bg(p.hover))
+                .tooltip(|_, cx| rf_ui::tooltip::label(t!("Yeni etiket"), cx))
+                .child(Icon::new(L::Plus).size(icon::SM).text_color(p.text_secondary))
+                .on_click(|_, w, cx| editor::create(None, &[], w, cx));
+            col = col.child(
+                h_flex().flex_shrink_0().items_center()
+                    .when(!rail, |d| d.child(div().flex_1().min_w_0().child(heading)))
+                    .when(rail, |d| d.justify_center())
+                    .child(add),
+            );
+            if !folded("tags") {
+                let mut hidden_below = None;
+                let rows: Vec<_> = cx.global::<crate::tags::Tags>().0.tree().into_iter().filter_map(|(d, depth, branch)| {
+                    if hidden_below.is_some_and(|n| depth > n) { return None; }
+                    let closed = branch && folded(&editor::fold_key(d.id));
+                    hidden_below = closed.then_some(depth);
+                    Some((d.clone(), depth, branch, closed))
+                }).collect();
+                for (d, depth, branch, closed) in rows {
+                    let id = d.id;
+                    let loc = Location::Tag(id);
+                    let active = cur == loc;
+                    let label = crate::i18n::td(&d.name);
+                    let row = self.sidebar_item(
+                        ("sb-tag", id as usize).into(), L::Tag, crate::tags::color(d.color), label.clone(),
+                        loc, active, false, None, p, cx, &[],
+                    );
+                    col = col.child(
+                        h_flex().id(("sb-tag-zone", id as usize)).flex_shrink_0().items_center().rounded(theme::RADIUS_SM)
+                            .when(!rail, |d| {
+                                d.pl(px(14. * depth.min(6) as f32)).child(
+                                    div().id(("sb-tag-fold", id as usize)).size(px(18.)).flex_shrink_0()
+                                        .flex().items_center().justify_center()
+                                        .when(branch, |d| {
+                                            d.role(Role::Button).aria_label(label).aria_expanded(!closed)
+                                                .rounded(theme::RADIUS_SM).hover(|s| s.bg(p.hover)).cursor_pointer()
+                                                .child(Icon::new(if closed { L::ChevronRight } else { L::ChevronDown }).size(icon::XS).text_color(p.text_secondary))
+                                                .on_click(move |_, _, cx| crate::settings::update(cx, |s| s.toggle_sidebar_section(&editor::fold_key(id))))
+                                        }),
+                                )
+                            })
+                            .child(div().flex_1().min_w_0().child(row))
+                            .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
+                                cx.stop_propagation();
+                                editor::menu(id, ev.position, window, cx);
+                            })
+                            .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_bg).border_1().border_color(drop_border))
+                            .on_drag_move::<ExternalPaths>(|ev, _, _| {
+                                // Never advertise a move to an external drag source: labels keep the original files.
+                                if ev.bounds.contains(&ev.event.position) {
+                                    gpui_platform_windows::dnd_hint::set(gpui_platform_windows::dnd_hint::COPY);
+                                }
+                            })
+                            .on_drop(move |paths: &ExternalPaths, _, cx| {
+                                cx.stop_propagation();
+                                let files = recycle_drop_items(paths.paths());
+                                if !files.is_empty() {
+                                    crate::tags::update(cx, |store| store.assign(&files, id));
+                                }
+                            }),
+                    );
+                }
+            }
         }
         col = col.child(div().h(px(if extra_compact { 4. } else { 8. })).when(explorer_look, |d| d.flex_shrink_0()));
         // HyperDownload and the Recycle Bin: at the bottom above Settings, in the list under the tags, or the Recycle Bin pinned

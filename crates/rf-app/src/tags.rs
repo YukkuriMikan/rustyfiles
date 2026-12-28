@@ -5,6 +5,8 @@ use std::path::PathBuf;
 use gpui::*;
 use rf_core::tags::TagStore;
 
+pub mod editor;
+
 pub struct Tags(pub TagStore);
 impl Global for Tags {}
 
@@ -38,6 +40,10 @@ pub fn update(cx: &mut App, f: impl FnOnce(&mut TagStore)) {
     let snapshot = cx.global::<Tags>().0.clone();
     let seq = GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
     std::thread::spawn(move || {
+        // A second edit can arrive after the first generation check. Serialize
+        // the writes so an older snapshot cannot replace the newer one.
+        static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = WRITE.lock().unwrap_or_else(|e| e.into_inner());
         if GEN.load(std::sync::atomic::Ordering::SeqCst) != seq {
             return;
         }
@@ -120,22 +126,32 @@ pub fn corner_dot(tag_color: Hsla, ring: Hsla) -> Div {
         .border_color(ring)
 }
 
-/// Submenu items listing all defined tags with their colors to attribute/toggle on `paths`.
+fn row_label(d: &rf_core::tags::TagDef, depth: usize) -> String {
+    let name = crate::i18n::td(&d.name);
+    if depth == 0 { name } else { format!("{}└ {}", "　".repeat(depth.saturating_sub(1).min(8)), name) }
+}
+
+/// The same tree order in file, desktop and sidebar-folder menus. Checkmarks
+/// indicate actual labels, not membership inherited through a group.
 pub fn menu_items(paths: &[PathBuf], cx: &App) -> Vec<crate::fluent_menu::Item> {
     use crate::fluent_menu::{Item, MenuIcon};
     let store = &cx.global::<Tags>().0;
-    store
-        .defs
-        .iter()
-        .map(|d| {
-            let all = !paths.is_empty() && paths.iter().all(|p| store.has(p, d.id));
-            let (paths, id) = (paths.to_vec(), d.id);
-            Item::action(crate::i18n::td(&d.name), MenuIcon::Dot(color(d.color)), move |_, cx| {
+    let paths: std::rc::Rc<[PathBuf]> = paths.into();
+    let mut items = Vec::new();
+    for (d, depth, _) in store.tree() {
+        let all = !paths.is_empty() && paths.iter().all(|p| store.has(p, d.id));
+        let (paths, id) = (paths.clone(), d.id);
+        items.push(Item::action(row_label(d, depth), MenuIcon::Dot(color(d.color)), move |_, cx| {
+            if cx.global::<Tags>().0.def(id).is_some() {
                 update(cx, |t| t.toggle(&paths, id));
-            })
-            .checked(all)
-        })
-        .collect()
+            }
+        }).checked(all));
+    }
+    if !items.is_empty() { items.push(Item::Separator); }
+    items.push(Item::action(crate::t!("Yeni etiket oluştur ve ata…"), MenuIcon::Lucide(rf_ui::IconName::Plus), move |w, cx| {
+        editor::create(None, &paths, w, cx);
+    }));
+    items
 }
 
 /// How a tag joins the result of a tag query.

@@ -2323,7 +2323,7 @@ impl FolderView {
             // (a sort by tag makes its ranks again; any other key: one comparison)
             this.sortx_tags_changed(cx);
             if let Location::Tag(id) = this.location().clone() {
-                let now = cx.global::<crate::tags::Tags>().0.paths_with(id);
+                let now = cx.global::<crate::tags::Tags>().0.paths_in_group(id);
                 if now != this.tag_paths {
                     this.load(cx);
                     return;
@@ -4199,7 +4199,7 @@ impl FolderView {
             return;
         }
         if let Location::Tag(id) = self.location().clone() {
-            let paths = cx.global::<crate::tags::Tags>().0.paths_with(id);
+            let paths = cx.global::<crate::tags::Tags>().0.paths_in_group(id);
             self.tag_paths = paths.clone();
             self.loading = true;
             self.load_started = Instant::now();
@@ -4385,7 +4385,7 @@ impl FolderView {
                             .defs
                             .iter()
                             .filter(|d| rf_core::entry::fold_case(&d.name) == name || rf_core::entry::fold_case(&crate::i18n::td(&d.name)) == name)
-                            .flat_map(|d| store.paths_with(d.id))
+                            .flat_map(|d| store.paths_in_group(d.id))
                             .filter(|p| p.starts_with(&root))
                             .collect()
                     };
@@ -11967,7 +11967,7 @@ impl FolderView {
         // every tag with how many items carry it
         let tags: Vec<(u32, String, u32, usize)> = {
             let store = &cx.global::<crate::tags::Tags>().0;
-            store.defs.iter().map(|d| (d.id, d.name.clone(), d.color, store.paths_with(d.id).len())).collect()
+            store.tree().into_iter().map(|(d, _, _)| (d.id, d.name.clone(), d.color, store.paths_in_group(d.id).len())).collect()
         };
         let home_selected = self.home_selected.clone();
         let home_probe_view = cx.entity();

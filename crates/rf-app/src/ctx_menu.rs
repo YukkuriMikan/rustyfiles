@@ -896,16 +896,17 @@ impl FolderView {
         // in a tag's view: take that tag off here, without going to the item's folder (issue 469)
         if let rf_core::history::Location::Tag(id) = self.location().clone() {
             let paths = items.to_vec();
+            let direct = paths.iter().any(|p| cx.global::<crate::tags::Tags>().0.has(p, id));
             v.push(Item::action(t!("Etiketi kaldır"), icon(L::Tag), act(me, move |this, _, cx| {
                 crate::tags::update(cx, |t| {
                     let on: Vec<PathBuf> = paths.iter().filter(|p| t.has(p, id)).cloned().collect();
                     t.toggle(&on, id);
                 });
                 this.refresh(cx);
-            })));
+            })).enabled(direct));
         }
         if mp.tags && !in_archive {
-            v.push(Item::sub(t!("Etiketler"), icon(L::Tag), tag_items(me, items, cx)));
+            v.push(Item::sub(t!("Etiketler"), icon(L::Tag), crate::tags::menu_items(items, cx)));
         }
         if mp.select {
             v.push(Item::sub(t!("Seç"), icon(L::SquareCheck), select_items(me, true, self.is_compared(), cx)));
@@ -1633,24 +1634,6 @@ fn select_items(me: &Me, has_selection: bool, compared: bool, cx: &App) -> Vec<I
         v.push(Item::action(t!("Farklı olanları seç"), icon(L::ListChecks), act(me, |v, _, cx| v.select_compare_differences(cx))));
     }
     v
-}
-
-fn tag_items(me: &Me, items: &[PathBuf], cx: &App) -> Vec<Item> {
-    let store = &cx.global::<crate::tags::Tags>().0;
-    store
-        .defs
-        .iter()
-        .map(|d| {
-            let all = items.iter().all(|p| store.has(p, d.id));
-            let (paths, id) = (items.to_vec(), d.id);
-            let color = crate::tags::color(d.color);
-            Item::action(crate::i18n::td(&d.name), MenuIcon::Dot(color), act(me, move |_, _, cx| {
-                crate::tags::update(cx, |t| t.toggle(&paths, id));
-                cx.notify();
-            }))
-            .checked(all)
-        })
-        .collect()
 }
 
 /// Default archive name for `items`: the item's name (one) or the folder's name (several).

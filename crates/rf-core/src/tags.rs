@@ -1,6 +1,6 @@
 //! File tags (Files' "Tags"): colored labels assigned to paths, persisted as JSON.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -27,6 +27,8 @@ pub struct TagStore {
     /// Key: lower-cased absolute path.
     pub items: BTreeMap<String, Tagged>,
     pub next_id: u32,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    parents: BTreeMap<u32, u32>,
     /// Set when `load` could not read an existing file (such as a lock or permission error)
     /// so a later `save` does not overwrite the user's tags with an empty store.
     #[serde(skip)]
@@ -51,9 +53,55 @@ impl Default for TagStore {
                 .map(|(i, (n, c))| TagDef { id: i as u32 + 1, name: n.to_string(), color: *c })
                 .collect(),
             items: BTreeMap::new(),
+            parents: BTreeMap::new(),
             next_id: defaults.len() as u32 + 1,
             unreadable: false,
         }
+    }
+}
+
+/// Compare in Oklab so that two similar-looking colors are close even
+/// across the hue boundary. No conversion is needed to save a custom RGB.
+fn oklab(rgb: u32) -> [f32; 3] {
+    let linear = |v: u32| {
+        let x = (v & 255) as f32 / 255.;
+        if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }
+    };
+    let (r, g, b) = (linear(rgb >> 16), linear(rgb >> 8), linear(rgb));
+    let l = (0.41222147 * r + 0.53633255 * g + 0.05144599 * b).cbrt();
+    let m = (0.2119035 * r + 0.6806995 * g + 0.10739696 * b).cbrt();
+    let s = (0.08830246 * r + 0.28171885 * g + 0.6299787 * b).cbrt();
+    [
+        0.21045426 * l + 0.7936178 * m - 0.00407205 * s,
+        1.9779985 * l - 2.4285922 * m + 0.4505937 * s,
+        0.02590404 * l + 0.78277177 * m - 0.80867577 * s,
+    ]
+}
+
+impl TagStore {
+    /// Maximize the distance to the nearest existing label, including the
+    /// user's own colors. Avoid near-black, washed-out and gray suggestions.
+    pub fn suggested_color(&self, except: Option<u32>) -> u32 {
+        let used: BTreeSet<_> = self.defs.iter().filter(|d| Some(d.id) != except).map(|d| d.color).collect();
+        if used.is_empty() { return 0x0A84FF; }
+        let palette: Vec<_> = used.iter().copied().map(oklab).collect();
+        let mut best = None;
+        let mut score = 0.;
+        for n in 0..4096 {
+            let rgb = ((n & 0xf00) << 8 | (n & 0x0f0) << 4 | (n & 15)) * 17;
+            let [l, a, b] = oklab(rgb);
+            if !(0.51..=0.81).contains(&l) || a * a + b * b < 0.008 { continue; }
+            let mut nearest = f32::INFINITY;
+            for &[x, y, z] in &palette {
+                nearest = nearest.min((l - x).powi(2) + (a - y).powi(2) + (b - z).powi(2));
+                if nearest <= score { break; }
+            }
+            if nearest > score {
+                score = nearest;
+                best = Some(rgb);
+            }
+        }
+        best.unwrap_or_else(|| (0..=0xffffff).map(|i: u32| i.wrapping_mul(0x9e3779) & 0xffffff).find(|v| !used.contains(v)).unwrap_or(0x0A84FF))
     }
 }
 
@@ -67,6 +115,70 @@ fn key(p: &Path) -> String {
 impl TagStore {
     pub fn def(&self, id: u32) -> Option<&TagDef> {
         self.defs.iter().find(|d| d.id == id)
+    }
+
+    pub fn parent(&self, id: u32) -> Option<u32> {
+        self.parents.get(&id).copied()
+    }
+
+    /// A parent is a grouping, not another label written onto each file.
+    /// Reject stale menu choices as well as moving a tag below itself.
+    pub fn set_parent(&mut self, id: u32, parent: Option<u32>) -> bool {
+        if self.def(id).is_none() { return false; }
+        if let Some(p) = parent {
+            if self.def(p).is_none() { return false; }
+            let mut ancestor = Some(p);
+            while let Some(a) = ancestor {
+                if a == id { return false; }
+                ancestor = self.parent(a);
+            }
+            self.parents.insert(id, p);
+        } else {
+            self.parents.remove(&id);
+        }
+        true
+    }
+
+    /// Stable sibling order, independent of whether the parent was created
+    /// first. An explicit stack also handles deeply nested imported groups.
+    pub fn tree(&self) -> Vec<(&TagDef, usize, bool)> {
+        let mut children = BTreeMap::<Option<u32>, Vec<&TagDef>>::new();
+        for d in &self.defs {
+            children.entry(self.parent(d.id)).or_default().push(d);
+        }
+        let mut stack: Vec<_> = children.remove(&None).unwrap_or_default().into_iter().rev().map(|d| (d, 0)).collect();
+        let mut rows = Vec::with_capacity(self.defs.len());
+        while let Some((d, depth)) = stack.pop() {
+            let nested = children.remove(&Some(d.id));
+            rows.push((d, depth, nested.is_some()));
+            if let Some(nested) = nested {
+                stack.extend(nested.into_iter().rev().map(|child| (child, depth + 1)));
+            }
+        }
+        rows
+    }
+
+    pub fn group_ids(&self, id: u32) -> BTreeSet<u32> {
+        let mut rows = self.tree().into_iter().skip_while(|(d, _, _)| d.id != id);
+        let Some((_, start, _)) = rows.next() else { return BTreeSet::new() };
+        let mut ids = BTreeSet::from([id]);
+        ids.extend(rows.take_while(|(_, depth, _)| *depth > start).map(|(d, _, _)| d.id));
+        ids
+    }
+
+    /// Include descendants in browsing and search, but keep direct membership
+    /// for checkmarks, sorting and removal. One file can match several children.
+    pub fn paths_in_group(&self, id: u32) -> Vec<PathBuf> {
+        if self.parents.is_empty() { return self.paths_with(id); }
+        let ids = self.group_ids(id);
+        self.items.values().filter(|v| v.tags.iter().any(|t| ids.contains(t))).map(|v| v.path.clone()).collect()
+    }
+
+    /// Dropping the same files twice must never toggle their labels off.
+    pub fn assign(&mut self, paths: &[PathBuf], id: u32) {
+        if self.def(id).is_some() && paths.iter().any(|p| !self.has(p, id)) {
+            self.toggle(paths, id);
+        }
     }
 
     /// Creates a tag; returns its id.
@@ -91,6 +203,13 @@ impl TagStore {
 
     /// Deletes a tag and takes it off every item.
     pub fn remove(&mut self, id: u32) {
+        // Promote children one level. They keep their IDs and all file links.
+        let parent = self.parents.remove(&id);
+        self.parents.retain(|_, p| {
+            if *p != id { return true; }
+            if let Some(next) = parent { *p = next; }
+            parent.is_some()
+        });
         self.defs.retain(|d| d.id != id);
         for v in self.items.values_mut() {
             v.tags.retain(|t| *t != id);
@@ -249,6 +368,10 @@ impl TagStore {
         };
         match serde_json::from_str::<TagStore>(text.trim_start_matches('\u{feff}')) {
             Ok(mut store) => {
+                // A damaged or hand-edited hierarchy must not hide valid tags.
+                for (id, parent) in std::mem::take(&mut store.parents) {
+                    store.set_parent(id, Some(parent));
+                }
                 store.rekey();
                 store
             }
@@ -343,6 +466,79 @@ pub fn moved_to(tagged: &[PathBuf], pairs: &[(PathBuf, PathBuf)]) -> Vec<(PathBu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tags_can_move_between_groups_without_changing_assignments() {
+        let mut t = TagStore::default();
+        let (leaf, middle, root) = (t.add("leaf", 0), t.add("middle", 1), t.add("root", 2));
+        assert!(t.set_parent(leaf, Some(middle)));
+        assert!(t.set_parent(middle, Some(root)));
+        assert!(!t.set_parent(root, Some(root)));
+        assert!(!t.set_parent(root, Some(leaf)));
+        assert!(!t.set_parent(middle, Some(9999)));
+        assert_eq!(t.parent(middle), Some(root));
+        let rows = t.tree().into_iter().skip(7).map(|(d, depth, branch)| (d.id, depth, branch)).collect::<Vec<_>>();
+        assert_eq!(rows, [(root, 0, true), (middle, 1, true), (leaf, 2, false)]);
+        let (a, b) = (PathBuf::from("a.png"), PathBuf::from("b.png"));
+        t.assign(std::slice::from_ref(&a), leaf);
+        t.assign(&[a.clone(), b.clone()], leaf);
+        t.assign(&[a.clone(), b.clone()], leaf);
+        t.assign(std::slice::from_ref(&a), middle);
+        assert!(!t.has(&a, root));
+        assert_eq!(t.paths_in_group(root), [a.clone(), b.clone()]);
+        assert_eq!(t.paths_with(middle), [a.clone()]);
+        t.remove(middle);
+        assert_eq!(t.parent(leaf), Some(root));
+        assert_eq!(t.paths_in_group(root), [a.clone(), b.clone()]);
+        assert_eq!(t.tags_of(&a), [leaf]);
+        assert!(t.set_parent(leaf, None));
+        assert!(t.paths_in_group(root).is_empty());
+        assert!(t.set_parent(leaf, Some(root)));
+        t.remove(root);
+        assert_eq!(t.parent(leaf), None);
+        assert_eq!(t.paths_in_group(leaf), [a, b]);
+    }
+
+    #[test]
+    fn legacy_tags_and_custom_rgb_survive_grouping_and_reloading() {
+        let file = std::env::temp_dir().join(format!("rf-tag-tree-{}.json", std::process::id()));
+        let mut t = TagStore::default();
+        let path = PathBuf::from("old.txt");
+        t.assign(std::slice::from_ref(&path), 1);
+        t.save(&file).unwrap();
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("parents"));
+        let mut t = TagStore::load(&file);
+        assert_eq!(t.parent(1), None);
+        t.recolor(1, 0x1234ab);
+        t.rename(1, "child");
+        t.set_parent(1, Some(3));
+        t.save(&file).unwrap();
+        let mut t = TagStore::load(&file);
+        assert_eq!(t.parent(1), Some(3));
+        assert_eq!(t.def(1).unwrap().color, 0x1234ab);
+        assert_eq!(t.def(1).unwrap().name, "child");
+        assert_eq!(t.paths_in_group(3), [path]);
+        t.parents.extend([(3, 1), (2, 9999), (6, 6)]);
+        t.save(&file).unwrap();
+        let t = TagStore::load(&file);
+        assert_eq!(t.tree().len(), t.defs.len());
+        assert_eq!((t.parent(2), t.parent(6)), (None, None));
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn suggestions_stay_distinct_past_the_preset_palette() {
+        let mut t = TagStore::default();
+        let first = t.suggested_color(None);
+        let custom = t.add("custom", first);
+        assert_eq!(t.suggested_color(Some(custom)), first);
+        for _ in 0..32 {
+            let c = t.suggested_color(None);
+            assert!(c <= 0xffffff);
+            assert!(!t.defs.iter().any(|d| d.color == c));
+            t.add("label", c);
+        }
+    }
 
     #[test]
     #[cfg_attr(not(windows), ignore = "Windows paths and APIs; a Unix test comes when the Mac port uses this")]

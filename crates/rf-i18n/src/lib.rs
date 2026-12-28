@@ -349,6 +349,17 @@ fn table(i: u16) -> Option<&'static HashMap<u32, &'static str>> {
             .collect();
         // Keep fork-only labels out of the generated locale files. Prefer an upstream translation when available.
         if LOCALES[i as usize].0 == "ja-JP" {
+            translations.entry(key_id("Üst etiket")).or_insert("親タグ");
+            translations.entry(key_id("Üst etiket yok")).or_insert("親なし（最上位）");
+            translations.entry(key_id("Üst etiket artık yok.")).or_insert("親タグが削除されました。");
+            translations.entry(key_id("Alt etiketler bir üst düzeye taşınır.")).or_insert("子タグは1つ上の階層に移ります。");
+            translations.entry(key_id("Renk kodunu gir…")).or_insert("カラーコードを入力…");
+            translations.entry(key_id("Özel renk seç…")).or_insert("好きな色を選択…");
+            translations.entry(key_id("Otomatik renk seç")).or_insert("色を自動で選択");
+            translations.entry(key_id("Alt etiket ekle…")).or_insert("子タグを追加…");
+            translations.entry(key_id("Etiket rengi")).or_insert("タグの色");
+            translations.entry(key_id("Etiketi sil…")).or_insert("タグを削除…");
+            translations.entry(key_id("Yeni etiket oluştur ve ata…")).or_insert("新しいタグを作成して付ける…");
             translations.entry(key_id("Pencerenin konumunu ve boyutunu hatırla")).or_insert("ウィンドウの位置とサイズを記憶する");
             translations.entry(key_id("Odak kaybından sonra otomatik kapatma (dakika)"))
                 .or_insert("フォーカスを失ってから自動で閉じるまで（分）");

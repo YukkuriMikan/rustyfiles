@@ -5763,59 +5763,38 @@ fn actions(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
 }
 
 fn tags(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
-    let defs = cx.global::<crate::tags::Tags>().0.defs.clone();
+    use crate::tags::editor;
+    let store = &cx.global::<crate::tags::Tags>().0;
     let mut list = v_flex().py_1();
-    for d in defs {
-        let (id, name, color) = (d.id, d.name.clone(), d.color);
-        let rename_name = name.clone();
+    for (d, depth, _) in store.tree() {
+        let (id, color) = (d.id, d.color);
         list = list.child(
             h_flex()
                 .min_h(px(48.))
-                .pl(px(56.))
+                .pl(px(32. + depth.min(6) as f32 * 16.))
                 .pr_4()
-                .gap_3()
+                .gap_2()
                 .items_center()
                 .child(
                     div()
                         .id(("tag-color", id as usize))
-                        .size(px(18.))
+                        .size(px(20.)).flex_shrink_0()
                         .rounded_full()
-                        .bg(rgb(color))
+                        .bg(rgb(color)).border_1().border_color(p.border)
                         .cursor_pointer()
+                        .tooltip(|_, cx| rf_ui::tooltip::label(t!("Etiket rengi"), cx))
                         .on_click(move |ev: &ClickEvent, window, cx| {
-                            let items = TAG_COLORS
-                                .iter()
-                                .map(|(n, c)| {
-                                    let c = *c;
-                                    Item::action(crate::i18n::t(n), MenuIcon::Dot(rgb(c).into()), move |_, cx| crate::tags::update(cx, |t| t.recolor(id, c)))
-                                        .checked(c == color)
-                                })
-                                .collect();
+                            let items = editor::colors(id, color);
                             fluent_menu::show(Menu { quick: Vec::new(), items }, ev.position(), window, cx);
                         }),
                 )
-                .child(div().flex_1().text_sm().child(crate::i18n::td(&name)))
-                .child(button(("tag-edit", id as usize), p, t!("Yeniden adlandır"), move |window, cx| {
-                    // the box starts from the name the list shows: a tag the app came with is kept under its Turkish name and shown
-                    // in the interface's language, and the box began with the Turkish one (issue 320)
-                    tag_name_dialog(Some((id, crate::i18n::td(&rename_name))), window, cx)
+                .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_sm().child(crate::i18n::td(&d.name)))
+                .child(button(("tag-parent", id as usize), p, t!("Üst etiket"), move |window, cx| {
+                    let items = editor::parents(id, cx);
+                    fluent_menu::show(Menu { quick: Vec::new(), items }, window.mouse_position(), window, cx);
                 }))
-                .child(button(("tag-del", id as usize), p, t!("Sil"), move |window, cx| {
-                    crate::prompt::show(
-                        t!("Etiket silinsin mi?"),
-                        Some(t!("Etiket tüm öğelerden kaldırılır. Dosyalar silinmez.").to_string()),
-                        None,
-                        vec![
-                            crate::prompt::Button::new(t!("Sil"), crate::prompt::Kind::Danger, move |_, _, cx| {
-                                crate::tags::update(cx, |t| t.remove(id));
-                                Ok(())
-                            }),
-                            crate::prompt::Button::cancel(),
-                        ],
-                        window,
-                        cx,
-                    )
-                })),
+                .child(button(("tag-edit", id as usize), p, t!("Yeniden adlandır"), move |window, cx| editor::rename(id, window, cx)))
+                .child(button(("tag-del", id as usize), p, t!("Sil"), move |window, cx| editor::delete(id, window, cx))),
         );
     }
     vec![
@@ -5825,53 +5804,12 @@ fn tags(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
                 L::Tag,
                 t!("Etiketler").into(),
                 Some(t!("Renkli etiketlerle dosyaları klasörlerden bağımsız gruplayın. Renge tıklayarak değiştirin.").into()),
-                Some(button("tag-new", p, t!("Yeni etiket"), |window, cx| tag_name_dialog(None, window, cx))),
+                Some(button("tag-new", p, t!("Yeni etiket"), |window, cx| editor::create(None, &[], window, cx))),
             ))
             .child(div().h(px(1.)).bg(p.divider))
             .child(list)
             .into_any_element(),
     ]
-}
-
-const TAG_COLORS: [(&str, u32); 8] = [
-    ("Kırmızı", 0xFF453A),
-    ("Turuncu", 0xFF9F0A),
-    ("Sarı", 0xFFD60A),
-    ("Yeşil", 0x30D158),
-    ("Turkuaz", 0x40C8E0),
-    ("Mavi", 0x0A84FF),
-    ("Mor", 0xBF5AF2),
-    ("Gri", 0x8E8E93),
-];
-
-fn tag_name_dialog(existing: Option<(u32, String)>, window: &mut Window, cx: &mut App) {
-    let title = if existing.is_some() { t!("Etiketi yeniden adlandır") } else { t!("Yeni etiket") };
-    let initial = existing.as_ref().map(|e| e.1.clone()).unwrap_or_default();
-    crate::prompt::show(
-        title,
-        None,
-        Some((initial, t!("Etiket adı").to_string())),
-        vec![
-            crate::prompt::Button::new(t!("Kaydet"), crate::prompt::Kind::Primary, move |value, _, cx| {
-                let name = value.unwrap_or_default().trim().to_string();
-                if name.is_empty() {
-                    return Err(t!("Bir ad yazın").to_string());
-                }
-                match &existing {
-                    // (left as it was: the tag keeps the name it has, which every language shows in its own word)
-                    Some((_, shown)) if *shown == name => {}
-                    Some((id, _)) => crate::tags::update(cx, |t| t.rename(*id, &name)),
-                    None => crate::tags::update(cx, |t| {
-                        t.add(&name, TAG_COLORS[t.defs.len() % TAG_COLORS.len()].1);
-                    }),
-                }
-                Ok(())
-            }),
-            crate::prompt::Button::cancel(),
-        ],
-        window,
-        cx,
-    );
 }
 
 fn dev(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {

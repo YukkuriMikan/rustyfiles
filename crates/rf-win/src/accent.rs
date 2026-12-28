@@ -105,6 +105,29 @@ pub fn to_hex(color: u32) -> String {
     format!("#{:06X}", color & 0xFF_FFFF)
 }
 
+/// The common dialog expects COLORREF (BGR), while RustyFiles stores RGB.
+/// Run on a worker with the file manager as owner so cancel changes nothing.
+pub fn choose_color(owner: isize, current: u32, palette: &[u32]) -> Option<u32> {
+    use windows::Win32::Foundation::{COLORREF, HWND};
+    use windows::Win32::UI::Controls::Dialogs::{CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW};
+
+    let swap = |rgb: u32| rgb.swap_bytes() >> 8;
+    let mut custom = [COLORREF(0xffffff); 16];
+    for (slot, &rgb) in custom.iter_mut().zip(palette) {
+        *slot = COLORREF(swap(rgb));
+    }
+    let mut dialog = CHOOSECOLORW {
+        lStructSize: std::mem::size_of::<CHOOSECOLORW>() as u32,
+        hwndOwner: HWND(owner as *mut _),
+        rgbResult: COLORREF(swap(current)),
+        lpCustColors: custom.as_mut_ptr(),
+        Flags: CC_RGBINIT | CC_FULLOPEN,
+        ..Default::default()
+    };
+    // SAFETY: the 16 custom colors and dialog structure live through the call.
+    unsafe { ChooseColorW(&mut dialog) }.as_bool().then(|| swap(dialog.rgbResult.0))
+}
+
 /// Fluent's default blue, for a machine whose accent cannot be read.
 pub const DEFAULT_ACCENT: u32 = 0x0078D4;
 
