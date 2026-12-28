@@ -4,6 +4,7 @@ pub mod app;
 pub mod config;
 pub mod geometry;
 pub mod ipc;
+mod placement;
 pub mod trace;
 pub mod lyrics;
 pub mod stream;
@@ -162,9 +163,14 @@ impl LookManager {
                 (f32::from(b.origin.x) - work.x).abs() < 2.0 && (f32::from(b.origin.y) - work.y).abs() < 2.0
             })
             .map(|d| d.id());
+        let saved = placement::restore(cx);
+        let (bounds, display_id) = match saved {
+            Some((bounds, id)) => (bounds, Some(id)),
+            None => (Bounds { origin: point(px(r.x), px(r.y)), size: gpui::size(px(r.w), px(r.h)) }, display_id),
+        };
         let options = gpui::WindowOptions {
             display_id,
-            window_bounds: Some(WindowBounds::Windowed(Bounds { origin: point(px(r.x), px(r.y)), size: gpui::size(px(r.w), px(r.h)) })),
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(gpui::size(px(320.), px(180.))),
             window_background: backdrop(&s),
             focus: s.look_focus_on_open,
@@ -207,7 +213,7 @@ impl LookManager {
                 Self::global(cx).active = Some(h);
                 Self::report_windows(cx);
                 if slow {
-                    let _ = h.update(cx, |v, window, cx| v.load_in_background(true, window, cx));
+                    let _ = h.update(cx, |v, window, cx| v.load_in_background(saved.is_none(), window, cx));
                 }
             }
             Err(e) => log::error!("look window: {e:#}"),

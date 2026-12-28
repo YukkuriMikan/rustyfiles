@@ -263,6 +263,7 @@ pub fn main() {
     // (DirectLook opens on the card: the fast start is for the file manager's own window only, see `fast_start::before_app`)
     crate::fast_start::before_app(false);
     gpui_platform_windows::hybrid::set_mode(crate::settings::start_renderer_mode(false));
+    let placement = super::placement::Memory::load();
     crate::run_ui(rf_ui::Interface::Viewer, move |cx| {
         // rustyfiles'ın ayarları: yalnız dil, tema, tarih biçimi için okunur, asla yazılmaz
         cx.set_global(crate::settings::Settings::load());
@@ -272,6 +273,7 @@ pub fn main() {
         crate::settings::apply_window_theme(cx);
         crate::theme::follow_system_accent(cx);
         cx.set_global(LookSettings::load());
+        placement.install(cx);
         sync_tray(cx);
         // önizleme penceresi kapanınca DirectLook çalışmayı sürdürür (arka planda bekler)
         cx.set_quit_mode(QuitMode::Explicit);

@@ -34,6 +34,7 @@ pub struct LookSettings {
     pub look_show_reload: bool,
     pub look_auto_reload: bool,
     pub look_focus_on_open: bool,
+    pub look_remember_window: bool,
     pub look_transition: bool,
     pub look_software_render: bool,
     /// true: yalnız `look_ext_allowlist`'teki uzantılar; false: `look_ext_blocklist` dışındakiler.
@@ -68,6 +69,7 @@ impl Default for LookSettings {
             look_show_reload: false,
             look_auto_reload: false,
             look_focus_on_open: false,
+            look_remember_window: false,
             look_transition: true,
             look_software_render: false,
             look_ext_allow_mode: false,
@@ -202,6 +204,7 @@ mod tests {
         s.look_topmost = false;
         s.look_volume = 0.5;
         s.look_close_after_minutes = 3;
+        s.look_remember_window = true;
         s.save_to(&p).unwrap();
         assert_eq!(LookSettings::load_from(&p), s);
         // eski/eksik/bilinmeyen alanlar: varsayılanla doldurulur, dosya bozuk sayılmaz
@@ -209,6 +212,7 @@ mod tests {
         let l = LookSettings::load_from(&p);
         assert!(!l.look_topmost && l.look_transition);
         assert_eq!(l.look_close_after_minutes, 10);
+        assert!(!l.look_remember_window);
         // dosya yok: varsayılan
         assert_eq!(LookSettings::load_from(&dir.join("yok.toml")), LookSettings::default());
         let _ = std::fs::remove_dir_all(&dir);

@@ -349,6 +349,7 @@ fn table(i: u16) -> Option<&'static HashMap<u32, &'static str>> {
             .collect();
         // Keep fork-only labels out of the generated locale files. Prefer an upstream translation when available.
         if LOCALES[i as usize].0 == "ja-JP" {
+            translations.entry(key_id("Pencerenin konumunu ve boyutunu hatırla")).or_insert("ウィンドウの位置とサイズを記憶する");
             translations.entry(key_id("Odak kaybından sonra otomatik kapatma (dakika)"))
                 .or_insert("フォーカスを失ってから自動で閉じるまで（分）");
             translations.entry(key_id("Odak geri geldiğinde süre sıfırlanır. Sabitlenmiş pencereler açık kalır. Yukarıdaki seçenek açıksa pencere hemen kapanır."))

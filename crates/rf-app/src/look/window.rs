@@ -267,7 +267,8 @@ impl LookWindow {
         // Who changed the size? Right after our own resize it is us (the window may settle on a
         // size a pixel or a frame off the one asked for); any other change is the user's, and
         // that size is then kept for the next files.
-        subs.push(cx.observe_window_bounds(window, |this: &mut Self, window, _| {
+        subs.push(cx.observe_window_bounds(window, |this: &mut Self, window, cx| {
+            super::placement::capture(this.hwnd, window, cx);
             let b = window.bounds();
             let now = (f32::from(b.size.width), f32::from(b.size.height));
             let ours = this.resizing_until.is_some_and(|t| std::time::Instant::now() < t);
@@ -365,6 +366,7 @@ impl LookWindow {
         };
         let b = window.bounds();
         v.programmatic = (f32::from(b.size.width), f32::from(b.size.height));
+        super::placement::capture(hwnd, window, cx);
         v.apply(prepared, false, window, cx);
         v
     }
