@@ -18,7 +18,8 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Mutex, mpsc::Receiver};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{CloseHandle, FILETIME, S_OK};
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
@@ -218,6 +219,7 @@ struct Session {
     pid: u32,
     system: bool,
     volume: ISimpleAudioVolume,
+    control: IAudioSessionControl2,
 }
 
 /// The output devices that are in use, each with its id (the system's own list: `EnumAudioEndpoints`).
@@ -236,11 +238,22 @@ fn endpoints(en: &IMMDeviceEnumerator) -> Vec<(String, IMMDevice)> {
 }
 
 fn enumerator() -> Option<IMMDeviceEnumerator> {
-    // SAFETY: the apartment is joined once per thread (a second call only says it already is); the enumerator is the caller's.
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()
+    // Each successful CoInitializeEx, including S_FALSE, needs a matching
+    // release. A long-lived wheel worker can enumerate many times (issue 21).
+    struct Apartment(bool);
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            if self.0 {
+                // SAFETY: on the same thread which initialized this apartment.
+                unsafe { windows::Win32::System::Com::CoUninitialize() };
+            }
+        }
     }
+    thread_local! {
+        static COM: Apartment = Apartment(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok());
+    }
+    // An existing STA can also create the enumerator and remains its caller's.
+    COM.with(|_| unsafe { CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL).ok() })
 }
 
 /// The sessions of one output device that are in use; the system's own sounds only when `system` (they are no program's, but the
@@ -263,7 +276,7 @@ fn device_sessions(dev: &IMMDevice, system: bool) -> Vec<Session> {
             }
             let Ok(pid) = two.GetProcessId() else { continue };
             let Ok(volume) = control.cast::<ISimpleAudioVolume>() else { continue };
-            out.push(Session { pid, system: is_system, volume });
+            out.push(Session { pid, system: is_system, volume, control: two });
         }
     }
     out
@@ -278,12 +291,15 @@ fn sessions() -> Vec<Session> {
 
 /// The sessions that are the app's, when its windows are `app_windows` and the windows of everything on the dock are `all_windows`.
 fn sessions_of(app_windows: &[isize], all_windows: &[isize]) -> Vec<Session> {
-    let app = pids_of(app_windows);
+    sessions_for(&pids_of(app_windows), all_windows)
+}
+
+fn sessions_for(app: &[u32], all_windows: &[isize]) -> Vec<Session> {
     if app.is_empty() {
         return Vec::new();
     }
     let mut windowed = pids_of(all_windows);
-    for p in &app {
+    for p in app {
         if !windowed.contains(p) {
             windowed.push(*p);
         }
@@ -328,17 +344,131 @@ pub fn read(app_windows: &[isize], all_windows: &[isize]) -> (usize, Option<Leve
 /// Turns the app's level by `notches` of the wheel and returns the level it has now; `None` when the app has no sound session (it
 /// has played nothing yet): then nothing is changed.
 pub fn nudge(app_windows: &[isize], all_windows: &[isize], notches: i32) -> Option<Level> {
+    apply_turns(&sessions_of(app_windows, all_windows), std::iter::once(notches))
+}
+
+/// A wheel turn over one running app. Only plain window identifiers cross
+/// threads. Core Audio interfaces live and die on the mixer thread (issue 21).
+pub struct WheelTurn {
+    pub key: String,
+    pub mine: Vec<isize>,
+    pub all: Vec<isize>,
+    pub notches: i32,
+}
+
+impl WheelTurn {
+    fn same_target(&self, other: &Self) -> bool {
+        self.key == other.key && self.mine == other.mine && self.all == other.all
+    }
+}
+
+/// Drain only adjacent turns for this icon. Do this AFTER the slow device
+/// lookup, so even input received during discovery affects the first write.
+fn burst<'a>(first: &'a WheelTurn, rx: &'a Receiver<WheelTurn>, pending: &'a mut Option<WheelTurn>) -> impl Iterator<Item = i32> + 'a {
+    std::iter::once(first.notches).chain(std::iter::from_fn(move || {
+        let turn = rx.try_recv().ok()?;
+        if first.same_target(&turn) {
+            Some(turn.notches)
+        } else {
+            *pending = Some(turn);
+            None
+        }
+    }))
+}
+
+const SESSION_IDLE: Duration = Duration::from_secs(60);
+
+struct RecentSessions {
+    owners: Vec<u32>,
+    windows: Vec<isize>,
+    sessions: Vec<Session>,
+    used: Instant,
+}
+
+impl RecentSessions {
+    fn reusable(&self, owners: &[u32], windows: &[isize], now: Instant) -> bool {
+        now.duration_since(self.used) < SESSION_IDLE && self.owners == owners && self.windows == windows
+            && self.sessions.iter().all(Session::live)
+    }
+}
+
+/// Cache each app's sessions for a minute after its last turn, never the
+/// level. Other mixers can still change that between turns (issue 21).
+pub fn run_wheel(rx: Receiver<WheelTurn>, mut report: impl FnMut(String, Option<Level>)) {
+    let mut recent = HashMap::<String, RecentSessions>::new();
+    let mut pending = None;
+    loop {
+        let turn = match pending.take() {
+            Some(t) => t,
+            None => match rx.recv_timeout(SESSION_IDLE) {
+                Ok(t) => t,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    recent.clear();
+                    continue;
+                }
+                Err(_) => break,
+            },
+        };
+        let now = Instant::now();
+        recent.retain(|_, entry| now.duration_since(entry.used) < SESSION_IDLE);
+        let owners = pids_of(&turn.mine);
+        // Activation can reorder the task list. A changed set of windows,
+        // however, may change the nearest windowed parent of a helper.
+        let mut windows = turn.all.clone();
+        windows.sort_unstable();
+        windows.dedup();
+        let mut entry = recent.remove(&turn.key)
+            .filter(|e| e.reusable(&owners, &windows, now))
+            .unwrap_or_else(|| RecentSessions {
+                sessions: sessions_for(&owners, &windows),
+                owners,
+                windows,
+                used: now,
+            });
+        let level = apply_turns(&entry.sessions, burst(&turn, &rx, &mut pending));
+        if level.is_some() {
+            entry.used = Instant::now();
+            recent.insert(turn.key.clone(), entry);
+        }
+        report(turn.key, level);
+    }
+}
+
+impl Session {
+    fn live(&self) -> bool {
+        // SAFETY: the control is held on the thread which acquired it.
+        unsafe { self.control.GetState().is_ok_and(|state| state != AudioSessionStateExpired) }
+    }
+}
+
+/// Clamp after each turn, not after summing the deltas. At zero, another
+/// hundred steps down followed by one up must yield 1%, and unmute.
+fn turned(mut level: Level, turns: impl Iterator<Item = i32>) -> (Level, bool) {
+    let mut unmute = false;
+    for n in turns {
+        level = stepped(level, n);
+        unmute |= n > 0;
+    }
+    (level, unmute)
+}
+
+fn apply_turns(mine: &[Session], turns: impl Iterator<Item = i32>) -> Option<Level> {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-    let mine = sessions_of(app_windows, all_windows);
     let levels: Vec<Level> = mine.iter().filter_map(level_of).collect();
-    let now = combined(&levels)?;
-    let next = stepped(now, notches);
-    for s in &mine {
+    let Some(now) = combined(&levels) else {
+        // No session: consume this burst so we only scan once.
+        turns.for_each(drop);
+        return None;
+    };
+    let (next, unmute) = turned(now, turns);
+    if levels.len() == mine.len() && levels.iter().all(|l| l.volume == next.volume && !(unmute && l.muted)) {
+        return Some(next);
+    }
+    for s in mine {
         // SAFETY: plain setters; a session that ended meanwhile refuses, which changes nothing.
         unsafe {
             let _ = s.volume.SetMasterVolume(next.volume, std::ptr::null());
-            // (turning up takes the mute off every session; turning down touches no session's mute)
-            if notches > 0 {
+            if unmute {
                 let _ = s.volume.SetMute(false, std::ptr::null());
             }
         }
@@ -638,6 +768,43 @@ mod tests {
 
     fn at(percent: i32) -> Level {
         Level { volume: percent as f32 / 100.0, muted: false }
+    }
+
+    #[test]
+    fn queued_reversals_clamp_at_each_end_and_keep_the_unmute() {
+        let down = std::iter::repeat_n(-1, 90).chain([1]);
+        assert_eq!(turned(at(52), down), (at(1), true));
+        let up = std::iter::repeat_n(1, 90).chain([-1]);
+        assert_eq!(turned(at(52), up), (at(99), true));
+        let muted = Level { volume: 0.45, muted: true };
+        assert_eq!(turned(muted, [1, -1].into_iter()), (at(45), true));
+        assert_eq!(turned(muted, [-1, -1].into_iter()), (Level { volume: 0.43, muted: true }, false));
+    }
+
+    #[test]
+    fn a_burst_stops_before_the_next_icon_or_replaced_window() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let make = |key: &str, hwnd, notches| WheelTurn { key: key.into(), mine: vec![hwnd], all: vec![1, 2], notches };
+        let first = make("A", 1, -1);
+        for turn in [make("A", 1, -2), make("A", 1, 1), make("B", 2, 1), make("B", 3, -1)] {
+            tx.send(turn).unwrap();
+        }
+        let mut pending = None;
+        assert_eq!(burst(&first, &rx, &mut pending).collect::<Vec<_>>(), vec![-1, -2, 1]);
+        let second = pending.take().unwrap();
+        assert_eq!(second.key, "B");
+        assert_eq!(burst(&second, &rx, &mut pending).collect::<Vec<_>>(), vec![1]);
+        assert_eq!(pending.take().unwrap().mine, vec![3]);
+    }
+
+    #[test]
+    fn cache_checks_owners_and_expires_after_a_minute_of_inactivity() {
+        let used = Instant::now();
+        let entry = RecentSessions { owners: vec![123], windows: vec![1, 2], sessions: vec![], used };
+        assert!(entry.reusable(&[123], &[1, 2], used + Duration::from_secs(59)));
+        assert!(!entry.reusable(&[123], &[1, 2], used + Duration::from_secs(60)));
+        assert!(!entry.reusable(&[321], &[1, 2], used));
+        assert!(!entry.reusable(&[123], &[1, 2, 3], used));
     }
 
     #[test]

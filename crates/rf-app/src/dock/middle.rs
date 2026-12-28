@@ -127,13 +127,6 @@ fn wheel_target(s: Option<&Settings>, running: bool) -> WheelTarget {
     }
 }
 
-struct VolumeTurn {
-    key: String,
-    mine: Vec<isize>,
-    all: Vec<isize>,
-    notches: i32,
-}
-
 pub struct MiddleIsland {
     glass: Rc<RefCell<IslandGlass>>,
     /// The monitor whose dock this island is on: its scale and size, its apps (`rf_win::dock::monitors`) and its thin state are its own.
@@ -195,7 +188,7 @@ pub struct MiddleIsland {
     vol_hud: Option<VolHud>,
     /// The part of a notch the wheel has turned so far, and the app it was turned over (a fine wheel gives parts of a notch).
     vol_rest: (String, f32),
-    volume_turns: futures::channel::mpsc::UnboundedSender<VolumeTurn>,
+    volume_turns: Option<std::sync::mpsc::Sender<rf_win::appvolume::WheelTurn>>,
     /// Counts the showings of a level: the timer that ends one ends only its own.
     vol_serial: u64,
     rest_items: Vec<(f32, f32)>,
@@ -254,19 +247,6 @@ pub struct MiddleIsland {
 
 impl MiddleIsland {
     pub fn new(glass: Rc<RefCell<IslandGlass>>, mon: MonId, cx: &mut Context<Self>) -> Self {
-        // Preserve wheel order through the asynchronous mixer calls, including
-        // direction changes at 0% and 100% where opposite turns cannot cancel.
-        let (volume_turns, mut turns) = futures::channel::mpsc::unbounded::<VolumeTurn>();
-        cx.spawn(async move |this, cx| {
-            use futures::StreamExt;
-            while let Some(VolumeTurn { key, mine, all, notches }) = turns.next().await {
-                let level = cx.background_executor().spawn(async move { rf_win::appvolume::nudge(&mine, &all, notches) }).await;
-                if this.update(cx, |me, cx| me.volume_shown(key, level, cx)).is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
         // task windows opening, closing or being activated: ask for a refresh. The watch itself is the process's one (`task_feed.rs`): a
         // dock on every monitor does not watch the windows once for each.
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
@@ -331,7 +311,7 @@ impl MiddleIsland {
             hover_ix: None,
             vol_hud: None,
             vol_rest: (String::new(), 0.0),
-            volume_turns,
+            volume_turns: None,
             vol_serial: 0,
             rest_items: Vec::new(),
             min_told: None,
@@ -1025,7 +1005,37 @@ impl MiddleIsland {
         // every window that has an icon on a dock (all monitors'): a sound belongs to the NEAREST process with a window
         let mut all: Vec<isize> = self.last_groups.iter().flat_map(|(_, tasks)| tasks.iter().map(|t| t.hwnd)).collect();
         all.extend(self.items.iter().filter_map(|i| if let DockItem::App(a) = i { Some(a.windows.iter().copied()) } else { None }).flatten());
-        let _ = self.volume_turns.unbounded_send(VolumeTurn { key, mine, all, notches });
+        self.send_volume_turn(rf_win::appvolume::WheelTurn { key, mine, all, notches }, cx);
+    }
+
+    // A single thread per active island keeps the COM sessions local. Mixer
+    // work never waits for a GPUI frame or blocks the UI thread (issue 21).
+    fn send_volume_turn(&mut self, turn: rf_win::appvolume::WheelTurn, cx: &mut Context<Self>) {
+        if self.volume_turns.is_none() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (hud, mut levels) = futures::channel::mpsc::unbounded();
+            if let Err(e) = std::thread::Builder::new().name("dock-volume".into()).spawn(move || {
+                rf_win::appvolume::run_wheel(rx, |key, level| {
+                    let _ = hud.unbounded_send((key, level));
+                });
+            }) {
+                log::warn!("dock volume thread: {e}");
+                return;
+            }
+            self.volume_turns = Some(tx);
+            cx.spawn(async move |this, cx| {
+                use futures::StreamExt;
+                while let Some(mut latest) = levels.next().await {
+                    while let Ok(newer) = levels.try_recv() { latest = newer; }
+                    if this.update(cx, |me, cx| me.volume_shown(latest.0, latest.1, cx)).is_err() {
+                        break;
+                    }
+                }
+            }).detach();
+        }
+        if let Some(tx) = &self.volume_turns && tx.send(turn).is_err() {
+            self.volume_turns = None;
+        }
     }
 
     /// A sound level (the app's own, or the system's with `dock_scroll_volume_overall`) was turned (or found to be none): its icon
