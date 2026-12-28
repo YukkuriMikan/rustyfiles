@@ -12,7 +12,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use super::{Hooks, PanelId, Side, Slot, host, host_global, open_hidden, panel};
+use super::{Hooks, PanelId, Side, Slot, host_global, open_hidden, panel};
 use std::time::Instant;
 use crate::dock::backdrop::IslandGlass;
 use crate::dock::cal_view::{self, CalView};
@@ -133,15 +133,12 @@ fn create(id: PanelId, cx: &mut App) -> bool {
     if id == super::eject_panel::EJECT {
         return super::eject_panel::create(cx);
     }
-    let Some((scale, _)) = host::monitor_work(cx) else { return false };
-    let Some(near) = host::visible_glass_rect(Kind::Right, cx) else { return false };
     let Some(island) = panel(cx).and_then(|p| p.right_island.clone()) else { return false };
-    let display = cx.primary_display().map(|d| d.id());
     if id == CALENDAR {
-        let Some(handle) = open_hidden(cal_view::size(), display, near, scale, CalView::new, cx) else { return false };
+        let Some(handle) = open_hidden(id, cal_view::size(), CalView::new, cx) else { return false };
         return register(id, island, handle.window_id(), hwnd_of(&handle, cx), Rc::new(CalHooks { handle }), cx);
     }
-    let Some(handle) = open_hidden((notif_view::WIDTH, 300.0), display, near, scale, NotifView::new, cx) else { return false };
+    let Some(handle) = open_hidden(id, (notif_view::WIDTH, 300.0), NotifView::new, cx) else { return false };
     let Ok(view) = handle.entity(cx) else { return false };
     register(id, island, handle.window_id(), hwnd_of(&handle, cx), Rc::new(NotifHooks { handle, view }), cx)
 }

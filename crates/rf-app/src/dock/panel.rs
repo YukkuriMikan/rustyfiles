@@ -196,16 +196,24 @@ fn host_global(cx: &mut App) -> &mut PanelHost {
     cx.global_mut::<PanelHost>()
 }
 
-/// The hidden window of a panel: a transparent pop-up that is not shown yet (made by `popup_win`, which the dock's other pop-ups share;
-/// Alt+F4 in an open panel puts it away, it must not destroy the window: a destroyed window is never opened again).
+/// Hidden panels are created on the primary display. The last hover or app
+/// menu may have left a secondary dock active with no right island. Only
+/// open_panel switches to the requested monitor, after any old panel closes.
+fn initial_glass(id: PanelId, glass_on: impl FnOnce(MonId, Kind) -> Option<Rect>) -> Option<Rect> {
+    let kind = if id == PanelId::START { Kind::Left } else { Kind::Right };
+    glass_on(MonId::HOME, kind)
+}
+
+/// Alt+F4 hides the reusable panel instead of destroying its window.
 fn open_hidden<V: Render + 'static>(
+    id: PanelId,
     initial: (f32, f32),
-    display: Option<DisplayId>,
-    near: Rect,
-    scale: f32,
     build: impl FnOnce(&mut Window, &mut Context<V>) -> V + 'static,
     cx: &mut App,
 ) -> Option<WindowHandle<V>> {
+    let near = initial_glass(id, |mon, kind| host::visible_glass_rect_on(mon, kind, cx))?;
+    let (scale, _) = host::home_work(cx)?;
+    let display = cx.primary_display().map(|d| d.id());
     super::popup_win::open_hidden(initial, display, near, scale, |cx| close(CloseCause::WindowClose, cx), build, cx)
 }
 
@@ -278,12 +286,9 @@ fn create_start(cx: &mut App) -> bool {
     if panel(cx).is_some_and(|p| p.slot(PanelId::START).is_some()) {
         return true;
     }
-    let Some((scale, _)) = host::monitor_work(cx) else { return false };
-    let Some(near) = host::visible_glass_rect(Kind::Left, cx) else { return false };
     let Some(island) = panel(cx).and_then(|p| p.left_island.clone()) else { return false };
-    let display = cx.primary_display().map(|d| d.id());
     let d = super::start::dims(cx);
-    let Some(handle) = open_hidden((d.w, d.max_h), display, near, scale, StartView::new, cx) else { return false };
+    let Some(handle) = open_hidden(PanelId::START, (d.w, d.max_h), StartView::new, cx) else { return false };
     let Ok(hwnd) = handle.update(cx, |_, window, _| crate::look::window::hwnd_of(window)) else { return false };
     let Ok(view) = handle.entity(cx) else { return false };
     let window = handle.window_id();
@@ -341,11 +346,8 @@ fn create_control_centre(cx: &mut App) -> bool {
     if panel(cx).is_some_and(|p| p.slot(PanelId::CONTROL_CENTRE).is_some()) {
         return true;
     }
-    let Some((scale, _)) = host::monitor_work(cx) else { return false };
-    let Some(near) = host::visible_glass_rect(Kind::Right, cx) else { return false };
     let Some(island) = panel(cx).and_then(|p| p.right_island.clone()) else { return false };
-    let display = cx.primary_display().map(|d| d.id());
-    let Some(handle) = open_hidden((super::cc_model::WIDTH, 300.0), display, near, scale, CcView::new, cx) else { return false };
+    let Some(handle) = open_hidden(PanelId::CONTROL_CENTRE, (super::cc_model::WIDTH, 300.0), CcView::new, cx) else { return false };
     let Ok(hwnd) = handle.update(cx, |_, window, _| crate::look::window::hwnd_of(window)) else { return false };
     let Ok(view) = handle.entity(cx) else { return false };
     let window = handle.window_id();
@@ -1168,6 +1170,26 @@ pub fn shutdown(cx: &mut App) {
 #[cfg(test)]
 mod expanded_panel_tests {
     use super::{CALENDAR, EJECT, NOTIFICATIONS, OVERFLOW, PanelId, Rect, Side, grown_content};
+
+    #[test]
+    fn first_volume_click_after_using_a_secondary_dock_without_a_right_island() {
+        use super::{Kind, MonId, initial_glass};
+
+        let secondary = MonId(3);
+        let right = Rect::from_xywh(2980, 1384, 460, 56);
+        let left = Rect::from_xywh(0, 1384, 300, 56);
+        let lookup = |mon, kind| match kind {
+            Kind::Right if mon == MonId::HOME => Some(right),
+            Kind::Left if mon == MonId::HOME => Some(left),
+            Kind::Left if mon == secondary => Some(Rect::from_xywh(-1440, 1384, 72, 56)),
+            _ => None,
+        };
+        assert_eq!(lookup(secondary, Kind::Right), None);
+        for id in [PanelId::CONTROL_CENTRE, CALENDAR, NOTIFICATIONS, OVERFLOW, EJECT] {
+            assert_eq!(initial_glass(id, lookup), Some(right));
+        }
+        assert_eq!(initial_glass(PanelId::START, lookup), Some(left));
+    }
 
     #[test]
     fn expanded_right_panels_fill_each_monitor_and_tray_overflow_keeps_its_grid() {

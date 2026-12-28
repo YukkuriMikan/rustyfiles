@@ -11,7 +11,7 @@ use std::rc::Rc;
 use gpui::*;
 use rf_win::dock::layout::Rect;
 
-use super::{Hooks, PanelId, Side, Slot, host, host_global, open_hidden, panel};
+use super::{Hooks, PanelId, Side, Slot, host_global, open_hidden, panel};
 use crate::dock::host::Kind;
 use crate::dock::tray_overflow::OverflowView;
 
@@ -58,13 +58,10 @@ pub(super) fn create(cx: &mut App) -> bool {
     if panel(cx).is_some_and(|p| p.slot(OVERFLOW).is_some()) {
         return true;
     }
-    let Some((scale, _)) = host::monitor_work(cx) else { return false };
-    let Some(near) = host::visible_glass_rect(Kind::Right, cx) else { return false };
     let Some(island) = panel(cx).and_then(|p| p.right_island.clone()) else { return false };
-    let display = cx.primary_display().map(|d| d.id());
     // (the window starts at the size the panel has now: its icons' grid, or the empty panel's text; it is fitted again as they change)
     let size = crate::dock::tray_strip::overflow_size(cx);
-    let Some(handle) = open_hidden(size, display, near, scale, OverflowView::new, cx) else { return false };
+    let Some(handle) = open_hidden(OVERFLOW, size, OverflowView::new, cx) else { return false };
     let Ok(view) = handle.entity(cx) else { return false };
     let hwnd = handle.update(cx, |_, window, _| crate::look::window::hwnd_of(window)).unwrap_or(0);
     if hwnd == 0 {
