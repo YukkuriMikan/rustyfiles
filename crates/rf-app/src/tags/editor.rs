@@ -8,17 +8,6 @@ use super::{Tags, color, update};
 use crate::fluent_menu::{self, Item, Menu, MenuIcon};
 use crate::{prompt, t};
 
-const PRESETS: [(&str, u32); 8] = [
-    ("Kırmızı", 0xFF453A),
-    ("Turuncu", 0xFF9F0A),
-    ("Sarı", 0xFFD60A),
-    ("Yeşil", 0x30D158),
-    ("Turkuaz", 0x40C8E0),
-    ("Mavi", 0x0A84FF),
-    ("Mor", 0xBF5AF2),
-    ("Gri", 0x8E8E93),
-];
-
 pub fn fold_key(id: u32) -> String {
     format!("tag-{id}")
 }
@@ -124,44 +113,20 @@ fn pick(id: u32, window: &mut Window, cx: &mut App) {
     }).detach();
 }
 
-fn hex(id: u32, window: &mut Window, cx: &mut App) {
-    let Some(d) = cx.global::<Tags>().0.def(id) else { return };
-    prompt::show(
-        t!("Renk kodunu gir…"),
-        Some(t!("Rengi #RRGGBB biçiminde yazın, örneğin #F7630C.").to_string()),
-        Some((rf_win::accent::to_hex(d.color), "#RRGGBB".into())),
-        vec![
-            prompt::Button::new(t!("Kaydet"), prompt::Kind::Primary, move |value, _, cx| {
-                let c = rf_win::accent::parse_hex(&value.unwrap_or_default())
-                    .ok_or_else(|| t!("Rengi #RRGGBB biçiminde yazın, örneğin #F7630C.").to_string())?;
-                update(cx, |store| store.recolor(id, c));
-                Ok(())
-            }),
-            prompt::Button::cancel(),
-        ],
-        window, cx,
-    );
-}
-
 pub fn colors(id: u32, current: u32) -> Vec<Item> {
-    let mut items = vec![
-        Item::action(t!("Özel renk seç…"), MenuIcon::Lucide(L::Palette), move |w, cx| pick(id, w, cx)),
-        Item::action(t!("Renk kodunu gir…"), MenuIcon::Dot(color(current)), move |w, cx| hex(id, w, cx))
-            .hint(rf_win::accent::to_hex(current)),
-        Item::action(t!("Otomatik renk seç"), MenuIcon::Lucide(L::Paintbrush), move |_, cx| {
-            update(cx, |store| store.recolor(id, store.suggested_color(Some(id))));
-        }),
-        Item::Separator,
-    ];
-    items.extend(PRESETS.iter().map(|&(name, c)| {
-        Item::action(crate::i18n::t(name), MenuIcon::Dot(color(c)), move |_, cx| update(cx, |store| store.recolor(id, c)))
-            .checked(c == current)
+    let mut items = super::color_items(id, current);
+    items.push(Item::action(t!("Özel renk seç…"), MenuIcon::Lucide(L::Palette), move |w, cx| pick(id, w, cx)));
+    items.push(Item::action(t!("Otomatik renk seç"), MenuIcon::Lucide(L::Paintbrush), move |_, cx| {
+        update(cx, |store| store.recolor(id, store.suggested_color(Some(id))));
     }));
     items
 }
 
 pub fn parents(id: u32, cx: &App) -> Vec<Item> {
-    let store = &cx.global::<Tags>().0;
+    parent_items(id, &cx.global::<Tags>().0)
+}
+
+pub(super) fn parent_items(id: u32, store: &rf_core::tags::TagStore) -> Vec<Item> {
     let current = store.parent(id);
     let excluded = store.group_ids(id);
     let mut items = vec![Item::action(t!("Üst etiket yok"), MenuIcon::None, move |_, cx| {
@@ -179,14 +144,8 @@ pub fn parents(id: u32, cx: &App) -> Vec<Item> {
 }
 
 pub fn menu(id: u32, pos: Point<Pixels>, window: &mut Window, cx: &mut App) {
-    let Some(d) = cx.global::<Tags>().0.def(id) else { return };
-    let items = vec![
-        Item::action(t!("Alt etiket ekle…"), MenuIcon::Lucide(L::Plus), move |w, cx| create(Some(id), &[], w, cx)),
-        Item::action(t!("Yeniden adlandır"), MenuIcon::Lucide(L::TextCursorInput), move |w, cx| rename(id, w, cx)),
-        Item::sub(t!("Etiket rengi"), MenuIcon::Dot(color(d.color)), colors(id, d.color)),
-        Item::sub(t!("Üst etiket"), MenuIcon::Lucide(L::FolderTree), parents(id, cx)),
-        Item::Separator,
-        Item::action(t!("Etiketi sil…"), MenuIcon::Lucide(L::Trash), move |w, cx| delete(id, w, cx)),
-    ];
-    fluent_menu::show(Menu { quick: Vec::new(), items }, pos, window, cx);
+    // The padding and the tag label handle separate events. Both must offer the same menu (issue 4932).
+    if let Some(items) = super::sidebar_menu(id, &cx.global::<Tags>().0) {
+        fluent_menu::show_context(Menu { quick: Vec::new(), items }, pos, window, cx);
+    }
 }

@@ -301,6 +301,10 @@ pub fn name_dialog(existing: Option<(u32, String)>, done: impl Fn(&mut App) + 's
 
 /// Asks before the tag goes: it leaves every item that has it.
 pub fn delete_dialog(id: u32, window: &mut Window, cx: &mut App) {
+    let store = &cx.global::<Tags>().0;
+    if store.defs.iter().any(|d| store.parent(d.id) == Some(id)) {
+        return editor::delete(id, window, cx);
+    }
     crate::prompt::show(
         t!("Etiket silinsin mi?"),
         Some(t!("Etiket tüm öğelerden kaldırılır. Dosyalar silinmez.").to_string()),
@@ -357,8 +361,8 @@ pub fn color_items(id: u32, now: u32) -> Vec<crate::fluent_menu::Item> {
         // any other colour (issue 5481); ticked when the tag has one
         .chain([
             Item::Separator,
-            Item::action(t!("Kendi rengim…"), MenuIcon::Lucide(rf_ui::IconName::Palette), move |window, cx| tag_color_dialog(id, now, window, cx))
-                .checked(own_tag_color(now)),
+            Item::action(t!("Renk kodunu gir…"), MenuIcon::Dot(color(now)), move |window, cx| tag_color_dialog(id, now, window, cx))
+                .hint(rf_win::accent::to_hex(now)).checked(own_tag_color(now)),
         ])
         .collect()
 }
@@ -402,7 +406,9 @@ pub fn sidebar_menu(id: u32, store: &TagStore) -> Option<Vec<crate::fluent_menu:
         Item::action(t!("Yeniden adlandır"), MenuIcon::Lucide(L::Pencil), move |window, cx| {
             name_dialog(Some((id, shown.to_string())), |_| {}, window, cx)
         }),
-        Item::sub(t!("Renk"), MenuIcon::Dot(color(now)), color_items(id, now)),
+        Item::sub(t!("Renk"), MenuIcon::Dot(color(now)), editor::colors(id, now)),
+        Item::action(t!("Alt etiket ekle…"), MenuIcon::Lucide(L::Plus), move |w, cx| editor::create(Some(id), &[], w, cx)),
+        Item::sub(t!("Üst etiket"), MenuIcon::Lucide(L::FolderTree), editor::parent_items(id, store)),
         Item::Separator,
         Item::action(t!("Tüm dosyalardan kaldır"), MenuIcon::Lucide(L::X), move |window, cx| {
             clear_dialog(id, window, cx)
@@ -523,6 +529,21 @@ mod sidebar_tests {
     use crate::fluent_menu::{Item, Sub};
     use rf_core::tags::TagStore;
 
+    #[test]
+    fn sidebar_parent_choices_exclude_the_tag_and_its_descendants() {
+        let mut store = TagStore::default();
+        store.defs.clear();
+        let root = store.add("group", 0);
+        let child = store.add("child", 1);
+        store.set_parent(child, Some(root));
+        let menu = sidebar_menu(root, &store).unwrap();
+        let Item::Sub { items: Sub::Items(parents), .. } = &menu[3] else { panic!("missing parent choices") };
+        assert!(matches!(&parents[..], [Item::Action { checked: true, .. }]));
+        let menu = sidebar_menu(child, &store).unwrap();
+        let Item::Sub { items: Sub::Items(parents), .. } = &menu[3] else { panic!("missing parent choices") };
+        assert!(matches!(&parents[..], [Item::Action { checked: false, .. }, Item::Action { checked: true, .. }]));
+    }
+
     /// Issue 4932: a tag's row in the sidebar offers a new name, a colour (its own one ticked) and deleting; a tag that is gone has
     /// no menu.
     #[test]
@@ -532,18 +553,21 @@ mod sidebar_tests {
         let menu = sidebar_menu(id, &store).unwrap();
         assert!(matches!(
             &menu[..],
-            [Item::Action { .. }, Item::Sub { .. }, Item::Separator, Item::Action { enabled: false, .. }, Item::Action { .. }]
+            [Item::Action { .. }, Item::Sub { .. }, Item::Action { .. }, Item::Sub { .. },
+                Item::Separator, Item::Action { enabled: false, .. }, Item::Action { .. }]
         ));
         store.toggle(&[std::path::PathBuf::from(r"C:\Work\a.txt")], id);
         let with_items = sidebar_menu(id, &store).unwrap();
         assert!(matches!(
             &with_items[..],
-            [Item::Action { .. }, Item::Sub { .. }, Item::Separator, Item::Action { enabled: true, .. }, Item::Action { .. }]
+            [Item::Action { .. }, Item::Sub { .. }, Item::Action { .. }, Item::Sub { .. },
+                Item::Separator, Item::Action { enabled: true, .. }, Item::Action { .. }]
         ));
         let Item::Sub { items: Sub::Items(colors), .. } = &menu[1] else { panic!("the colours are a submenu") };
         let ticked: Vec<usize> = colors.iter().enumerate().filter(|(_, i)| matches!(i, Item::Action { checked: true, .. })).map(|(n, _)| n).collect();
-        // (the ready colours, a line and "My own colour")
-        assert_eq!((colors.len(), ticked), (COLORS.len() + 2, vec![2]));
+        // Presets, separator, hex input, graphical picker and automatic colour.
+        assert_eq!((colors.len(), ticked), (COLORS.len() + 4, vec![2]));
+        assert!(matches!(&colors[COLORS.len()..], [Item::Separator, Item::Action { .. }, Item::Action { .. }, Item::Action { .. }]));
         store.remove(id);
         assert!(sidebar_menu(id, &store).is_none());
     }
