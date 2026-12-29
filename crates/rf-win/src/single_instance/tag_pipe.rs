@@ -10,7 +10,9 @@ use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE, HANDLE};
 use windows::Win32::Storage::FileSystem::{SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT};
 use windows::Win32::System::Pipes::{GetNamedPipeClientProcessId, GetNamedPipeServerProcessId, PeekNamedPipe};
 
-use super::{cli_peer, listen, names_for, open_pipe};
+use super::{TagPeer, cli_peer, listen, names_for, open_pipe};
+
+pub(super) mod security;
 
 const TIMEOUT: Duration = Duration::from_secs(12);
 const LIMIT: usize = 60 * 1024;
@@ -57,13 +59,19 @@ fn read_frame(pipe: &mut File) -> Result<String, &'static str> {
 
 /// Validate the server before sending anything and never resubmit an edit.
 pub fn request_cli(app: &str, request: &str) -> Result<String, String> {
+    let mut session = 0;
+    unsafe { windows::Win32::System::RemoteDesktop::ProcessIdToSessionId(std::process::id(), &mut session) }
+        .map_err(|_| "Cannot determine the tag client session.")?;
+    if session == 0 {
+        security::allow_own_image_query().map_err(|e| format!("Cannot enable tag client identity check: {e}"))?;
+    }
     let h = open_pipe(&names_for(app).1, GENERIC_READ.0 | GENERIC_WRITE.0, SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION)
         .map_err(|e| format!("Start the matching RustyFiles instance first. Tag pipe open failed ({:?}).", e.code()))?;
     // SAFETY: take ownership of this fresh handle exactly once, before any early returns.
     let mut pipe = unsafe { File::from_raw_handle(h.0) };
     let mut pid = 0;
     unsafe { GetNamedPipeServerProcessId(h, &mut pid) }.map_err(|_| "Cannot identify the RustyFiles tag server.")?;
-    cli_peer(pid).map_err(|why| format!("Start the matching RustyFiles instance first. Server check failed: {why}."))?;
+    cli_peer(pid, TagPeer::Server).map_err(|why| format!("Start the matching RustyFiles instance first. Server check failed: {why}."))?;
     write_frame(&mut pipe, request)?;
     let response = read_frame(&mut pipe)?;
     if let Some(why) = response.strip_prefix("rejected: ") {
@@ -82,7 +90,7 @@ pub fn serve_cli(app: &str, on_request: impl Fn(mpsc::Sender<String>, String) + 
         let mut pipe = unsafe { File::from_raw_handle(h.0) };
         let mut pid = 0;
         let check = unsafe { GetNamedPipeClientProcessId(h, &mut pid) }
-            .map_err(|_| "client PID unavailable").and_then(|_| cli_peer(pid));
+            .map_err(|_| "client PID unavailable").and_then(|_| cli_peer(pid, TagPeer::ClientOnUserOnlyPipe));
         if let Err(why) = check {
             log::warn!("tags: rejected client before dispatch: {why}");
             let _ = write_frame(&mut pipe, &format!("rejected: {why}"));

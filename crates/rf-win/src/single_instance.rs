@@ -469,9 +469,13 @@ fn tag_sessions(local: u32, peer: u32, desktop_elevated: Option<bool>) -> bool {
     local == peer || ((local == 0 || peer == 0) && desktop_elevated == Some(false))
 }
 
-fn cli_peer(pid: u32) -> Result<(), &'static str> {
+enum TagPeer {
+    Server,
+    ClientOnUserOnlyPipe,
+}
+
+fn cli_peer(pid: u32, role: TagPeer) -> Result<(), &'static str> {
     use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
-    if !process_is_this_user(pid, false) { return Err("account mismatch or process token unavailable"); }
     let exe = crate::tasklist::process_exe_path(pid).ok_or("process image unavailable")?;
     if std::env::current_exe().ok().as_ref() != Some(&exe) { return Err("different executable"); }
 
@@ -484,6 +488,13 @@ fn cli_peer(pid: u32) -> Result<(), &'static str> {
         if ProcessIdToSessionId(pid, &mut peer).is_err() || ProcessIdToSessionId(std::process::id(), &mut local).is_err() {
             return Err("session unavailable");
         }
+    }
+    // Windows already checked the caller SID at connect time against the tag
+    // pipe's user-only DACL. A session-0 client can have an unreadable token.
+    // Never rely on the listener ACL to authenticate a server to its client.
+    let ssh_client = matches!(role, TagPeer::ClientOnUserOnlyPipe) && peer == 0 && local != 0;
+    if !ssh_client && !process_is_this_user(pid, false) {
+        return Err("account mismatch or process token unavailable");
     }
     let elevated = if local == peer { None } else { elevation_of((local == 0).then_some(pid)) };
     tag_sessions(local, peer, elevated).then_some(()).ok_or("different desktop or desktop elevation not permitted")
@@ -508,6 +519,16 @@ fn listen(app: &str, duplex: bool, serve: impl Fn(HANDLE) + Send + Sync + 'stati
         .name("rf-instance-pipe".into())
         .spawn(move || {
             let w = wide(&pipe_name);
+            let descriptor = if duplex {
+                match tag_pipe::security::pipe_descriptor() {
+                    Ok(sd) => Some(sd),
+                    Err(e) => {
+                        log::warn!("tags: cannot restrict pipe to this account: {e}");
+                        return;
+                    }
+                }
+            } else { None };
+            let attrs = descriptor.as_ref().map(|d| d.attributes());
             let make = |first: bool| unsafe {
                 let access = if first { mode | FILE_FLAG_FIRST_PIPE_INSTANCE } else { mode };
                 CreateNamedPipeW(
@@ -518,7 +539,7 @@ fn listen(app: &str, duplex: bool, serve: impl Fn(HANDLE) + Send + Sync + 'stati
                     if duplex { 64 * 1024 } else { 0 },
                     64 * 1024,
                     0,
-                    None,
+                    attrs.as_ref().map(std::ptr::from_ref),
                 )
             };
             let mut listening = make(true);
