@@ -208,6 +208,12 @@ fn elevation_of(pid: Option<u32>) -> Option<bool> {
 /// program file from this program's own folder, in this session. What cannot be told is no.
 pub(crate) fn server_is_this_user(h: HANDLE) -> bool {
     use windows::Win32::System::Pipes::GetNamedPipeServerProcessId;
+    let mut pid = 0u32;
+    // SAFETY: the pipe is open for the duration of the query.
+    unsafe { GetNamedPipeServerProcessId(h, &mut pid).is_ok() && process_is_this_user(pid, true) }
+}
+
+fn process_is_this_user(pid: u32, allow_elevated: bool) -> bool {
     use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
     use windows::Win32::System::Threading::{
         GetCurrentProcessId, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
@@ -215,8 +221,7 @@ pub(crate) fn server_is_this_user(h: HANDLE) -> bool {
     use windows::Win32::Security::TOKEN_QUERY;
     // SAFETY: plain queries; every handle opened here is closed here
     unsafe {
-        let mut pid = 0u32;
-        if GetNamedPipeServerProcessId(h, &mut pid).is_err() || pid == 0 {
+        if pid == 0 {
             return false;
         }
         if pid == GetCurrentProcessId() {
@@ -233,7 +238,7 @@ pub(crate) fn server_is_this_user(h: HANDLE) -> bool {
         };
         let answer = match (theirs, crate::dock::startuser::current_sid()) {
             (Some(theirs), Some(mine)) => theirs.eq_ignore_ascii_case(&mine),
-            (None, Some(_)) => {
+            (None, Some(_)) if allow_elevated => {
                 let mut buf = [0u16; 1024];
                 let mut len = buf.len() as u32;
                 let image = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, windows::core::PWSTR(buf.as_mut_ptr()), &mut len)
@@ -428,6 +433,30 @@ pub fn serve(on_message: impl Fn(String) + Send + Sync + 'static) {
 
 /// [`serve`] for another application of the bundle.
 pub fn serve_app(app: &str, on_message: impl Fn(String) + Send + Sync + 'static) {
+    serve_lines(app, false, move |_, line| on_message(line));
+}
+
+/// Local commands that modify user data are accepted only from another invocation
+/// of this executable under the same account and session. Use the actual PID for replies.
+pub fn serve_cli(app: &str, on_message: impl Fn(u32, String) + Send + Sync + 'static) {
+    serve_lines(app, true, on_message);
+}
+
+fn cli_client(pipe: HANDLE) -> Option<u32> {
+    use windows::Win32::System::Pipes::GetNamedPipeClientProcessId;
+    use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+    let mut pid = 0;
+    let mut session = u32::MAX;
+    // SAFETY: the reader owns this connected pipe until it disconnects below.
+    unsafe {
+        GetNamedPipeClientProcessId(pipe, &mut pid).ok()?;
+        ProcessIdToSessionId(pid, &mut session).ok()?;
+    }
+    (session == session_id() && process_is_this_user(pid, false)
+        && crate::tasklist::process_exe_path(pid)? == std::env::current_exe().ok()?).then_some(pid)
+}
+
+fn serve_lines(app: &str, cli: bool, on_message: impl Fn(u32, String) + Send + Sync + 'static) {
     let on_message = std::sync::Arc::new(on_message);
     let (_, pipe_name) = names_for(app);
     std::thread::Builder::new()
@@ -475,6 +504,7 @@ pub fn serve_app(app: &str, on_message: impl Fn(String) + Send + Sync + 'static)
                 let cb = on_message.clone();
                 std::thread::spawn(move || unsafe {
                     let pipe = HANDLE(raw as *mut _);
+                    let peer = if cli { cli_client(pipe) } else { Some(0) };
                     let mut buf = vec![0u8; 16 * 1024];
                     let mut total = Vec::new();
                     loop {
@@ -489,8 +519,10 @@ pub fn serve_app(app: &str, on_message: impl Fn(String) + Send + Sync + 'static)
                     }
                     let _ = DisconnectNamedPipe(pipe);
                     let _ = CloseHandle(pipe);
+                    let Some(pid) = peer else { return };
+                    if cli && total.len() > 64 * 1024 { return; }
                     for line in String::from_utf8_lossy(&total).lines() {
-                        cb(line.to_string());
+                        cb(pid, line.to_string());
                     }
                 });
             }

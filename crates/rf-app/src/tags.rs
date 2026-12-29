@@ -6,6 +6,8 @@ use gpui::*;
 use rf_core::tags::TagStore;
 
 pub mod editor;
+#[cfg(windows)]
+pub mod cli;
 use crate::t;
 
 pub struct Tags(pub TagStore);
@@ -43,23 +45,35 @@ pub fn renamed(cx: &mut App, pairs: &[(PathBuf, PathBuf)]) {
 }
 
 pub fn update(cx: &mut App, f: impl FnOnce(&mut TagStore)) {
+    update_then(cx, f, |_| {});
+}
+
+// The CLI must acknowledge the same serialized write as edits from the sidebar (issue 1633).
+fn update_then(cx: &mut App, f: impl FnOnce(&mut TagStore), done: impl FnOnce(Result<(), String>) + Send + 'static) {
     static GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     cx.update_global::<Tags, _>(|t, _| f(&mut t.0));
     let snapshot = cx.global::<Tags>().0.clone();
     let seq = GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
     std::thread::spawn(move || {
-        // A second edit can arrive after the first generation check. Serialize
-        // the writes so an older snapshot cannot replace the newer one.
         static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _guard = WRITE.lock().unwrap_or_else(|e| e.into_inner());
-        if GEN.load(std::sync::atomic::Ordering::SeqCst) != seq {
-            return;
-        }
-        if let Some(p) = path() {
-            if let Err(e) = snapshot.save_if(&p, || GEN.load(std::sync::atomic::Ordering::SeqCst) == seq) {
-                log::warn!("tags save: {e}");
+        let guard = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+        let current = || GEN.load(std::sync::atomic::Ordering::SeqCst) == seq;
+        let result = if !current() {
+            Err("Another edit overtook this one. Read the current tags before retrying.".to_string())
+        } else if let Some(p) = path() {
+            match snapshot.save_if(&p, current) {
+                Err(e) => {
+                    log::warn!("tags save: {e}");
+                    Err(format!("In-memory change only. Saving tags failed: {e}"))
+                }
+                Ok(()) if !current() => Err("Concurrent edit. Read the current tags before retrying.".to_string()),
+                Ok(()) => Ok(()),
             }
-        }
+        } else {
+            Err("No tags directory available.".to_string())
+        };
+        drop(guard);
+        done(result);
     });
     cx.refresh_windows();
 }

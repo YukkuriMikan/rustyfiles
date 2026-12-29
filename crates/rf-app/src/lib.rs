@@ -1638,6 +1638,10 @@ pub fn main() {
     if std::env::args().nth(1).as_deref() == Some("--state") {
         std::process::exit(state_api::cli_main());
     }
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--tags")) {
+        std::process::exit(tags::cli::main());
+    }
     // `convert <files...> --to <format>`: the converter from a terminal or a script, no window (see convert_cli)
     if std::env::args().nth(1).as_deref() == Some(convert_cli::ARG) {
         let rest: Vec<String> = std::env::args().skip(2).collect();
@@ -2234,6 +2238,12 @@ pub fn main() {
         settings::apply_window_theme(cx);
         settings::prewarm_icon_pack(cx);
         cx.set_global(tags::load());
+        #[cfg(windows)]
+        if (primary_instance || (multi && std::env::var("RUSTYFILES_INSTANCE").is_ok_and(|s| !s.is_empty())))
+            && !elevated_one_shot && !dock && !snip_only && !quick_search && !bar_preview && pick.is_none()
+        {
+            tags::cli::serve(cx);
+        }
         cx.set_global(stopped_drives::StoppedDrives::default());
         // (the file manager alone tidies the tags: the dock process has its own copy of them, and one writer is enough)
         if !background::DOCK_PROCESS.load(std::sync::atomic::Ordering::Relaxed) {
