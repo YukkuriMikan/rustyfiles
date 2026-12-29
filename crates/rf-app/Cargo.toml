@@ -60,6 +60,7 @@ unicode-segmentation = "1"
 zeroize = "1.9.2"
 
 [target.'cfg(windows)'.dependencies]
+rusqlite = { version = "0.44", features = ["bundled"] }
 crossbeam-channel.workspace = true
 rf-win.workspace = true
 rf-elevate = { path = "../rf-elevate" }

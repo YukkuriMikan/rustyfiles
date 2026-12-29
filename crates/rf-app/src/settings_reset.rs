@@ -382,7 +382,7 @@ mod tests {
         assert!(look_fields_on(Sub::FilesView).is_empty(), "no other page touches the file");
     }
 
-    /// A page with no fields of its own (the tags page: the tags live in `tags.json`, not in Settings) resets nothing.
+    /// A page with no fields of its own (the tags page: the tag catalog is stored separately) resets nothing.
     #[test]
     fn a_page_without_fields_resets_nothing() {
         let mut s = Settings::default();

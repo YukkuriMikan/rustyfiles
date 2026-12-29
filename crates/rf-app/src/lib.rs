@@ -2209,6 +2209,9 @@ pub fn main() {
     gpui_platform_windows::hybrid::set_mode(settings::start_renderer_mode(dock));
     // (the first window on the CPU renderer or on the card: what this machine was like the last time, see `fast_start`)
     fast_start::before_app(!dock && !bar_preview && pick.is_none() && !quick_search && !snip_only && !no_window && !open_look_settings);
+    // Open and migrate the portable catalog on its worker before starting GPUI.
+    #[cfg(windows)]
+    let tag_service = tags::db::start();
     start_mark("before the app");
     run_ui(rf_ui::Interface::Workspace, move |cx| {
         ui_stall::start(cx);
@@ -2237,6 +2240,9 @@ pub fn main() {
         }
         settings::apply_window_theme(cx);
         settings::prewarm_icon_pack(cx);
+        #[cfg(windows)]
+        tags::db::install(tag_service, cx);
+        #[cfg(not(windows))]
         cx.set_global(tags::load());
         #[cfg(windows)]
         if (primary_instance || (multi && std::env::var("RUSTYFILES_INSTANCE").is_ok_and(|s| !s.is_empty())))
@@ -2247,6 +2253,8 @@ pub fn main() {
         cx.set_global(stopped_drives::StoppedDrives::default());
         // (the file manager alone tidies the tags: the dock process has its own copy of them, and one writer is enough)
         if !background::DOCK_PROCESS.load(std::sync::atomic::Ordering::Relaxed) {
+            #[cfg(windows)]
+            tags::db::refresh(cx).detach();
             tags::prune_gone(cx);
         }
         let ops = cx.new(status_center::Ops::new);

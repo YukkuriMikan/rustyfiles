@@ -1,0 +1,407 @@
+//! The in-memory TagStore serves the UI. A single worker owns the SQLite
+//! connection, preserving edit order without performing file I/O in GPUI.
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use anyhow::{Context as _, Result, ensure};
+use futures::channel::oneshot;
+use gpui::{App, Global};
+use rf_core::navtree::norm;
+use rf_core::tags::{TagDef, TagStore, Tagged};
+use rf_win::tag_identity::{Identity, Lookup, Volumes};
+use rusqlite::{Connection, Transaction, TransactionBehavior, params};
+use super::Tags;
+
+const SCHEMA: &str = "
+CREATE TABLE catalog (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    next_id INTEGER NOT NULL, revision INTEGER NOT NULL
+);
+INSERT INTO catalog VALUES (1,1,0);
+CREATE TABLE tags (
+    id INTEGER PRIMARY KEY, name TEXT NOT NULL, color INTEGER NOT NULL,
+    parent INTEGER REFERENCES tags(id) DEFERRABLE INITIALLY DEFERRED, position INTEGER NOT NULL
+);
+CREATE TABLE items (
+    path_key TEXT PRIMARY KEY NOT NULL, path TEXT NOT NULL,
+    volume INTEGER, file_id INTEGER, created INTEGER,
+    CHECK((volume IS NULL) = (file_id IS NULL) AND (volume IS NULL) = (created IS NULL))
+);
+CREATE INDEX by_identity ON items(volume, file_id) WHERE file_id IS NOT NULL;
+CREATE TABLE assignments (
+    path_key TEXT NOT NULL REFERENCES items(path_key) ON DELETE CASCADE,
+    tag_id INTEGER NOT NULL REFERENCES tags(id) DEFERRABLE INITIALLY DEFERRED,
+    position INTEGER NOT NULL, PRIMARY KEY(path_key, tag_id)
+);
+CREATE INDEX by_tag ON assignments(tag_id, path_key);
+PRAGMA user_version = 1;";
+
+type Ids = BTreeMap<String, Identity>;
+
+struct Catalog {
+    db: Connection,
+    store: TagStore,
+    ids: Ids,
+    revision: i64,
+}
+
+fn legacy(dir: &Path) -> Result<TagStore> {
+    match rf_core::read_config(&dir.join("tags.json")) {
+        Ok(text) => Ok(TagStore::decode(&text)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(TagStore::default()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn write_item(tx: &Transaction<'_>, key: &str, item: &Tagged, id: Option<Identity>) -> Result<()> {
+    // Store the bit pattern of the unsigned NTFS index in SQLite's signed INTEGER.
+    let path = item.path.to_str().context("Invalid Unicode in tagged path")?;
+    tx.prepare_cached("INSERT INTO items VALUES (?1,?2,?3,?4,?5)")?.execute(params![
+        key, path, id.map(|i| i.volume), id.map(|i| i.index as i64), id.map(|i| i.created as i64),
+    ])?;
+    let mut add = tx.prepare_cached("INSERT INTO assignments VALUES (?1,?2,?3)")?;
+    for (position, tag) in item.tags.iter().enumerate() {
+        add.execute(params![key, tag, position as i64])?;
+    }
+    Ok(())
+}
+
+fn write_defs(tx: &Transaction<'_>, store: &TagStore) -> Result<()> {
+    tx.execute("DELETE FROM tags", [])?;
+    let mut add = tx.prepare_cached("INSERT INTO tags VALUES (?1,?2,?3,?4,?5)")?;
+    for (position, d) in store.defs.iter().enumerate() {
+        add.execute(params![d.id, d.name, d.color, store.parent(d.id), position as i64])?;
+    }
+    Ok(())
+}
+
+impl Catalog {
+    fn open(dir: &Path) -> Result<Self> {
+        std::fs::create_dir_all(dir)?;
+        let mut db = Connection::open(dir.join("tags.sqlite3"))?;
+        db.busy_timeout(std::time::Duration::from_secs(3))?;
+        db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;")?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if version == 0 {
+            // The schema and the import commit together. Never modify or re-import
+            // the old JSON, including after all tags have intentionally been removed.
+            let old = legacy(dir)?;
+            tx.execute_batch(SCHEMA)?;
+            write_defs(&tx, &old)?;
+            let mut volumes = Volumes::default();
+            for (key, item) in &old.items {
+                write_item(&tx, key, item, volumes.identity(&item.path))?;
+            }
+            tx.execute("UPDATE catalog SET next_id=?1", [old.next_id])?;
+        } else {
+            ensure!(version == 1, "Unsupported tag database version {version}");
+        }
+        let mut store = TagStore::default();
+        let (next, revision) = tx.query_row("SELECT next_id, revision FROM catalog WHERE singleton=1", [], |r| Ok((r.get(0)?,r.get(1)?)))?;
+        store.next_id = next;
+        store.defs.clear();
+        let mut parents = Vec::new();
+        {
+            let mut stmt = tx.prepare("SELECT id, name, color, parent FROM tags ORDER BY position")?;
+            let mut rows = stmt.query([])?;
+            while let Some(r) = rows.next()? {
+                let id = r.get(0)?;
+                store.defs.push(TagDef { id, name: r.get(1)?, color: r.get(2)? });
+                if let Some(parent) = r.get::<_, Option<u32>>(3)? { parents.push((id, parent)); }
+            }
+        }
+        for (id, parent) in parents {
+            ensure!(store.set_parent(id, Some(parent)), "Invalid tag hierarchy");
+        }
+        let mut ids = Ids::new();
+        {
+            let mut stmt = tx.prepare("SELECT path_key,path,volume,file_id,created,tag_id
+                FROM items JOIN assignments USING(path_key) ORDER BY path_key, position")?;
+            let mut rows = stmt.query([])?;
+            while let Some(r) = rows.next()? {
+                let key: String = r.get(0)?;
+                if let Some(volume) = r.get(2)? {
+                    ids.insert(key.clone(), Identity { volume, index: r.get::<_, i64>(3)? as u64, created: r.get::<_, i64>(4)? as u64 });
+                }
+                let path = PathBuf::from(r.get::<_, String>(1)?);
+                ensure!(norm(&path) == key, "Invalid tag path key");
+                store.items.entry(key).or_insert_with(|| Tagged { path, tags: Vec::new() }).tags.push(r.get(5)?);
+            }
+        }
+        tx.commit()?;
+        Ok(Self { db, store, ids, revision })
+    }
+
+    fn save(&mut self, store: TagStore) -> Result<()> {
+        let mut volumes = Volumes::default();
+        let mut changes = Vec::new();
+        for (key, item) in &store.items {
+            if self.store.items.get(key) != Some(item) {
+                changes.push((key, item, volumes.identity(&item.path)));
+            }
+        }
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Reject stale writers (another instance using the same portable folder).
+        ensure!(tx.execute("UPDATE catalog SET next_id=?1,revision=revision+1 WHERE revision=?2",
+            params![store.next_id, self.revision])? == 1, "Tag database changed in another process. Restart RustyFiles.");
+        if store.defs != self.store.defs || store.defs.iter().any(|d| store.parent(d.id) != self.store.parent(d.id)) {
+            write_defs(&tx, &store)?;
+        }
+        {
+            let mut delete = tx.prepare_cached("DELETE FROM items WHERE path_key=?1")?;
+            for (key, old) in &self.store.items {
+                if store.items.get(key) != Some(old) { delete.execute([key])?; }
+            }
+        }
+        for (key, item, id) in &changes { write_item(&tx, key, item, *id)?; }
+        tx.commit()?;
+        self.ids.retain(|k, _| store.items.contains_key(k));
+        for (key, _, id) in changes {
+            self.ids.remove(key);
+            if let Some(id) = id { self.ids.insert(key.clone(), id); }
+        }
+        self.store = store;
+        self.revision += 1;
+        Ok(())
+    }
+
+    // Only look up tagged objects. Resolve an entire snapshot before moving any
+    // entry: two objects may have traded names while the manager was closed.
+    fn resolve(&self) -> Option<TagStore> {
+        let mut volumes = Volumes::default();
+        let mut updates = Vec::new();
+        for (key, id) in &self.ids {
+            let original = &self.store.items[key].path;
+            match volumes.resolve(original, *id) {
+                Lookup::At(path) if path != *original => updates.push((key, Some(path))),
+                Lookup::Detached => updates.push((key, None)),
+                _ => {}
+            }
+        }
+        if updates.is_empty() { return None; }
+        let mut new = self.store.clone();
+        for (key, _) in &updates { new.items.remove(*key); }
+        for (key, path) in updates {
+            if let Some(path) = path {
+                let mut entry = self.store.items[key].clone();
+                entry.path = path;
+                new.items.insert(norm(&entry.path), entry);
+            }
+        }
+        Some(new)
+    }
+}
+
+type Saved = Box<dyn FnOnce(Result<(), String>) + Send>;
+
+enum Job {
+    Save(TagStore, Saved),
+    Resolve(oneshot::Sender<Result<Option<TagStore>, String>>),
+    Drain(oneshot::Sender<()>),
+}
+
+pub struct Service {
+    tx: mpsc::Sender<Job>,
+    generation: u64,
+}
+
+impl Global for Service {}
+
+pub fn start() -> (Tags, Service) {
+    let (tx, rx) = mpsc::channel();
+    let (ready, load) = mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let mut db = super::path().context("No tag directory")
+            .and_then(|path| Catalog::open(path.parent().context("Missing settings directory")?));
+        if let Err(e) = &db { log::error!("Cannot open tag catalog: {e:#}"); }
+        let _ = ready.send(db.as_ref().map(|db| db.store.clone()).unwrap_or_default());
+        let mut error = db.as_ref().err().map(|e| e.to_string());
+        for job in rx {
+            match job {
+                Job::Save(store, done) => {
+                    let result = match &mut db {
+                        Ok(db) => db.save(store).map_err(|e| e.to_string()),
+                        Err(e) => Err(e.to_string()),
+                    };
+                    error = result.as_ref().err().cloned();
+                    if let Err(e) = &result { log::error!("Cannot persist tags: {e}"); }
+                    done(result);
+                }
+                Job::Resolve(reply) => {
+                    let _ = reply.send(match &error {
+                        Some(e) => Err(e.clone()),
+                        None => Ok(db.as_ref().ok().and_then(Catalog::resolve)),
+                    });
+                }
+                Job::Drain(reply) => { let _ = reply.send(()); }
+            }
+        }
+    });
+    (Tags(load.recv().unwrap_or_default()), Service { tx, generation: 0 })
+}
+
+pub fn install((tags, service): (Tags, Service), cx: &mut App) {
+    cx.set_global(service);
+    cx.set_global(tags);
+    cx.on_app_quit(|cx| {
+        let (tx, rx) = oneshot::channel();
+        let _ = cx.global::<Service>().tx.send(Job::Drain(tx));
+        async move { let _ = rx.await; }
+    }).detach();
+}
+
+pub fn save(cx: &mut App, store: TagStore, done: Saved) {
+    let service = cx.global_mut::<Service>();
+    service.generation += 1;
+    if let Err(mpsc::SendError(Job::Save(_, done))) = service.tx.send(Job::Save(store, done)) {
+        std::thread::spawn(move || done(Err("Tag writer unavailable".to_string())));
+    }
+}
+
+pub fn refresh(cx: &mut App) -> gpui::Task<Result<(), String>> {
+    let (tx, rx) = oneshot::channel();
+    let service = cx.global::<Service>();
+    let generation = service.generation;
+    let _ = service.tx.send(Job::Resolve(tx));
+    cx.spawn(async move |cx| {
+        let changes = rx.await.map_err(|_| "Tag worker unavailable".to_string())??;
+        let saved = cx.update(|cx| {
+            if cx.global::<Service>().generation != generation {
+                return Err("Tags changed during lookup. Read again.".to_string());
+            }
+            let Some(store) = changes else { return Ok(None) };
+            let (tx, rx) = oneshot::channel();
+            super::update_then(cx, |current| *current = store, move |result| { let _ = tx.send(result); });
+            Ok(Some(rx))
+        })?;
+        if let Some(saved) = saved { saved.await.map_err(|_| "Tag writer unavailable".to_string())??; }
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new(label: &str) -> Self {
+            let path = std::env::temp_dir().join(format!("rf-db-{label}-{}-{}", std::process::id(),
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    }
+
+    #[test]
+    fn one_time_import_preserves_order_parents_and_unicode_even_after_clear() -> Result<()> {
+        let dir = Fixture::new("import");
+        let json = dir.0.join("tags.json");
+        let file = dir.0.join("春 01.png");
+        fs::write(&file, "test")?;
+        let mut old = TagStore::default();
+        let parent = old.add("旅行", 0x1266cc);
+        let child = old.add("春", 0xfa4405);
+        assert!(old.set_parent(child, Some(parent)));
+        old.assign(std::slice::from_ref(&file), child);
+        old.assign(std::slice::from_ref(&file), parent);
+        old.save(&json)?;
+        let source = fs::read(&json)?;
+        let mut db = Catalog::open(&dir.0)?;
+        assert_eq!(db.store.defs, old.defs);
+        assert_eq!(db.store.parent(child), Some(parent));
+        assert_eq!(db.store.next_id, old.next_id);
+        assert_eq!(db.store.items, old.items);
+        let mut edit = db.store.clone();
+        edit.remove(child);
+        db.save(edit)?;
+        assert_eq!(db.store.tags_of(&file), &[parent]);
+        let mut clear = db.store.clone();
+        for d in &db.store.defs { clear.remove(d.id); }
+        db.save(clear)?;
+        drop(db);
+        let db = Catalog::open(&dir.0)?;
+        assert!(db.store.items.is_empty() && db.store.defs.is_empty());
+        assert_eq!(fs::read(json)?, source);
+        Ok(())
+    }
+
+    #[test]
+    fn failed_migration_and_stale_writer_do_not_overwrite_tags() -> Result<()> {
+        let dir = Fixture::new("stale");
+        let json = dir.0.join("tags.json");
+        fs::write(&json, "{")?;
+        assert!(Catalog::open(&dir.0).is_err());
+        assert_eq!(fs::read_to_string(&json)?, "{");
+        fs::write(json, r#"{"defs":[],"next_id":1}"#)?;
+        let mut one = Catalog::open(&dir.0)?;
+        let mut other = Catalog::open(&dir.0)?;
+        let mut edit = one.store.clone();
+        edit.add("new", 123);
+        one.save(edit)?;
+        assert!(other.save(TagStore::default()).is_err());
+        let mut broken = one.store.clone();
+        broken.defs.push(broken.defs[0].clone());
+        assert!(one.save(broken).is_err());
+        assert_eq!(Catalog::open(&dir.0)?.store.defs, one.store.defs);
+        Ok(())
+    }
+
+    #[test]
+    fn external_moves_reuse_and_swaps_follow_objects_across_restarts() -> Result<()> {
+        let dir = Fixture::new("moves");
+        let from = dir.0.join("before");
+        let to = dir.0.join("after");
+        fs::create_dir(&from)?;
+        let a = from.join("a.txt");
+        let b = from.join("b.txt");
+        fs::write(&a, "original")?;
+        fs::write(&b, "second")?;
+        let mut db = Catalog::open(&dir.0)?;
+        let mut edit = db.store.clone();
+        edit.assign(std::slice::from_ref(&from), 1);
+        edit.assign(std::slice::from_ref(&a), 2);
+        edit.assign(std::slice::from_ref(&b), 3);
+        db.save(edit)?;
+        assert_eq!(db.ids.len(), 3, "this test requires a local NTFS temp directory");
+        drop(db);
+        fs::rename(&from, &to)?;
+        fs::create_dir(&from)?;
+        fs::write(&a, "replacement")?;
+        let mut db = Catalog::open(&dir.0)?;
+        let moved = db.resolve().expect("offline move");
+        assert_eq!(moved.tags_of(&to), &[1]);
+        assert!(moved.tags_of(&a).is_empty());
+        assert!(moved.tags_of(&from).is_empty());
+        let x = to.join("a.txt");
+        let y = to.join("b.txt");
+        assert_eq!(moved.tags_of(&x), &[2]);
+        assert_eq!(moved.tags_of(&y), &[3]);
+        db.save(moved)?;
+        let tmp = dir.0.join("temp");
+        fs::rename(&x, &tmp)?;
+        fs::rename(&y, &x)?;
+        fs::rename(&tmp, &y)?;
+        let swapped = db.resolve().expect("swapped names");
+        assert_eq!(swapped.tags_of(&x), &[3]);
+        assert_eq!(swapped.tags_of(&y), &[2]);
+        db.save(swapped)?;
+        fs::copy(&x, dir.0.join("copy"))?;
+        assert!(db.resolve().is_none());
+        fs::remove_file(&x)?;
+        fs::write(&x, "different")?;
+        let detached = db.resolve().expect("replacement");
+        assert!(detached.tags_of(&x).is_empty());
+        assert!(detached.tags_of(&dir.0.join("copy")).is_empty());
+        db.save(detached)?;
+        assert_eq!(Catalog::open(&dir.0)?.store.tags_of(&y), &[2]);
+        Ok(())
+    }
+}

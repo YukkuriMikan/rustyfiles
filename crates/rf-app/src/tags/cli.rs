@@ -72,8 +72,8 @@ fn page<T>(items: &[T], offset: usize, limit: Option<usize>, entry: impl Fn(&T) 
 }
 
 impl Command {
-    // Check paths in the CLI before sending the command. The manager validates
-    // the command's shape without opening files on another process's behalf.
+    // Only the manager sees its desktop's mapped drives. Validate file
+    // existence on its pipe worker after authenticating the caller.
     fn validate(&self, check_files: bool) -> Result<(), String> {
         let paths = match self {
             Self::Get { paths } | Self::Assign { paths, .. } | Self::Unassign { paths, .. } => paths,
@@ -180,7 +180,7 @@ fn respond(pid: u32, result: String) {
     let body = if result.len() > LIMIT { error("Response too large. Reduce limit or paths.") } else { result };
     // Only replies can be retried. Never repeat a mutation on a timeout.
     for _ in 0..10 {
-        if single_instance::send_to(&reply_channel(pid), &body) { break; }
+        if single_instance::send_cli(&reply_channel(pid), &body) { break; }
         std::thread::sleep(Duration::from_millis(30));
     }
 }
@@ -190,7 +190,7 @@ pub fn serve(cx: &mut App) {
     let (tx, mut rx) = futures::channel::mpsc::unbounded();
     single_instance::serve_cli(&channel(), move |pid, text| {
         let request = serde_json::from_str::<Request>(&text).map_err(|e| e.to_string())
-            .and_then(|r| r.command.validate(false).map(|_| r));
+            .and_then(|r| r.command.validate(true).map(|_| r));
         match request {
             Ok(r) => { let _ = tx.unbounded_send((pid, r)); }
             Err(e) => respond(pid, error(e)),
@@ -198,6 +198,10 @@ pub fn serve(cx: &mut App) {
     });
     cx.spawn(async move |cx| {
         while let Some((pid, request)) = rx.next().await {
+            if let Err(e) = cx.update(super::db::refresh).await {
+                cx.background_spawn(async move { respond(pid, error(e)) }).detach();
+                continue;
+            }
             let _ = cx.update(|cx| {
                 let answer = request.command.query(&cx.global::<super::Tags>().0);
                 let result = match answer {
@@ -234,10 +238,10 @@ fn client(args: &[String]) -> Result<String, String> {
     let text = json!({"command":command, "apply":apply}).to_string();
     if text.len() > LIMIT { return Err("Request exceeds 60 KiB".into()); }
     let req: Request = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    req.command.validate(true)?;
+    req.command.validate(false)?;
     let (tx, rx) = std::sync::mpsc::channel();
     single_instance::serve_cli(&reply_channel(std::process::id()), move |_, msg| { let _ = tx.send(msg); });
-    if !single_instance::send_to(&channel(), &text) {
+    if !single_instance::send_cli(&channel(), &text) {
         return Err("Start the matching RustyFiles instance first.".into());
     }
     rx.recv_timeout(Duration::from_secs(12)).map_err(|_| "No reply. Verify current tags before retrying.".into())

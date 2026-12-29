@@ -1,4 +1,4 @@
-//! File tags (Files' "Tags"): colored labels assigned to paths, persisted as JSON.
+//! File tags (Files' "Tags"): colored labels assigned to paths, with a legacy JSON importer.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -415,6 +415,17 @@ impl TagStore {
         }
     }
 
+    /// Import without modifying the source, so a failed database migration can be retried.
+    pub fn decode(text: &str) -> Result<Self, serde_json::Error> {
+        let mut store = serde_json::from_str::<Self>(text.trim_start_matches('\u{feff}'))?;
+        // A damaged or hand-edited hierarchy must not hide valid tags.
+        for (id, parent) in std::mem::take(&mut store.parents) {
+            store.set_parent(id, Some(parent));
+        }
+        store.rekey();
+        Ok(store)
+    }
+
     pub fn load(path: &Path) -> Self {
         let text = match crate::read_config(path) {
             Ok(t) => t,
@@ -432,15 +443,8 @@ impl TagStore {
                 };
             }
         };
-        match serde_json::from_str::<TagStore>(text.trim_start_matches('\u{feff}')) {
-            Ok(mut store) => {
-                // A damaged or hand-edited hierarchy must not hide valid tags.
-                for (id, parent) in std::mem::take(&mut store.parents) {
-                    store.set_parent(id, Some(parent));
-                }
-                store.rekey();
-                store
-            }
+        match Self::decode(&text) {
+            Ok(store) => store,
             Err(_) => {
                 // Unreadable: keep it aside instead of letting the next save overwrite the
                 // user's tags with an empty store.

@@ -4221,6 +4221,10 @@ impl FolderView {
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        if !matches!(self.location(), Location::Tag(_)) {
+            crate::tags::db::refresh(cx).detach();
+        }
         // A phone's folder (any shell folder that is listed): read again in the background and merged, the list and its pictures
         // staying on the screen; asks close together are one reading (see `shell_merge`). Read from nothing, every picture was
         // asked of the phone again after deleting one photo.
@@ -5165,6 +5169,8 @@ impl FolderView {
         }
         if let Location::Tag(id) = self.location().clone() {
             let paths = cx.global::<crate::tags::Tags>().0.paths_in_group(id);
+            #[cfg(windows)]
+            let resolved = crate::tags::db::refresh(cx);
             self.tag_paths = paths.clone();
             self.loading = true;
             self.load_started = Instant::now();
@@ -5210,6 +5216,10 @@ impl FolderView {
                 let _ = tx.unbounded_send(Msg::Done(Ok(n)));
             });
             self._load_task = Some(cx.spawn(async move |this, cx| {
+                // A name reused during a move must not be actionable as the original file.
+                // Reconciliation that changes the list starts a new load generation.
+                #[cfg(windows)]
+                let _ = resolved.await;
                 let mut msgs = Vec::new();
                 while let Some(m) = rx.next().await {
                     msgs.push(m);

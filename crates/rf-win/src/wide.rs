@@ -154,7 +154,7 @@ fn offending_component(path: &Path) -> Option<(&OsStr, bool)> {
 }
 
 /// Strips `\\?\` (and turns `\\?\UNC\` back into `\\`) from a UTF-16 path returned by Win32. Pure.
-fn strip_verbatim_prefix(w: &[u16]) -> PathBuf {
+pub(crate) fn strip_verbatim_prefix(w: &[u16]) -> PathBuf {
     const VERBATIM: [u16; 4] = [b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u16];
     if !w.starts_with(&VERBATIM) {
         return PathBuf::from(OsString::from_wide(w));

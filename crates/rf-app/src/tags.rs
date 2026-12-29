@@ -1,4 +1,4 @@
-//! Tags as a GPUI global, persisted to %APPDATA%\rustyfiles\tags.json.
+//! Tags as a GPUI global. The Windows catalog imports legacy tags.json once.
 
 use std::path::{Path, PathBuf};
 
@@ -8,6 +8,8 @@ use rf_core::tags::TagStore;
 pub mod editor;
 #[cfg(windows)]
 pub mod cli;
+#[cfg(windows)]
+pub(crate) mod db;
 use crate::t;
 
 pub struct Tags(pub TagStore);
@@ -17,6 +19,7 @@ fn path() -> Option<PathBuf> {
     crate::settings::app_dir().map(|d| d.join("tags.json"))
 }
 
+#[cfg(not(windows))]
 pub fn load() -> Tags {
     Tags(path().map(|p| TagStore::load(&p)).unwrap_or_default())
 }
@@ -50,9 +53,18 @@ pub fn update(cx: &mut App, f: impl FnOnce(&mut TagStore)) {
 
 // The CLI must acknowledge the same serialized write as edits from the sidebar (issue 1633).
 fn update_then(cx: &mut App, f: impl FnOnce(&mut TagStore), done: impl FnOnce(Result<(), String>) + Send + 'static) {
-    static GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     cx.update_global::<Tags, _>(|t, _| f(&mut t.0));
     let snapshot = cx.global::<Tags>().0.clone();
+    #[cfg(windows)]
+    db::save(cx, snapshot, Box::new(done));
+    #[cfg(not(windows))]
+    save_json(snapshot, done);
+    cx.refresh_windows();
+}
+
+#[cfg(not(windows))]
+fn save_json(snapshot: TagStore, done: impl FnOnce(Result<(), String>) + Send + 'static) {
+    static GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
     std::thread::spawn(move || {
         static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -75,7 +87,6 @@ fn update_then(cx: &mut App, f: impl FnOnce(&mut TagStore), done: impl FnOnce(Re
         drop(guard);
         done(result);
     });
-    cx.refresh_windows();
 }
 
 /// After a deletion of ours: the deleted items that carried a tag (or held tagged items) are looked at on the disk, off this thread,
@@ -101,12 +112,12 @@ pub fn forget_deleted(cx: &mut App, paths: Vec<PathBuf>) {
 /// Issue 1722: items deleted outside rustyfiles, or before 1.2.0, stayed in the tags and Home kept counting them. Only an item that is
 /// certainly deleted goes ([`is_gone`]): a tag that stays for nothing is a row too many, one that is lost cannot be found again.
 pub fn prune_gone(cx: &mut App) {
-    let paths = cx.global::<Tags>().0.all_paths();
-    if paths.is_empty() {
-        return;
-    }
+    if cx.global::<Tags>().0.items.is_empty() { return; }
     cx.spawn(async move |cx| {
         cx.background_executor().timer(std::time::Duration::from_secs(20)).await;
+        #[cfg(windows)]
+        if cx.update(db::refresh).await.is_err() { return; }
+        let paths = cx.update(|cx| cx.global::<Tags>().0.all_paths());
         let gone: Vec<PathBuf> = cx
             .background_spawn(async move {
                 let (clouds, mut disks) = (cloud_folders(), std::collections::HashMap::new());
