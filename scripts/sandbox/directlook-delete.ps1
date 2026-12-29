@@ -45,10 +45,10 @@ function Wait-PreviewState($test, $description) {
     throw "Timed out waiting for $description. Preview title: $([PreviewTest]::Title($preview))"
 }
 
-function Send-PreviewKey([IntPtr]$handle, [int]$key) {
+function Send-PreviewKey([IntPtr]$handle, [int]$key, [int]$hold = 35) {
     if (!$handle -or $handle -ne [PreviewTest]::GetForegroundWindow()) { throw 'Lost focus' }
     if (![PreviewTest]::PostMessage($handle,0x100,[IntPtr]$key,[IntPtr]1)) { throw 'Key down failed' }
-    Start-Sleep -Milliseconds 35
+    if ($hold) { Start-Sleep -Milliseconds $hold }
     if (![PreviewTest]::PostMessage($handle,0x101,[IntPtr]$key,[IntPtr]0xC0000001L)) { throw 'Key up failed' }
 }
 
@@ -63,52 +63,72 @@ function Test-PreviewResult([string]$expected, [string]$remaining) {
     "Preview '$expected', files '$remaining'"
 }
 
-@('language = "en"', 'quick_setup_closed = true', 'adaptive_offered = true', 'star_asked = true',
-  'auto_update = false', 'run_in_background = false', 'dock_enabled = false', 'restore_session = false',
-  'directlook_enabled = true', 'delete_to_bin = true', 'confirm_delete = "permanentonly"',
-  'default_view = "grid"', 'fast_recycle = false') | Set-Content "$env:RUSTYFILES_CONFIG_DIR\settings.toml" -Encoding ascii
-@('look_tray_icon = false', 'look_system_wide = false', 'look_focus_on_open = true',
-  'look_close_on_lost_focus = false') | Set-Content "$env:RUSTYFILES_CONFIG_DIR\directlook.toml" -Encoding ascii
-$image = [Drawing.Bitmap]::new(480,320)
-$graphics = [Drawing.Graphics]::FromImage($image)
-try {
-    foreach ($i in 1..8) {
-        $graphics.Clear([Drawing.Color]::FromArgb(80,$i*27,170))
-        $image.Save("$env:RF_TEST_ROOT\item$i.png",[Drawing.Imaging.ImageFormat]::Png)
-    }
-} finally { $graphics.Dispose(); $image.Dispose() }
-
-$main = $preview = [IntPtr]::Zero
-$app = Start-Process -FilePath $env:RF_TEST_EXE -ArgumentList ('"'+$env:RF_TEST_ROOT+'"') -PassThru
-try {
-    Wait-PreviewState {
-        $script:main = [PreviewTest]::Find($app.Id,'fixtures')
-        return $main -ne [IntPtr]::Zero
-    } 'the fixture folder'
-    [void][PreviewTest]::SetForegroundWindow($main)
-    Start-Sleep -Milliseconds 1200
-    Send-PreviewKey $main 0x24
-    Start-Sleep -Milliseconds 200
-    Send-PreviewKey $main 0x20
-    Wait-PreviewState {
-        foreach ($p in (Get-Process -Name rustyfiles)) {
-            if ($p.Id -eq $app.Id -or $p.Path -ne $env:RF_TEST_EXE) { continue }
-            $script:preview = [PreviewTest]::Find($p.Id,'item1.png')
-            if ($preview -ne [IntPtr]::Zero) { return $true }
+foreach ($confirmation in 'permanentonly','always') {
+    @('language = "en"', 'quick_setup_closed = true', 'adaptive_offered = true', 'star_asked = true',
+      'auto_update = false', 'run_in_background = false', 'dock_enabled = false', 'restore_session = false',
+      'directlook_enabled = true', 'delete_to_bin = true', ('confirm_delete = "' + $confirmation + '"'),
+      'default_view = "grid"', 'fast_recycle = false') | Set-Content "$env:RUSTYFILES_CONFIG_DIR\settings.toml" -Encoding ascii
+    @('look_tray_icon = false', 'look_system_wide = false', 'look_focus_on_open = true',
+      'look_close_on_lost_focus = false') | Set-Content "$env:RUSTYFILES_CONFIG_DIR\directlook.toml" -Encoding ascii
+    $image = [Drawing.Bitmap]::new(480,320)
+    $graphics = [Drawing.Graphics]::FromImage($image)
+    try {
+        foreach ($i in 1..8) {
+            $graphics.Clear([Drawing.Color]::FromArgb(80,$i*27,170))
+            $image.Save("$env:RF_TEST_ROOT\item$i.png",[Drawing.Imaging.ImageFormat]::Png)
         }
-    } 'the first image'
-    [void][PreviewTest]::SetForegroundWindow($preview)
-    Test-PreviewResult 'item1' '12345678'
-    $delete = 0x2e
-    $right = 0x27
-    foreach ($key in $delete,$delete) { Send-PreviewKey $preview $key }
-    Test-PreviewResult 'item3' '345678'
-    foreach ($key in $delete,$right,$delete) { Send-PreviewKey $preview $key }
-    Test-PreviewResult 'item6' '4678'
-    foreach ($key in $right,$right,$delete,$delete) { Send-PreviewKey $preview $key }
-    Test-PreviewResult 'item6' '46'
-    foreach ($key in $delete,$delete) { Send-PreviewKey $preview $key }
-    Test-PreviewResult '' ''
-} finally {
-    if ($main) { [void][PreviewTest]::PostMessage($main,0x10,[IntPtr]::Zero,[IntPtr]::Zero) }
+    } finally { $graphics.Dispose(); $image.Dispose() }
+
+    $main = $preview = [IntPtr]::Zero
+    $app = Start-Process -FilePath $env:RF_TEST_EXE -ArgumentList ('"'+$env:RF_TEST_ROOT+'"') -PassThru
+    try {
+        Wait-PreviewState {
+            $script:main = [PreviewTest]::Find($app.Id,'fixtures')
+            return $main -ne [IntPtr]::Zero
+        } 'the fixture folder'
+        [void][PreviewTest]::SetForegroundWindow($main)
+        Start-Sleep -Milliseconds 1200
+        Send-PreviewKey $main 0x24
+        Start-Sleep -Milliseconds 200
+        Send-PreviewKey $main 0x20
+        Wait-PreviewState {
+            foreach ($p in (Get-Process -Name rustyfiles)) {
+                if ($p.Id -eq $app.Id -or $p.Path -ne $env:RF_TEST_EXE) { continue }
+                $script:preview = [PreviewTest]::Find($p.Id,'item1.png')
+                if ($preview -ne [IntPtr]::Zero) { return $true }
+            }
+        } 'the first image'
+        [void][PreviewTest]::SetForegroundWindow($preview)
+        Test-PreviewResult 'item1' '12345678'
+        $delete = 0x2e
+        $right = 0x27
+        if ($confirmation -eq 'always') {
+            # Let the preview change between Delete down and up. A single press must
+            # show the owner's confirmation and apply to the newly selected file.
+            $remaining = '12345678'
+            foreach ($id in 2,4,6) {
+                Send-PreviewKey $preview $right 0
+                Send-PreviewKey $preview $delete 54
+                Wait-PreviewState { [PreviewTest]::GetForegroundWindow() -eq $main } "confirmation for item$id"
+                if (!(Test-Path -LiteralPath "$env:RF_TEST_ROOT\item$id.png")) { throw 'Deleted before confirmation' }
+                Send-PreviewKey $main 13
+                $remaining = $remaining.Replace([string]$id,'')
+                Test-PreviewResult "item$($id + 1)" $remaining
+            }
+            [void][PreviewTest]::PostMessage($preview,0x10,[IntPtr]::Zero,[IntPtr]::Zero)
+            Wait-PreviewState { ![PreviewTest]::IsWindowVisible($preview) } 'preview closure'
+            continue
+        }
+        foreach ($key in $delete,$delete) { Send-PreviewKey $preview $key }
+        Test-PreviewResult 'item3' '345678'
+        foreach ($key in $delete,$right,$delete) { Send-PreviewKey $preview $key }
+        Test-PreviewResult 'item6' '4678'
+        foreach ($key in $right,$right,$delete,$delete) { Send-PreviewKey $preview $key }
+        Test-PreviewResult 'item6' '46'
+        foreach ($key in $delete,$delete) { Send-PreviewKey $preview $key }
+        Test-PreviewResult '' ''
+    } finally {
+        if ($main) { [void][PreviewTest]::PostMessage($main,0x10,[IntPtr]::Zero,[IntPtr]::Zero) }
+        if (!$app.WaitForExit(15000)) { throw 'Guest application did not exit' }
+    }
 }
