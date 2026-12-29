@@ -859,9 +859,19 @@ impl WindowsWindowInner {
         if !self.is_registered() {
             return;
         }
+        // DWM's opening animation draws a maximized window whose content starts below the hidden
+        // frame edge too high (15 px at 100 %) and drops it into place at the end (rustyfiles
+        // issue 5329). Such a window opens without the animation; its later ones stay.
+        let in_place = self.hide_title_bar && show == SW_SHOWMAXIMIZED;
+        if in_place {
+            set_transitions_disabled(self.hwnd, true);
+        }
         // SAFETY: The frame callback returned without closing this window.
         unsafe {
             let _ = ShowWindow(self.hwnd, show);
+        }
+        if in_place {
+            set_transitions_disabled(self.hwnd, false);
         }
         if self.is_registered() {
             self.state.sync_after_placement();
@@ -954,7 +964,10 @@ impl WindowResources {
         };
         this.state.pending_show.set(Some(show));
 
-        if params.show && show_at_creation() {
+        if params.show
+            && show_at_creation()
+            && !wait_for_popup_frame(params.kind, params.window_background)
+        {
             // The window is shown now, with the backdrop it has, and its first frame follows once
             // the caller has returned (see `show_at_creation`).
             if let Some(show) = this.state.pending_show.take() {
@@ -1177,6 +1190,12 @@ impl WindowResources {
         }
         Ok(this)
     }
+}
+
+// A solid background or system backdrop can appear a frame before the menu rows (rustyfiles #4802).
+// App-drawn glass still needs a visible window to start its backdrop engine.
+fn wait_for_popup_frame(kind: WindowKind, background: WindowBackgroundAppearance) -> bool {
+    kind == WindowKind::PopUp && background != WindowBackgroundAppearance::Transparent
 }
 
 /// Whether a window is shown as soon as it is made, before its first frame is presented, as the
@@ -2762,6 +2781,21 @@ fn apply_background_appearance(
     Ok(())
 }
 
+/// Turns DWM's opening, minimizing and closing animations off or back on for one window.
+fn set_transitions_disabled(hwnd: HWND, disabled: bool) {
+    let value = BOOL::from(disabled);
+    // SAFETY: DWM reads one BOOL during the call.
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_TRANSITIONS_FORCEDISABLED,
+            (&raw const value).cast(),
+            std::mem::size_of::<BOOL>() as u32,
+        )
+    }
+    .log_err();
+}
+
 fn visible_frame_thickness(hwnd: HWND) -> Result<i32> {
     let mut thickness = 0u32;
     // SAFETY: The attribute writes a UINT into the supplied buffer.
@@ -4083,6 +4117,7 @@ mod tests {
                 let resources = &first_window.resources;
                 let vsync = resources.registry.vsync_windows().upgrade().unwrap();
                 let params = WindowParams {
+                    window_background: gpui::WindowBackgroundAppearance::Opaque,
                     window_bounds: WindowBounds::Windowed(bounds),
                     titlebar: None,
                     kind: WindowKind::Normal,
@@ -5245,6 +5280,18 @@ mod tests {
             super::apply_background_appearance(HWND::default(), 22621, &current, Transparent);
         assert!(result.is_err());
         assert_eq!(current.get(), MicaBackdrop);
+    }
+
+    #[test]
+    fn opaque_and_system_backdrop_popups_wait_for_their_first_frame() {
+        use gpui::WindowBackgroundAppearance::*;
+        use gpui::WindowKind::{Normal, PopUp};
+
+        for background in [Opaque, Blurred, MicaBackdrop, MicaAltBackdrop] {
+            assert!(super::wait_for_popup_frame(PopUp, background));
+            assert!(!super::wait_for_popup_frame(Normal, background));
+        }
+        assert!(!super::wait_for_popup_frame(PopUp, Transparent));
     }
 
     #[test]

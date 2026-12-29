@@ -4,10 +4,13 @@
 pub mod archive;
 /// (not in `all`: made for two files, see `LookManager::compare`)
 pub mod compare;
+pub(crate) mod code_syntax;
 pub mod csv;
 pub mod document;
 pub mod email;
 pub mod font;
+#[cfg(windows)]
+pub mod f3d;
 pub mod hex;
 pub mod image;
 pub mod info;

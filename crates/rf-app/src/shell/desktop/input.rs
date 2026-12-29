@@ -16,6 +16,7 @@ use std::path::PathBuf;
 use gpui::*;
 use rf_core::desktop::items::{ItemId, Origin};
 
+use super::drag_picture;
 use super::drop::{self, Accepts, DropAction, Effect, Over, Where, Why};
 use super::menupoint::Via;
 use super::policy::Refusal;
@@ -432,6 +433,7 @@ impl DesktopView {
         let files = ids.iter().all(|i| self.item(i).is_some_and(|it| !it.is_virtual()));
         let start = self.map.to_canvas(f32::from(press.at.x), f32::from(press.at.y));
         self.sel.drag_began();
+        self.drag_icons.clear();
         self.drag = Some(Drag { ids, grabbed: press.id, start, cur: start, over: None, files });
         cx.notify();
     }
@@ -454,12 +456,22 @@ impl DesktopView {
             return;
         }
         let _ = window;
+        let icons = std::mem::take(&mut self.drag_icons);
+        let start = d.start;
         let ui_thread = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
         unsafe {
             let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
         }
         rf_win::sta::run_drag(move |owner| {
-            if let Err(e) = rf_win::dnd::drag_out(owner, ui_thread, &paths) {
+            let pieces: Vec<drag_picture::Piece> = icons
+                .iter()
+                .filter_map(|(im, at, side)| {
+                    let size = im.size(0);
+                    Some(drag_picture::Piece { data: im.as_bytes(0)?, size: (size.width.0 as u32, size.height.0 as u32), at: *at, side: *side })
+                })
+                .collect();
+            let picture = drag_picture::compose(&pieces, start);
+            if let Err(e) = rf_win::dnd::drag_out_with_picture(owner, ui_thread, &paths, picture) {
                 log::warn!("desktop drag out: {e:#}");
             }
         });
@@ -470,7 +482,7 @@ impl DesktopView {
         if let Some(b) = self.band.take() {
             // the band fades out where it was let go, as KDE Plasma's does, unless animations are off: then it is gone at once
             let r = rect_of(b.start, b.cur);
-            if crate::settings::animations() && (r.width() >= 3 || r.height() >= 3) {
+            if crate::settings::animations() && crate::settings::selection_fade_ms(cx.global::<crate::settings::Settings>()) > 0 && (r.width() >= 3 || r.height() >= 3) {
                 self.band_fade = Some(BandFade { rect: r, started: std::time::Instant::now() });
             }
             self.drag = None;
@@ -553,6 +565,11 @@ impl DesktopView {
         let at = Where { over: over.as_ref(), cell };
         match drop::decide_icons(&d.ids, &at, d.files, self.read_only()) {
             DropAction::MoveIcons { .. } => {
+                // Alt or Ctrl+Shift: shortcuts to the items where they were let go, the icons stay (issue 862)
+                let paths = if d.files { self.paths_of(&d.ids) } else { Vec::new() };
+                if self.links_on_desktop(paths, d.cur, cx) {
+                    return;
+                }
                 let delta = (d.cur.0 - d.start.0, d.cur.1 - d.start.1);
                 self.move_icons(&d.ids, delta, cx);
             }
@@ -648,9 +665,18 @@ impl DesktopView {
         if paths.is_empty() {
             return;
         }
-        let (action, ids, _) = self.plan_external(&paths, over, pt);
+        let (action, ids, _) = self.plan_external(&paths, over.clone(), pt);
+        // let go with the right button: asked first, as in a folder window and in Explorer (issue 6396)
+        let takes = matches!(action, DropAction::TakeIn | DropAction::HandTo { accepts: Accepts::Folder, .. });
+        if takes && self.asked_keys.is_none() && gpui_platform_windows::dnd_hint::right_button() {
+            return self.ask_drop(paths, over, pt, window, cx);
+        }
         match action {
             DropAction::MoveIcons { .. } => {
+                // Alt or Ctrl+Shift: shortcuts to them where they were let go, the icons stay (issue 862)
+                if self.links_on_desktop(paths, pt, cx) {
+                    return cx.notify();
+                }
                 // the item that was grabbed is not known to the drop: the first one stands for the others, which keep their distance
                 let first = ids.first().cloned();
                 if let Some((_, r)) = first.as_ref().and_then(|f| self.cell_rect_on(f)) {
@@ -664,6 +690,50 @@ impl DesktopView {
             DropAction::Reject(why) => self.reject(why, cx),
         }
         cx.notify();
+    }
+
+    /// The menu of a right-button drop (Copy here, Move here, Create shortcuts here, Cancel), where the items were let go. A choice
+    /// carries the drop out as the keys for it would.
+    fn ask_drop(&mut self, paths: Vec<PathBuf>, over: Option<Over>, pt: (i32, i32), window: &mut Window, cx: &mut Context<Self>) {
+        use crate::fluent_menu::{self, Item, Menu, MenuIcon};
+        use gpui_platform_windows::dnd_hint;
+        use rf_ui::IconName as L;
+        let me = cx.entity().downgrade();
+        let row = |label: &'static str, icon: L, keys: (bool, bool, bool)| {
+            let (me, paths, over) = (me.clone(), paths.clone(), over.clone());
+            Item::action(label, MenuIcon::Lucide(icon), move |window, cx| {
+                let _ = me.update(cx, |v, cx| {
+                    v.asked_keys = Some(keys);
+                    v.drop_external(paths.clone(), over.clone(), pt, window, cx);
+                    v.asked_keys = None;
+                });
+            })
+        };
+        // (what the source allows is known only while the drop is handled)
+        let allowed = dnd_hint::allowed();
+        let mut items = vec![row(crate::t!("Buraya kopyala"), L::Copy, (true, false, false))];
+        if allowed & dnd_hint::MOVE != 0 {
+            items.push(row(crate::t!("Buraya taşı"), L::Scissors, (false, true, false)));
+        }
+        if allowed & dnd_hint::LINK != 0 {
+            items.push(row(crate::t!("Kısayolları burada oluştur"), L::Link, (false, false, true)));
+        }
+        items.push(Item::Separator);
+        items.push(Item::action(crate::t!("İptal"), MenuIcon::Lucide(L::X), |_, _| {}));
+        let (x, y) = self.map.to_window(pt.0, pt.1);
+        let at = point(px(x), px(y));
+        // A drag of our own may still be ending on its thread, and a menu opened before that is closed by it (issue 2714).
+        cx.spawn_in(window, async move |_, cx| {
+            let began = std::time::Instant::now();
+            while rf_win::dnd::our_drag_running() && began.elapsed() < std::time::Duration::from_secs(5) {
+                cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
+            }
+            cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
+            let _ = cx.update(|window, cx| {
+                fluent_menu::show_on_desktop(Menu { quick: Vec::new(), items }, at, window, cx);
+            });
+        })
+        .detach();
     }
 }
 

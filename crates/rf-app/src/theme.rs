@@ -378,6 +378,14 @@ impl Palette {
         self
     }
 
+    /// The palette of a window other than the main one, which asked Windows for `material`: where that comes out opaque, its ground is
+    /// opaque too. Windows 10 has Acrylic and HyperGlass in the main window only, so with one of them chosen the palette's thin wash was
+    /// painted over nothing: DirectLook was a light grey with white text on it (issue 6397). A colour of the user's theme stays.
+    pub fn on_material(self, material: WindowBackgroundAppearance, window: &Window) -> Self {
+        let glass = crate::glass::shown(crate::look::window::hwnd_of(window));
+        if needs_own_ground(material, glass, self.window_bg.a) { self.matte() } else { self }
+    }
+
     /// Address bar background: `address_bar_bg` from `theme.toml` when set, else `content_bg` (issue 4162).
     pub fn address_bar_fill(&self) -> Hsla {
         self.address_bar_bg.unwrap_or(self.content_bg)
@@ -392,6 +400,11 @@ impl Palette {
     pub fn menu_hover_ink(&self) -> Hsla {
         self.menu_hover_text.unwrap_or(self.text)
     }
+}
+
+/// Whether a window has to paint its whole ground itself: nothing of Windows' or ours is behind a wash that is not opaque.
+fn needs_own_ground(material: WindowBackgroundAppearance, glass: bool, wash: f32) -> bool {
+    material == WindowBackgroundAppearance::Opaque && !glass && wash < 1.0
 }
 
 /// The plain window ground of the "Solid" material: Windows 11's own colour, or pure black on the Black theme.
@@ -590,6 +603,8 @@ pub fn main_window_material(wanted: WindowBackgroundAppearance) -> WindowBackgro
 
 /// Style an interactive popup. On Windows 10 the system cannot hide its border or round its corners (issue 4333).
 pub fn style_popup(window: &Window, cx: &mut App, dark: bool, small_corners: bool) -> isize {
+    #[cfg(not(windows))]
+    let _ = (cx, small_corners);
     let hwnd = crate::look::window::hwnd_of(window);
     rf_win::window::set_dark_mode(hwnd, dark);
     #[cfg(windows)]
@@ -669,6 +684,17 @@ pub fn kind_color(cat: crate::icons::Category, dark: bool) -> Hsla {
         h.l *= 0.92;
     }
     h
+}
+
+/// The fill of a selected file or folder: the palette's quiet one, or the accent colour at the strength chosen in Settings → Files →
+/// Display → "Selected files" (issue 5235). Only the items themselves: the sidebar, menus and tabs keep the quiet fill.
+pub fn selected_item(p: &Palette, cx: &App) -> Hsla {
+    selected_item_at(p, cx.try_global::<crate::settings::Settings>().map_or(0, |s| s.selection_accent))
+}
+
+/// `percent` comes from a file anyone can edit: held at 60, above which the names lose their contrast on some accents.
+fn selected_item_at(p: &Palette, percent: u8) -> Hsla {
+    if percent == 0 { p.selection } else { Hsla { a: f32::from(percent.min(60)) / 100., ..p.accent } }
 }
 
 /// The selection marker shared by every list (sidebar, details, columns, menus): a short
@@ -762,7 +788,7 @@ pub fn command_bar_h(explorer: bool) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Palette, apply_explorer_light, glass_bar_wash, glass_washes, hex, properties_acrylic_for, solid_window_bg, window_glass_for};
+    use super::{Palette, apply_explorer_light, glass_bar_wash, glass_washes, hex, needs_own_ground, properties_acrylic_for, selected_item_at, solid_window_bg, window_glass_for};
 
     #[test]
     fn caption_names_follow_language_changes_in_an_open_window() {
@@ -802,6 +828,16 @@ mod tests {
             assert_eq!((palette.dark, palette.black), (dark, black));
         }
         assert_ne!(Palette::black().card_bg, Palette::dark().card_bg);
+    }
+
+    /// Issue 5235: 0 is the quiet fill as before; a strength is the accent colour, never so strong that it hides the names.
+    #[test]
+    fn a_selected_file_can_take_the_accent_colour() {
+        for p in [Palette::light(), Palette::dark(), Palette::black()] {
+            assert_eq!(selected_item_at(&p, 0), p.selection);
+            assert_eq!(selected_item_at(&p, 35), gpui::Hsla { a: 0.35, ..p.accent });
+            assert_eq!(selected_item_at(&p, 255), gpui::Hsla { a: 0.6, ..p.accent });
+        }
     }
 
     #[test]
@@ -935,6 +971,17 @@ mod tests {
         assert_ne!(solid_active.titlebar_bg, solid_inactive.titlebar_bg);
         assert_ne!(solid_active.tab_active, solid_inactive.tab_active);
         assert_eq!(solid_active.address_bg.a, 1.0);
+    }
+
+    #[test]
+    fn a_window_without_a_material_paints_its_whole_ground() {
+        use gpui::WindowBackgroundAppearance::{Blurred, MicaBackdrop, Opaque};
+        let wash = Palette::dark().window_bg.a;
+        assert!(wash < 1.0 && Palette::dark().matte().window_bg.a == 1.0);
+        assert!(needs_own_ground(Opaque, false, wash), "DirectLook on Windows 10 beside an Acrylic main window (issue 6397)");
+        assert!(!needs_own_ground(MicaBackdrop, false, wash) && !needs_own_ground(Blurred, false, wash));
+        assert!(!needs_own_ground(Opaque, true, wash), "HyperGlass is the ground");
+        assert!(!needs_own_ground(Opaque, false, 1.0), "Solid, or a colour of the user's theme");
     }
 
     #[test]

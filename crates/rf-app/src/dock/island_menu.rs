@@ -416,11 +416,17 @@ pub fn open(req: MenuRequest, cx: &mut App) {
     .detach();
 }
 
-/// What the menu is placed from: the island's monitor's scale and work area and the island's glass.
+/// What the menu is placed from: the island's monitor's scale and work area and the island's glass coordinate facing the desktop.
 fn basis_of(mon: MonId, kind: host::Kind, cx: &App) -> Option<(f32, Rect, i32)> {
     let (scale, work) = host::monitor_work(cx)?;
     let glass = if kind == host::Kind::Middle { host::popup_glass_rect_on(mon, cx)? } else { host::current_glass_rect_on(mon, kind, cx)? };
-    Some((scale, work, rf_win::dock::layout::to_bottom(glass, host::dock_edge_on(mon, cx)).top))
+    let coord = match host::dock_edge_on(mon, cx) {
+        rf_win::dock::layout::DockEdge::Bottom => glass.top,
+        rf_win::dock::layout::DockEdge::Top => glass.bottom,
+        rf_win::dock::layout::DockEdge::Right => glass.left,
+        rf_win::dock::layout::DockEdge::Left => glass.right,
+    };
+    Some((scale, work, coord))
 }
 
 fn on_window_close(cx: &mut App) {
@@ -430,11 +436,11 @@ fn on_window_close(cx: &mut App) {
 // A glass menu opens into the screen even on a top dock. The pointer can
 // already have left the glass when the deferred open runs (issue 2069).
 fn glass_menu_rect(pointer: (i32, i32), size: (f32, f32), scale: f32, work: Rect, edge: rf_win::dock::layout::DockEdge, glass_top: i32) -> Rect {
-    use rf_win::dock::layout::{mirror_cross, point_to_bottom};
-    let (x, y) = point_to_bottom(pointer, edge);
-    let area = mirror_cross(work, edge);
+    use rf_win::dock::layout::{edge_axes, edge_axes_back};
+    let (x, y) = host::logical_point(pointer, edge);
+    let area = edge_axes(work, edge);
     let rect = place::at_pointer((x, y.max(glass_top)), size, scale, area);
-    mirror_cross(rect, edge)
+    edge_axes_back(rect, edge)
 }
 
 fn open_now(req: MenuRequest, cx: &mut App) {
@@ -496,15 +502,23 @@ fn open_now(req: MenuRequest, cx: &mut App) {
     // (a right click on the empty glass of a bottom dock opens the menu at the pointer, as a context menu: placed above the glass as from
     // an icon, it stood the room an icon grows into and the pointer's height in the glass above the click, issue 2069)
     let edge = host::dock_edge_on(req.mon, cx);
-    let mirrored = rf_win::dock::layout::mirror_cross(work, edge);
     let at_pointer = (req.spot == Spot::Glass && !edge.is_vertical()).then(geo::cursor).flatten();
     let rect = if let Some(c) = at_pointer {
-        glass_menu_rect(c, (w, h), scale, work, edge, glass_top)
-    } else if edge.is_vertical() {
-        let y = geo::cursor().map_or(req.anchor_x.round() as i32, |(_, y)| y);
-        rf_win::dock::layout::mirror_cross(place::beside_icon(y, glass_top, (w, h), scale, k, mirrored), edge)
+        let top = if edge == rf_win::dock::layout::DockEdge::Top { -glass_top } else { glass_top };
+        glass_menu_rect(c, (w, h), scale, work, edge, top)
     } else {
-        rf_win::dock::layout::mirror_cross(place::above_icon(req.anchor_x.round() as i32, glass_top, (w, h), scale, k, mirrored), edge)
+        match host::dock_edge_on(req.mon, cx) {
+            rf_win::dock::layout::DockEdge::Bottom => place::above_icon(req.anchor_x.round() as i32, glass_top, (w, h), scale, k, work),
+            rf_win::dock::layout::DockEdge::Top => place::below_icon(req.anchor_x.round() as i32, glass_top, (w, h), scale, k, work),
+            rf_win::dock::layout::DockEdge::Right => {
+                let y = geo::cursor().map_or(req.anchor_x.round() as i32, |(_, y)| y);
+                place::beside_icon(y, glass_top, (w, h), scale, k, work)
+            }
+            rf_win::dock::layout::DockEdge::Left => {
+                let y = geo::cursor().map_or(req.anchor_x.round() as i32, |(_, y)| y);
+                place::beside_icon_right(y, glass_top, (w, h), scale, k, work)
+            }
+        }
     };
     host_g(cx).rect = rect;
     cx.spawn(async move |cx| {
@@ -635,6 +649,7 @@ impl MenuView {
     }
 
     fn on_open(&mut self, items: Vec<Item>, ime: Option<ImeMenu>, island: Rc<RefCell<IslandGlass>>, cx: &mut Context<Self>) {
+        self.retire_ime(cx);
         self.items = items;
         self.ime = ime;
         self.island = island;
@@ -667,8 +682,17 @@ impl MenuView {
         self.popup = None;
         self._watch = None;
         self.items.clear();
+        self.retire_ime(cx);
         self.hot = None;
         cx.notify();
+    }
+
+    /// Drops any decoded IME menu icons and retires them from GPUI's sprite atlas.
+    fn retire_ime(&mut self, cx: &mut Context<Self>) {
+        if let Some(ime) = self.ime.take() {
+            let images: Vec<std::sync::Arc<RenderImage>> = ime.icons.into_iter().flatten().collect();
+            super::tray_strip::retire(images, cx);
+        }
     }
 
     fn live(&self) -> bool {
@@ -694,8 +718,8 @@ impl MenuView {
         let before = super::control::MenuSettings::of(cx.global::<crate::settings::Settings>());
         match row {
             Row::TaskManager => {
-                if crate::settings::dock_hypertask() {
-                    // Wait for the menu to give up the foreground before opening HyperTask.
+                if crate::settings::other_task_manager() {
+                    // Wait for the menu to give up the foreground before opening another program than Windows' own.
                     cx.spawn(async move |_, cx| {
                         cx.background_executor().timer(Duration::from_millis(u64::from(geo::ANIM_MS) + 60)).await;
                         super::actions::open_task_manager();
@@ -734,7 +758,7 @@ impl MenuView {
             Row::Magnify(m) => crate::settings::update(cx, move |st| st.dock_magnify = m),
             Row::DockSettings => {
                 rf_win::look::win::allow_any_foreground();
-                super::actions::run_rustyfiles(vec!["--settings=dock".to_string()]);
+                super::actions::run_rustyfiles(vec!["--settings=dock/dock".to_string()]);
             }
             Row::Page(p) => super::panel_parts::open_uri(p.uri()),
             Row::MoreKeyboard => super::panel_parts::open_uri(Page::Language.uri()),
@@ -878,15 +902,15 @@ fn label(row: Row) -> (Option<L>, String, Option<&'static str>) {
         Row::ShowDesktop => (Some(L::Monitor), t!("Masaüstünü göster").to_string(), Some(t!("Çift tık"))),
         Row::Shown(s) => (None, super::status_card::name(s).to_string(), None),
         Row::DesktopStrip => (None, t!("Masaüstünü göster şeridi").to_string(), None),
-        Row::TrayCompact => (None, t!("Sıkışık tepsi").to_string(), None),
+        Row::TrayCompact => (None, t!("Tepsi simgeleri sık dursun").to_string(), None),
         Row::TrayTwoRows => (None, t!("Tepsi iki satırda").to_string(), None),
         Row::TrayPicker => (None, t!("Her zaman gösterilecek simgeleri seç").to_string(), None),
-        Row::TrayAllIcons => (None, t!("Tepsi simgelerinin tümü adada").to_string(), None),
+        Row::TrayAllIcons => (None, t!("Tüm tepsi simgeleri adada (^ paneli olmadan)").to_string(), None),
         Row::AutoHide => (None, t!("Dock'u otomatik gizle").to_string(), None),
         Row::LockIcons => (None, t!("Simgeleri kilitle").to_string(), None),
         Row::Labels => (None, t!("İkonların altında adlar").to_string(), None),
         Row::Magnify(DockMagnify::Off) => (None, t!("Kapalı").to_string(), None),
-        Row::Magnify(DockMagnify::Highlight) => (None, t!("Highlight").to_string(), None),
+        Row::Magnify(DockMagnify::Highlight) => (None, t!("Yalnızca vurgu").to_string(), None),
         Row::Magnify(DockMagnify::Subtle) => (None, t!("Hafif").to_string(), None),
         Row::Magnify(DockMagnify::Full) => (None, t!("Tam").to_string(), None),
         Row::DockSettings => (Some(L::Settings), t!("Dock ayarları").to_string(), None),
@@ -1048,10 +1072,12 @@ impl Render for MenuView {
                     .into_any_element(),
             });
         }
+        let font = host::dock_font(cx);
         div()
             .id("island-menu")
             .relative()
             .size_full()
+            .when_some(font, |d, f| d.font_family(f))
             .bg(fill)
             .text_color(text)
             .text_size(px(13.))

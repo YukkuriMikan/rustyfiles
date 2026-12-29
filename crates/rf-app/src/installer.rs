@@ -10,6 +10,9 @@ use velopack::{VelopackAsset, VelopackAssetFeed};
 use velopack::{UpdateCheck, UpdateManager, VelopackApp};
 
 pub const REPO: &str = "https://github.com/gelenmedya/rustyfiles";
+/// Where the nightly builds are published. A repository of their own: an installed copy reads only the ten newest releases of
+/// [`REPO`], so a build a day there would push the stable release out of that list (and be announced everywhere a release is).
+const NIGHTLY_REPO: &str = "https://github.com/gelenmedya/rustyfiles-nightly";
 /// AppUserModelID of the installed app (Velopack names shortcuts "velopack.<pack id>").
 pub const APP_ID: &str = "velopack.rustyfiles";
 
@@ -78,6 +81,8 @@ fn before_uninstall() {
     if rf_win::default_fm::is_enabled(classes) {
         let _ = rf_win::default_fm::disable(classes);
     }
+    // (its DLL stays, outside the install folder: a packaged app can keep the registration in a hive of its own, and without the DLL
+    // that app opens no file dialog any more; see `dialog_registration`)
     let _ = rf_win::dialog_reg::disable(rf_win::dialog_reg::CLASSES);
     // "rustyfiles as the Windows shell": the next sign-in starts Explorer again, and so does this session when we were its shell
     // (issue 1086: the value stayed and named a file the uninstall had deleted)
@@ -100,6 +105,8 @@ fn before_uninstall() {
     // and "Open with" entries go first, while its program is there, then the folder (what a running add-on holds stays).
     crate::hyperdownload::unregister_host();
     if let Some(root) = crate::addons::root().filter(|r| !r.starts_with(crate::settings::local_data_dir().unwrap_or_default())) {
+        rf_win::shell::ensure_com();
+        crate::addons::remove_start_entries();
         let _ = std::fs::remove_dir_all(root);
     }
 }
@@ -264,17 +271,90 @@ fn update_channel() -> crate::settings::UpdateChannel {
 /// is published. The feed's assets carry their version, so the channel's rule (`UpdateChannel::accepts`) is applied there.
 struct ChannelSource {
     inner: GithubSource,
+    /// [`NIGHTLY_REPO`], asked by the Nightly channel only.
+    nightly: Option<GithubSource>,
     channel: crate::settings::UpdateChannel,
+}
+
+fn is_nightly(version: &str) -> bool {
+    version.split_once('-').is_some_and(|(_, pre)| pre.starts_with("nightly"))
+}
+
+/// Whether `offered` is a nightly build from before this copy was built (or of the same day, which cannot be told apart by the
+/// version), for a copy that is not a nightly itself. Pure.
+///
+/// WHY (issue 6384): "1.3.5-nightly…" stands above "1.3.5-beta.2" in the order of versions whatever their dates are. A copy on the
+/// Nightly channel that had taken beta.2 was given the nightly build of the day before, again after every start.
+fn older_nightly(offered: &str, own: &str, built: i64) -> bool {
+    if !is_nightly(offered) || is_nightly(own) {
+        return false;
+    }
+    let Some(day) = offered.split_once("-nightly.").and_then(|(_, rest)| rest.split('.').next()?.parse::<u32>().ok()) else { return false };
+    let Some(own_day) = chrono::DateTime::from_timestamp(built, 0).and_then(|t| t.format("%Y%m%d").to_string().parse::<u32>().ok()) else { return false };
+    day <= own_day
+}
+
+/// [`older_nightly`] for this copy.
+fn older_than_this(offered: &str) -> bool {
+    env!("RUSTYFILES_BUILT").parse().is_ok_and(|built| older_nightly(offered, env!("CARGO_PKG_VERSION"), built))
+}
+
+/// Whether the channel of the settings takes `version` in a copy of version `own` built at `built`. Pure.
+fn channel_takes(channel: crate::settings::UpdateChannel, version: &str, own: &str, built: i64) -> bool {
+    channel.effective(own).accepts(version) && !older_nightly(version, own, built)
+}
+
+/// [`channel_takes`] for this copy and the channel as it is now. Asked for a downloaded update too, not only for what the feed offers:
+/// one that was downloaded on Nightly still waited after the user went back to Stable, and the next restart installed it.
+fn takes(version: &str) -> bool {
+    channel_takes(update_channel(), version, env!("CARGO_PKG_VERSION"), env!("RUSTYFILES_BUILT").parse().unwrap_or(0))
+}
+
+/// Whether the folder of downloaded updates holds a test build, by its file names (a start waits for this: no package is opened).
+fn test_build_waits() -> bool {
+    let packages = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.parent()?.join("packages")));
+    packages.and_then(|dir| std::fs::read_dir(dir).ok()).is_some_and(|files| {
+        files.flatten().any(|f| f.file_name().to_string_lossy().strip_suffix("-full.nupkg").is_some_and(|n| n.contains("-beta") || n.contains("-nightly")))
+    })
+}
+
+/// The downloaded update that waits for the restart, unless this copy does not take it (any more, see [`takes`]).
+fn waiting_update(um: &UpdateManager) -> Option<VelopackAsset> {
+    um.get_update_pending_restart().filter(|a| takes(&a.Version))
+}
+
+/// The two feeds of the Nightly channel as one. One that cannot be read leaves the other's releases, and only both failing is a
+/// failed check. The difference packages are left out: each is made from the release before it in its OWN repository, so a chain
+/// across the two never fits, and Velopack would download it before it turned to the full package. Pure.
+fn nightly_feed<E: std::fmt::Display>(releases: Result<VelopackAssetFeed, E>, nightlies: Result<VelopackAssetFeed, E>) -> Result<VelopackAssetFeed, E> {
+    let mut feed = match (releases, nightlies) {
+        (Ok(mut all), Ok(more)) => {
+            all.Assets.extend(more.Assets);
+            all
+        }
+        (Ok(one), Err(e)) | (Err(e), Ok(one)) => {
+            log::warn!("update: one of the two feeds of the Nightly channel could not be read: {e}");
+            one
+        }
+        (Err(e), Err(_)) => return Err(e),
+    };
+    feed.Assets.retain(|a| a.Type.eq_ignore_ascii_case("Full"));
+    Ok(feed)
 }
 
 impl UpdateSource for ChannelSource {
     fn get_release_feed(&self, channel: &str, app: &velopack::bundle::Manifest, staged_user_id: &str) -> Result<VelopackAssetFeed, velopack::Error> {
-        let mut feed = self.inner.get_release_feed(channel, app, staged_user_id)?;
-        feed.Assets.retain(|a| self.channel.accepts(&a.Version));
+        let releases = self.inner.get_release_feed(channel, app, staged_user_id);
+        let mut feed = match &self.nightly {
+            Some(nightly) => nightly_feed(releases, nightly.get_release_feed(channel, app, staged_user_id))?,
+            None => releases?,
+        };
+        feed.Assets.retain(|a| self.channel.accepts(&a.Version) && !older_than_this(&a.Version));
         Ok(feed)
     }
     fn download_release_entry(&self, asset: &VelopackAsset, local_file: &Path, progress_sender: Option<std::sync::mpsc::Sender<i16>>) -> Result<(), velopack::Error> {
-        self.inner.download_release_entry(asset, local_file, progress_sender)
+        let from = self.nightly.as_ref().filter(|_| is_nightly(&asset.Version)).unwrap_or(&self.inner);
+        from.download_release_entry(asset, local_file, progress_sender)
     }
 }
 
@@ -288,7 +368,8 @@ fn manager() -> Option<UpdateManager> {
     // whenever the channel is not Stable, and the feed is then narrowed to the channel's own releases
     let channel = update_channel().effective(env!("CARGO_PKG_VERSION"));
     let prereleases = channel != crate::settings::UpdateChannel::Stable;
-    UpdateManager::new(ChannelSource { inner: GithubSource::new(REPO, None, prereleases), channel }, None, None).ok()
+    let nightly = (channel == crate::settings::UpdateChannel::Nightly).then(|| GithubSource::new(NIGHTLY_REPO, None, true));
+    UpdateManager::new(ChannelSource { inner: GithubSource::new(REPO, None, prereleases), nightly, channel }, None, None).ok()
 }
 
 /// This build's version (Velopack's when installed, else the crate's). Read once.
@@ -605,9 +686,9 @@ fn first_start_question(dialogs: bool, window: &mut gpui::Window, cx: &mut gpui:
     use crate::prompt::{Button, Check, Kind};
     let tick = std::rc::Rc::new(std::cell::Cell::new(dialogs));
     let picked = tick.clone();
-    let yes = Button::new(crate::t!("Evet"), Kind::Primary, move |_, _, cx| {
+    let yes = Button::new(crate::t!("Evet"), Kind::Primary, move |_, window, cx| {
         log::warn!("first start: the user chose rustyfiles as the file manager (Open / Save dialogs: {})", picked.get());
-        crate::suggest::open_folders_in_rustyfiles(picked.get(), cx);
+        crate::suggest::open_folders_in_rustyfiles(picked.get(), window, cx);
         Ok(())
     });
     let later = Button::new(crate::t!("Şimdi değil"), Kind::Normal, |_, _, _| Ok(()));

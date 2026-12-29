@@ -84,6 +84,7 @@ fn filetime_ms(ft: FILETIME) -> i64 {
 /// An item that was listed before is found by the ID list kept for it (see [`ID_LISTS`]) before any walk.
 pub(crate) fn bind(parsing: &str) -> anyhow::Result<IShellItem> {
     ensure_com();
+    crate::fileops::refuse_look_alike(std::path::Path::new(parsing))?;
     let target = parsing.trim();
     match by_name(target) {
         Ok(item) => Ok(item),
@@ -330,6 +331,13 @@ fn enumerate_folder(item: &IShellItem, per_batch: usize, cancel: &dyn Fn() -> bo
     Ok(total)
 }
 
+/// A real file returned by a virtual search can still be an online-only placeholder. Read its attributes without opening its data.
+pub fn file_attributes(path: &Path) -> Option<u32> {
+    use windows::Win32::Storage::FileSystem::{GetFileAttributesW, INVALID_FILE_ATTRIBUTES};
+    let value = unsafe { GetFileAttributesW(PCWSTR(crate::wide::long_path(path).as_ptr())) };
+    (value != INVALID_FILE_ATTRIBUTES).then_some(value)
+}
+
 /// Lists the children of the shell folder `parsing`, in batches as the shell hands them out
 /// (a slow device shows its first items while the rest is still coming). Stops early when
 /// `cancel` turns true. Returns the number of items.
@@ -445,9 +453,43 @@ pub fn copy_out(sources: &[String], dest: &Path) -> anyhow::Result<bool> {
     }
 }
 
+/// The device part of the name of a portable device's item (a phone or a camera below This PC): `::{20D04FE0-…}\\\?\usb#vid_…#{…}`
+/// for one over USB (its own name holds backslashes: `\\?\`), `::{20D04FE0-…}\uuid:…` for one over the network. `None` for any
+/// other name: This PC itself, a drive below it (whose name is its path, `C:\`), the Recycle Bin, an app. Pure.
+pub(crate) fn device_of(name: &str) -> Option<&str> {
+    let head = name.get(..THIS_PC.len()).filter(|h| h.eq_ignore_ascii_case(THIS_PC))?;
+    let rest = name[head.len()..].strip_prefix('\\')?;
+    let own = if rest.starts_with(r"\\?\") { 4 } else { 0 };
+    let end = rest[own..].find('\\').map_or(rest.len(), |i| own + i);
+    (end > own).then(|| &name[..head.len() + 1 + end])
+}
+
 /// Whether `s` is a name in the shell's namespace (`::{CLSID}\...`: a phone, This PC's devices) rather than a path on a disk.
 pub(crate) fn is_namespace_name(s: &str) -> bool {
     s.trim_start().starts_with("::")
+}
+
+/// Whether none of the items (names in the shell's namespace) is in its folder any more. Each folder is listed anew; one that cannot
+/// be listed says nothing about its items, so the answer is no.
+pub(crate) fn all_gone(items: &[PathBuf]) -> bool {
+    let mut by_folder: std::collections::HashMap<String, Vec<String>> = Default::default();
+    for p in items {
+        let Some((folder, _)) = folder_and_name(&p.to_string_lossy()).map(|(f, n)| (f.to_string(), n.to_string())) else { return false };
+        by_folder.entry(folder).or_default().push(p.to_string_lossy().to_lowercase());
+    }
+    !by_folder.is_empty()
+        && by_folder.iter().all(|(folder, gone)| {
+            let mut left = false;
+            let listed = list(folder, &|| false, &mut |batch| left |= batch.iter().any(|c| gone.contains(&c.parsing.to_lowercase())));
+            listed.is_ok() && !left
+        })
+}
+
+/// The folder part and the last part of an item's name in the shell's namespace; `None` for a device or anything above it.
+fn folder_and_name(parsing: &str) -> Option<(&str, &str)> {
+    let device = device_of(parsing)?;
+    let (folder, name) = parsing.rsplit_once('\\')?;
+    (folder.len() >= device.len() && !name.is_empty()).then_some((folder, name))
 }
 
 /// The absolute id list of the shell item `parsing` names: by the name, and for a name in the shell's namespace that the shell does
@@ -455,6 +497,7 @@ pub(crate) fn is_namespace_name(s: &str) -> bool {
 /// incorrect (0x80070057)": the copy and the menu asked the shell by the name only, which issue 49 found the portable-device folder
 /// refuses). The caller frees it with `CoTaskMemFree`.
 pub(crate) fn id_list(parsing: &str) -> anyhow::Result<*mut ITEMIDLIST> {
+    crate::fileops::refuse_look_alike(std::path::Path::new(parsing))?;
     ensure_com();
     let w = crate::wide::shell_name(parsing.trim());
     let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
@@ -673,6 +716,27 @@ mod walk_tests {
         let found = super::walk_to(&target).and_then(|i| super::display(&i, super::SIGDN_DESKTOPABSOLUTEPARSING));
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(found.map(|s| s.to_lowercase()), Some(target.to_lowercase()));
+    }
+
+    /// A phone's or a camera's items are told by their device, the part of their name up to the device's own (which holds `\\?\`).
+    #[test]
+    fn a_devices_items_are_known_by_their_device() {
+        let phone = r"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\\?\usb#vid_04e8&pid_6860&ms_comp_mtp&samsung_android#8&35eb5018&0&0000#{6ac27878-a6fa-4155-ba85-f98f491d4f33}";
+        let photo = format!(r"{phone}\SID-{{10001,,114154254336}}\{{EC5B07D7-FFFF-FFFF-0000-000000000000}}\{{88C035FA-0000-0000-0000-000000000000}}");
+        assert_eq!(super::device_of(&photo), Some(phone));
+        assert_eq!(super::device_of(phone), Some(phone), "the device itself");
+        assert_eq!(super::device_of(&photo.to_lowercase()), Some(phone.to_lowercase().as_str()), "letters' case does not matter");
+        // (the folder an item is in: the device is as far up as it goes)
+        assert_eq!(super::folder_and_name(&photo), photo.rsplit_once('\\'));
+        let storage = format!(r"{phone}\SID-{{10001,,1}}");
+        assert_eq!(super::folder_and_name(&storage).map(|(f, _)| f), Some(phone));
+        assert_eq!(super::folder_and_name(phone), None);
+        assert_eq!(super::folder_and_name(r"C:\DCIM\a.jpg"), None);
+        let net = r"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\uuid:7d5896dc-d2be-4a2a-919d-0355b639a99d";
+        assert_eq!(super::device_of(&format!(r"{net}\Music")), Some(net));
+        for other in [super::THIS_PC, r"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\", r"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\\?\", r"::{645FF040-5081-101B-9F08-00AA002F954E}", r"C:\DCIM\a.jpg", "shell:AppsFolder\\x", "::", ""] {
+            assert_eq!(super::device_of(other), None, "{other}");
+        }
     }
 
     #[test]

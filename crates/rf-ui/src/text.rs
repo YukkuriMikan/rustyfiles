@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use markdown::mdast as md;
 use gpui::*;
-use crate::selection::{Registration, Selection, TextBlock};
+use crate::selection::{self, Registration, Selection, TextBlock};
 use crate::FluentBuilder as _;
 use crate::tokens::{self, document, radius, space, typography};
 
@@ -133,9 +133,116 @@ struct Page {
 
 impl RenderOnce for Page {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // (a screen reader gets the whole document)
+        if self.doc.blocks.len() > LONG && !window.is_a11y_active() {
+            return LongPage(self).into_any_element();
+        }
         let colors = Colors::of(window, cx);
         div().id(DOCUMENT).w_full().min_w_0().flex().flex_col().gap(space::MD)
             .children(self.doc.blocks.iter().map(|b| render_block(b, colors, None, &self, window, cx)))
+            .into_any_element()
+    }
+}
+
+/// A document of more blocks than this is a [`LongPage`].
+const LONG: usize = 100;
+
+/// A long document builds and lays out only the blocks in sight (issue 3548: 48 KB of short paragraphs, list items and table rows
+/// are thousands of elements, and every frame of a scroll built them all again). Every block is laid out once for its height, and
+/// again when the width or the text style changes; from then on a block out of sight is only its height and its text's place in
+/// the selection.
+struct LongPage(Page);
+
+#[derive(Default)]
+struct Kept {
+    /// What the heights hold for.
+    made_for: Option<(Arc<[Block]>, Pixels, TextStyle, Pixels)>,
+    blocks: Vec<KeptBlock>,
+    height: Option<Pixels>,
+}
+
+struct KeptBlock {
+    height: Pixels,
+    origin: Point<Pixels>,
+    texts: Vec<selection::Block>,
+    /// A picture gets its height when it is loaded, so its block is always laid out: the page would jump when it came into sight.
+    pictures: bool,
+}
+
+impl Kept {
+    fn holds_for(&self, blocks: &Arc<[Block]>, width: Pixels, style: &TextStyle, rem: Pixels) -> bool {
+        self.made_for.as_ref().is_some_and(|(b, w, s, r)| Arc::ptr_eq(b, blocks) && *w == width && s == style && *r == rem)
+    }
+}
+
+/// Whether something from `top`, `height` high, shows between the edges of `clip`.
+fn in_sight(top: Pixels, height: Pixels, clip: &Bounds<Pixels>) -> bool {
+    top < clip.bottom() && top + height > clip.top()
+}
+
+impl Element for LongPage {
+    type RequestLayoutState = Rc<RefCell<Kept>>;
+    type PrepaintState = Vec<AnyElement>;
+
+    fn id(&self) -> Option<ElementId> { Some(DOCUMENT.into()) }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> { None }
+
+    fn request_layout(&mut self, id: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, Rc<RefCell<Kept>>) {
+        let kept = window.with_element_state_mut(id.unwrap(), |slot: &mut Option<Rc<RefCell<Kept>>>, _| slot.get_or_insert_default().clone());
+        // (the first frame has only a guess, one row for each block; `prepaint` measures and asks for the next one)
+        let height = kept.borrow().height.unwrap_or_else(|| window.line_height() * self.0.doc.blocks.len() as f32);
+        let mut style = Style::default();
+        style.size = size(relative(1.).into(), height.into());
+        style.flex_shrink = 0.;
+        (window.request_layout(style, None, cx), kept)
+    }
+
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, kept: &mut Rc<RefCell<Kept>>, window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
+        let page = &self.0;
+        let kept = &mut *kept.borrow_mut();
+        let (style, rem, width) = (window.text_style(), window.rem_size(), bounds.size.width);
+        if !kept.holds_for(&page.doc.blocks, width, &style, rem) {
+            kept.blocks.clear();
+            kept.made_for = Some((page.doc.blocks.clone(), width, style, rem));
+        }
+        let colors = Colors::of(window, cx);
+        let gap = space::MD.to_pixels(rem);
+        let mask = window.content_mask();
+        let selection = Selection::for_window(window, cx);
+        let mut shown = Vec::new();
+        let mut origin = bounds.origin;
+        for (i, block) in page.doc.blocks.iter().enumerate() {
+            let height = match kept.blocks.get(i) {
+                Some(k) if !k.pictures && !in_sight(origin.y, k.height, &mask.bounds) => {
+                    selection.keep(&k.texts, origin - k.origin, &mask);
+                    k.height
+                }
+                _ => {
+                    let mut element = render_block(block, colors, None, page, window, cx);
+                    let height = element.layout_as_root(size(AvailableSpace::Definite(width), AvailableSpace::MinContent), window, cx).height;
+                    let before = selection.len();
+                    element.prepaint_at(origin, window, cx);
+                    let block = KeptBlock { height, origin, texts: selection.since(before), pictures: block.has_picture() };
+                    match kept.blocks.get_mut(i) {
+                        Some(k) => *k = block,
+                        None => kept.blocks.push(block),
+                    }
+                    if in_sight(origin.y, height, &mask.bounds) { shown.push(element); }
+                    height
+                }
+            };
+            origin.y += height + gap;
+        }
+        let height = (origin.y - gap - bounds.top()).max(px(0.));
+        if kept.height.replace(height) != Some(height) {
+            // the pane's scroll range follows
+            window.on_next_frame(|window, _| window.refresh());
+        }
+        shown
+    }
+
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut Rc<RefCell<Kept>>, shown: &mut Vec<AnyElement>, window: &mut Window, cx: &mut App) {
+        for element in shown { element.paint(window, cx); }
     }
 }
 
@@ -147,6 +254,19 @@ enum Block {
     Table(Table),
     Code { text: Arc<Rich>, lang: Option<SharedString> },
     Rule,
+}
+
+impl Block {
+    fn has_picture(&self) -> bool {
+        let flow = |f: &Flow| matches!(f, Flow::Mixed(parts) if parts.iter().any(|p| matches!(p, Piece::Image(_))));
+        match self {
+            Self::Para(f) | Self::Heading { text: f, .. } => flow(f),
+            Self::List { items, .. } => items.iter().any(|i| i.blocks.iter().any(Self::has_picture)),
+            Self::Quote(blocks) => blocks.iter().any(Self::has_picture),
+            Self::Table(t) => t.rows.iter().flatten().any(flow),
+            Self::Code { .. } | Self::Rule => false,
+        }
+    }
 }
 
 struct Item {
@@ -768,6 +888,60 @@ fn render_block(block: &Block, colors: Colors, inside: Option<bool>, page: &Page
     }
 }
 
+/// Largest prefix of `ends` (at least 1 grapheme) whose `width(start..end) <= max`,
+/// or `Err(w)` when the entire slice fits with width `w`. `hint == 0` means the caller
+/// already proved `ends.last()` overflows `max`.
+fn fit_graphemes(ends: &[usize], start: usize, max: f32, hint: usize, width: &impl Fn(Range<usize>) -> f32) -> Result<usize, f32> {
+    let last = ends.len() - 1;
+    let (lo, hi) = if hint == 0 {
+        // Gallop from 1 so narrow cells stay O(1) per row while wide rows reach `O(log k)`.
+        let (mut lo, mut step) = (0, 1);
+        let hi = loop {
+            let probe = lo + step;
+            if probe >= last { break last; }
+            if width(start..ends[probe]) <= max {
+                lo = probe;
+                step *= 2;
+            } else {
+                break probe;
+            }
+        };
+        (lo, hi)
+    } else {
+        let p = hint.min(last);
+        let pw = width(start..ends[p]);
+        if pw <= max {
+            if p == last { return Err(pw); }
+            let (mut lo, mut step) = (p, 1);
+            let hi = loop {
+                let probe = (lo + step).min(last);
+                let w = width(start..ends[probe]);
+                if w <= max {
+                    if probe == last { return Err(w); }
+                    lo = probe;
+                    step *= 2;
+                } else {
+                    break probe;
+                }
+            };
+            (lo, hi)
+        } else if p <= 1 {
+            (0, 1)
+        } else {
+            let (mut hi, mut step) = (p, 1);
+            let lo = loop {
+                if step >= hi { break 0; }
+                let probe = hi - step;
+                if width(start..ends[probe]) <= max { break probe; }
+                hi = probe;
+                step *= 2;
+            };
+            (lo, hi)
+        }
+    };
+    Ok(lo + 1 + ends[lo + 1..hi].partition_point(|&e| width(start..e) <= max))
+}
+
 /// The rows of `text` for a width of `max`, in reading order: each hard line (`\n`) starts a row, and a row ends after the last
 /// word that fits (a word wider than a row is cut between letters). `width` measures a piece of the text. A row leaves out the
 /// spaces it ends with, which would stand at its left edge.
@@ -798,18 +972,34 @@ fn cut_rows(text: &str, max: f32, width: impl Fn(Range<usize>) -> f32) -> Vec<Ra
             }
             if used == 0.0 && bare_w > max {
                 // a word wider than the row: as many letters as fit, row after row
+                let ends: Vec<usize> = text[bare.clone()]
+                    .grapheme_indices(true)
+                    .map(|(k, g)| bare.start + k + g.len())
+                    .collect();
                 let mut piece_start = word.start;
-                let mut last_fit = piece_start;
-                for (k, g) in text[bare.clone()].grapheme_indices(true) {
-                    let end = bare.start + k + g.len();
-                    if width(piece_start..end) > max && last_fit > piece_start {
-                        rows.push(piece_start..last_fit);
-                        piece_start = last_fit;
+                let mut i = 0;
+                let mut hint = 0;
+                let mut tail_w = None;
+                while i + 1 < ends.len() {
+                    match fit_graphemes(&ends[i..], piece_start, max, hint, &width) {
+                        Ok(take) => {
+                            let cut = ends[i + take - 1];
+                            rows.push(piece_start..cut);
+                            piece_start = cut;
+                            i += take;
+                            hint = take;
+                        }
+                        Err(w) => {
+                            tail_w = Some(w);
+                            break;
+                        }
                     }
-                    last_fit = end;
                 }
                 row_start = piece_start;
-                used = width(piece_start..word.end).max(f32::MIN_POSITIVE);
+                used = match tail_w {
+                    Some(w) if word == bare => w,
+                    _ => width(piece_start..word.end),
+                }.max(f32::MIN_POSITIVE);
                 continue;
             }
             used += (if word == bare { bare_w } else { width(word) }).max(f32::MIN_POSITIVE);
@@ -1023,6 +1213,27 @@ impl PartialEq for MeasureKey {
 }
 
 impl Paragraph {
+    /// Whether this cached paragraph can be reused for the incoming render inputs.
+    /// Shared `Arc`s (Markdown, mail) match in O(1); freshly built `plain_text` lines fall back to value equality.
+    fn matches(
+        &self,
+        rich: &Arc<Rich>,
+        base: &TextRun,
+        colors: Colors,
+        size: Pixels,
+        height: Pixels,
+        direction: (bool, TextAlign),
+        separator: &'static str,
+    ) -> bool {
+        (Arc::ptr_eq(&self.rich, rich) || *self.rich == **rich)
+            && self.base == *base
+            && self.colors == colors
+            && self.size == size
+            && self.height == height
+            && self.direction == direction
+            && self.separator == separator
+    }
+
     fn measure(&self, width: Option<Pixels>, window: &Window, cx: &App) {
         if self.laid.borrow().as_ref_if(width).is_none() {
             *self.laid.borrow_mut() = lay_out(&self.rich, &self.base, self.colors, self.size, self.height, width, self.direction, window, cx);
@@ -1168,8 +1379,7 @@ impl Element for RichText {
         let base = style.to_run(0);
         let direction = (self.embed, self.align);
         let paragraph = window.with_element_state_mut(id.unwrap(), |slot: &mut Option<Rc<Paragraph>>, _| {
-            if let Some(p) = slot && Arc::ptr_eq(&p.rich, &self.rich) && p.base == base && p.colors == self.colors
-                && p.size == size_px && p.height == height && p.direction == direction && p.separator == self.separator {
+            if let Some(p) = slot && p.matches(&self.rich, &base, self.colors, size_px, height, direction, self.separator) {
                 return p.clone();
             }
             slot.insert(Rc::new(Paragraph {
@@ -1204,13 +1414,19 @@ impl Element for RichText {
     }
 
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, paragraph: &mut Rc<Paragraph>, registration: &mut Registration, window: &mut Window, cx: &mut App) {
+        let clip = window.content_mask().bounds;
+        // Skip drawing and per-frame mouse-event registration for paragraphs scrolled out of view (#3548).
+        // Selection bounds and footnote jump targets are registered in `prepaint`, so keeping this cull
+        // in `paint` leaves Ctrl+A, drag-scroll selection, and footnote jumps working.
+        if !bounds.intersects(&clip) {
+            return;
+        }
         let selected = registration.range();
         let selection = cx.global::<crate::Theme>().selection();
         let laid = paragraph.laid.borrow();
         let lh = laid.line_height;
-        let clip = window.content_mask().bounds;
         if lh <= px(0.) { return; }
-        let first = ((clip.top() - bounds.top()) / lh).floor() as usize;
+        let first = ((clip.top() - bounds.top()).max(px(0.)) / lh).floor() as usize;
         for (i, row) in laid.rows.iter().enumerate().skip(first) {
             let origin = point(bounds.left(), bounds.top() + lh * i as f32);
             if origin.y >= clip.bottom() { break; }
@@ -1259,7 +1475,7 @@ impl Element for RichText {
             return;
         }
         let Some(open) = self.open else { return };
-        let key = Arc::as_ptr(&self.rich) as usize;
+        let key = Arc::as_ptr(&paragraph.rich) as usize;
         if hitbox.is_hovered(window) && link_at(&self.rich, &paragraph.laid.borrow(), bounds, window.mouse_position()).is_some() {
             window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
         }
@@ -1403,6 +1619,22 @@ mod tests {
         assert_eq!(text.literal(), "a    b\nשלום");
     }
 
+    /// Issue 3548: a block out of sight is not built again, except one with a picture, whose height is known only once it is loaded.
+    #[test]
+    fn a_long_page_builds_what_is_in_sight_and_every_picture() {
+        use gpui::{Bounds, point, px, size};
+        let clip = Bounds::new(point(px(0.), px(100.)), size(px(300.), px(200.)));
+        for (top, height, shows) in [(0., 100., false), (0., 101., true), (150., 10., true), (0., 900., true), (299., 5., true), (300., 5., false)] {
+            assert_eq!(super::in_sight(px(top), px(height), &clip), shows, "{top} {height}");
+        }
+        for (source, picture) in [
+            ("text", false), ("# title", false), ("- a\n- b", false), ("|a|\n|-|\n|b|", false), ("~~~\n![a](b.png)\n~~~", false),
+            ("a ![a](b.png)", true), ("# ![a](b.png)", true), ("- a\n  - ![a](b.png)", true), ("> ![a](b.png)", true), ("|a|\n|-|\n|![a](b.png)|", true),
+        ] {
+            assert_eq!(parse(source).blocks[0].has_picture(), picture, "{source:?}");
+        }
+    }
+
     #[test]
     fn pictures_and_surrounding_links_have_distinct_selection_ids() {
         let doc = parse("[before ![logo][pic] after](file:///x)\n\n[pic]: data:image/png;base64,iVBORw0KGgo=");
@@ -1517,6 +1749,152 @@ mod tests {
         assert_eq!(&text[unit_at(text, 2, 2)], "שלום");
         assert_eq!(&text[unit_at(text, 9, 2)], "עולם");
         assert_eq!(unit_at(text, 2, 3), 0..text.len());
+    }
+
+    #[test]
+    fn overflowing_words_wrap_identically_to_a_linear_scan_with_logarithmic_probes() {
+        use std::cell::Cell;
+        use unicode_segmentation::UnicodeSegmentation;
+
+        fn linear_cut_rows(text: &str, max: f32, width: impl Fn(Range<usize>) -> f32) -> Vec<Range<usize>> {
+            let mut rows = Vec::new();
+            let trim = |r: Range<usize>| r.start..r.start + text[r].trim_end().len();
+            let mut line_start = 0;
+            for line in text.split('\n') {
+                let line_end = line_start + line.len();
+                let mut prev_space = false;
+                let ends = line.char_indices().filter_map(|(k, c)| {
+                    let space = c.is_whitespace();
+                    let boundary = prev_space && !space;
+                    prev_space = space;
+                    boundary.then_some(line_start + k)
+                });
+                let (mut row_start, mut used) = (line_start, 0.0f32);
+                let mut start = line_start;
+                for end in ends.chain(std::iter::once(line_end)) {
+                    let word = start..end;
+                    start = end;
+                    let bare = trim(word.clone());
+                    let bare_w = width(bare.clone());
+                    if used > 0.0 && used + bare_w > max {
+                        rows.push(trim(row_start..word.start));
+                        (row_start, used) = (word.start, 0.0);
+                    }
+                    if used == 0.0 && bare_w > max {
+                        let mut piece_start = word.start;
+                        let mut last_fit = piece_start;
+                        for (k, g) in text[bare.clone()].grapheme_indices(true) {
+                            let end = bare.start + k + g.len();
+                            if width(piece_start..end) > max && last_fit > piece_start {
+                                rows.push(piece_start..last_fit);
+                                piece_start = last_fit;
+                            }
+                            last_fit = end;
+                        }
+                        row_start = piece_start;
+                        used = width(piece_start..word.end).max(f32::MIN_POSITIVE);
+                        continue;
+                    }
+                    used += (if word == bare { bare_w } else { width(word) }).max(f32::MIN_POSITIVE);
+                }
+                rows.push(trim(row_start..line_end));
+                line_start = line_end + 1;
+            }
+            rows
+        }
+
+        let prop = |s: &str, r: Range<usize>| -> f32 {
+            s[r].chars().map(|c| match c {
+                '.' | '/' | ':' | '?' | '&' | '=' | '-' | 'i' | 'l' => 0.65,
+                c if c.is_ascii() => 1.0,
+                _ => 1.15,
+            }).sum()
+        };
+
+        let url_200 = format!(
+            "انظر الرابط التالي https://example.com/archive/2026/12/24/{} نهاية الفقرة",
+            "segment-abcdef0123456789/".repeat(7)
+        );
+        let tok_1000 = format!("البيانات {} انتهى", "abcdefghij0123456789".repeat(50));
+        let cases = [
+            "",
+            "short ascii line",
+            "שלום עולם ומה שלומך",
+            "مَرْحَبًا بِكُمْ a\u{301}🇹🇷b\nسطر ثاني https://example.com/a/b/c/d/e/f",
+            url_200.as_str(),
+            tok_1000.as_str(),
+        ];
+        for text in cases {
+            for max in [0.0f32, 1.0, 3.0, 8.0, 17.5, 50.0, 500.0] {
+                let got = cut_rows(text, max, |r| prop(text, r));
+                let want = linear_cut_rows(text, max, |r| prop(text, r));
+                assert_eq!(got, want, "wrap mismatch at max={max} for {text:?}");
+                assert!(got.iter().all(|r| text.is_char_boundary(r.start) && text.is_char_boundary(r.end)));
+            }
+        }
+
+        let calls = Cell::new(0usize);
+        let _ = cut_rows(&url_200, 50.0, |r| { calls.set(calls.get() + 1); prop(&url_200, r) });
+        assert!(calls.get() <= 50, "expected <=50 probes for 200-char URL, got {}", calls.get());
+
+        calls.set(0);
+        let _ = cut_rows(&tok_1000, 50.0, |r| { calls.set(calls.get() + 1); prop(&tok_1000, r) });
+        assert!(calls.get() <= 120, "expected <=120 probes for 1000-char token, got {}", calls.get());
+    }
+
+    #[test]
+    fn paragraph_cache_reuses_identical_plain_text_and_invalidates_on_any_change() {
+        use std::cell::{Cell, RefCell};
+        use std::sync::Arc;
+
+        let rich = Arc::new(Rich {
+            text: "مرحبا بالعالم".into(),
+            spans: vec![(0.."مرحبا بالعالم".len(), Marks::default())],
+            links: vec![Link::Url("https://example.com".into())],
+            direction: Some(true),
+            at: 42,
+        });
+        let base = TextRun { len: 0, font: font("Segoe UI"), color: Hsla::default(), background_color: None, underline: None, strikethrough: None };
+        let colors = Colors { text: Hsla::default(), link: Hsla::default(), muted: Hsla::default(), code_bg: Hsla::default() };
+        let size = gpui::px(14.);
+        let height = gpui::px(20.);
+        let direction = (true, TextAlign::Right);
+        let p = super::Paragraph {
+            rich: rich.clone(), colors, base: base.clone(), size, height, direction, separator: "\n",
+            bounds: Cell::default(), laid: RefCell::default(),
+        };
+
+        // Shared Arc (Markdown, mail) hits the O(1) pointer fast path.
+        assert!(p.matches(&rich, &base, colors, size, height, direction, "\n"));
+        // Fresh Arc with equal content (plain_text across frames) also hits.
+        let fresh_same = Arc::new((*rich).clone());
+        assert!(!Arc::ptr_eq(&rich, &fresh_same));
+        assert!(p.matches(&fresh_same, &base, colors, size, height, direction, "\n"));
+
+        // Any change to text, marks, links, style, colors, metrics, direction, or separator invalidates.
+        let mut diff_text = (*rich).clone();
+        diff_text.text.push('!');
+        assert!(!p.matches(&Arc::new(diff_text), &base, colors, size, height, direction, "\n"));
+
+        let mut diff_marks = (*rich).clone();
+        diff_marks.spans[0].1.bold = true;
+        assert!(!p.matches(&Arc::new(diff_marks), &base, colors, size, height, direction, "\n"));
+
+        let mut diff_link = (*rich).clone();
+        diff_link.links[0] = Link::Url("https://other.example".into());
+        assert!(!p.matches(&Arc::new(diff_link), &base, colors, size, height, direction, "\n"));
+
+        let mut diff_font = base.clone();
+        diff_font.font = font("Consolas");
+        assert!(!p.matches(&rich, &diff_font, colors, size, height, direction, "\n"));
+
+        let diff_color = Colors { link: gpui::hsla(0.5, 0.5, 0.5, 1.0), ..colors };
+        assert!(!p.matches(&rich, &base, diff_color, size, height, direction, "\n"));
+        assert!(!p.matches(&rich, &base, colors, gpui::px(16.), height, direction, "\n"));
+        assert!(!p.matches(&rich, &base, colors, size, gpui::px(22.), direction, "\n"));
+        assert!(!p.matches(&rich, &base, colors, size, height, (false, TextAlign::Right), "\n"));
+        assert!(!p.matches(&rich, &base, colors, size, height, (true, TextAlign::Left), "\n"));
+        assert!(!p.matches(&rich, &base, colors, size, height, direction, "\t"));
     }
 
 }

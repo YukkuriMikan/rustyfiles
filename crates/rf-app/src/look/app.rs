@@ -44,6 +44,17 @@ pub(crate) fn step(arrow: super::ipc::Arrow) {
     });
 }
 
+/// Delete (Shift+Delete: `permanently`) on the shown file: rustyfiles deletes it from the list the preview was opened from, asking
+/// its own question, and answers with `Msg::AfterDelete`. Nothing is deleted here: the list holds the file and knows the user's
+/// way of deleting (the Recycle Bin, Total Commander's question). The window that asks may come in front of this one, so this
+/// process lets it take the foreground.
+pub(crate) fn delete(path: std::path::PathBuf, permanently: bool) {
+    rf_win::look::win::allow_any_foreground();
+    std::thread::spawn(move || {
+        let _ = rf_win::single_instance::send_to(&rf_win::single_instance::instance_name(), &ToApp::Delete(path, permanently).encode());
+    });
+}
+
 /// Ayarlar sayfasını rustyfiles'ta açar (çalışmıyorsa başlatır).
 fn open_settings() {
     std::thread::spawn(|| {
@@ -51,7 +62,7 @@ fn open_settings() {
             return;
         }
         if let Ok(me) = std::env::current_exe() {
-            let _ = std::process::Command::new(me.with_file_name("rustyfiles.exe")).arg("--settings=directlook").spawn();
+            let _ = std::process::Command::new(me.with_file_name("rustyfiles.exe")).arg("--settings=preview/directlook").spawn();
         }
     });
 }
@@ -139,7 +150,7 @@ fn handle(msg: Msg, cx: &mut App) {
         },
         Msg::Follow(p) => {
             if LookManager::is_visible(cx) {
-                LookManager::switch(p, cx);
+                super::system::follow(p, cx);
             }
         }
         Msg::Compare(a, b) => {
@@ -155,20 +166,12 @@ fn handle(msg: Msg, cx: &mut App) {
                 }
             });
         }
-        Msg::PrepareDelete(path) => {
-            LookManager::with_active(cx, |v, _, _| v.prepare_delete(&path, false));
-        }
-        Msg::AfterDelete(path, next) => {
-            LookManager::with_active(cx, |v, window, cx| v.finish_delete(&path, next, window, cx));
-        }
-        Msg::CloseIfShowing(path) => {
-            if LookManager::with_active(cx, |v, _, _| v.deleting(&path)) == Some(true) {
-                LookManager::close(cx);
-            }
-        }
         Msg::Close => LookManager::close(cx),
+        Msg::AfterDelete(Some(p)) if super::system::allowed(&p, cx) => LookManager::show_after_delete(p, cx),
+        Msg::AfterDelete(_) => LookManager::close(cx),
         Msg::Reload => {
             cx.set_global(LookSettings::load());
+            look_for_f3d(cx);
             // rustyfiles' settings too: language, theme, and whether it has a tray icon
             let settings = crate::settings::Settings::load();
             let changed = crate::settings::window_theme_changed(cx.global::<crate::settings::Settings>(), &settings);
@@ -272,8 +275,11 @@ pub fn main() {
         }
         crate::settings::apply_window_theme(cx);
         crate::theme::follow_system_accent(cx);
+        #[cfg(windows)]
+        crate::image_cache::follow_default_apps(cx);
         cx.set_global(LookSettings::load());
         placement.install(cx);
+        look_for_f3d(cx);
         sync_tray(cx);
         // önizleme penceresi kapanınca DirectLook çalışmayı sürdürür (arka planda bekler)
         cx.set_quit_mode(QuitMode::Explicit);
@@ -341,6 +347,16 @@ pub fn main() {
         .detach();
         drop(tx);
     });
+}
+
+/// F3D is looked for ahead of the first model, off the UI thread.
+fn look_for_f3d(cx: &App) {
+    #[cfg(windows)]
+    if cx.global::<LookSettings>().look_f3d {
+        cx.background_executor().spawn(async { crate::f3d::look_for() }).detach();
+    }
+    #[cfg(not(windows))]
+    let _ = cx;
 }
 
 #[cfg(test)]

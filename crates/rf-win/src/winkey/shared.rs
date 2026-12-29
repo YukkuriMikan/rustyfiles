@@ -121,9 +121,14 @@ pub struct Shared {
     clip_until: AtomicU64,
     /// Ctrl+Shift+Esc is ours: it opens the HyperTask add-on instead of Windows' Task Manager (a setting, off unless asked for).
     task_manager_on: AtomicBool,
+    /// The volume keys are ours beside Explorer, so that its volume pop-up does not come up (a setting, off unless asked for).
+    volume_on: AtomicBool,
     /// Alt+` (the key above Tab) is left to the program in front: it does not open the switcher (a setting, off unless asked for;
     /// issue 4712). An open switcher still steps with it.
     grave_left: AtomicBool,
+    /// Win+Shift+S / Win+V are left to other programs (see [`Shared::snip_left`], [`Shared::win_v_left`]).
+    snip_left: AtomicBool,
+    win_v_left: AtomicBool,
     log_only: AtomicBool,
     fullscreen: AtomicBool,
     /// A remote-desktop client is in front (issue 4182): Alt+Tab and the Windows key are the remote computer's.
@@ -167,7 +172,10 @@ impl Shared {
             search_on: AtomicBool::new(false),
             panels_on: AtomicU8::new(0),
             task_manager_on: AtomicBool::new(false),
+            volume_on: AtomicBool::new(false),
             grave_left: AtomicBool::new(false),
+            snip_left: AtomicBool::new(false),
+            win_v_left: AtomicBool::new(false),
             clip_until: AtomicU64::new(0),
             log_only: AtomicBool::new(log_only),
             fullscreen: AtomicBool::new(false),
@@ -334,6 +342,15 @@ impl Shared {
         self.task_manager_on.store(on, Ordering::Relaxed);
     }
 
+    pub fn volume_on(&self) -> bool {
+        self.volume_on.load(Ordering::Relaxed)
+    }
+
+    /// The volume keys are to be taken ([`Shared::volume_on`]).
+    pub fn set_volume(&self, on: bool) {
+        self.volume_on.store(on, Ordering::Relaxed);
+    }
+
     pub fn grave_left(&self) -> bool {
         self.grave_left.load(Ordering::Relaxed)
     }
@@ -341,6 +358,23 @@ impl Shared {
     /// Alt+` is to be left to the program in front ([`Shared::grave_left`]).
     pub fn set_grave_left(&self, on: bool) {
         self.grave_left.store(on, Ordering::Relaxed);
+    }
+
+    /// With the chords ours (no Explorer): Win+Shift+S passes to a screenshot program all the same (issue 4296).
+    pub fn snip_left(&self) -> bool {
+        self.snip_left.load(Ordering::Relaxed)
+    }
+
+    /// The same for Win+V and a clipboard manager (issue 4296). Our own clipboard history has a switch of its own, and takes Win+V
+    /// while that is on.
+    pub fn win_v_left(&self) -> bool {
+        self.win_v_left.load(Ordering::Relaxed)
+    }
+
+    /// Which of the two chords are left to other programs ([`Shared::snip_left`], [`Shared::win_v_left`]).
+    pub fn set_chords_left(&self, snip: bool, win_v: bool) {
+        self.snip_left.store(snip, Ordering::Relaxed);
+        self.win_v_left.store(win_v, Ordering::Relaxed);
     }
 
     /// Win+A and Win+N are to be taken ([`Shared::panel_on`]).

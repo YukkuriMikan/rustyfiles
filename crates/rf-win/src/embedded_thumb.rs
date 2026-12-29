@@ -44,13 +44,41 @@ pub(crate) fn enabled() -> bool {
 
 /// Whether a file of this name may carry a preview this module reads (by its extension only: nothing is opened).
 pub fn handles(path: &Path) -> bool {
-    ENABLED.load(Ordering::Relaxed)
+    enabled()
         && path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["jpg", "jpeg", "arw", "cr2", "cr3", "nef", "dng"].iter().any(|k| e.eq_ignore_ascii_case(k)))
 }
 
 /// The file's embedded preview, its long side at most `size` and turned upright; `None` when the file has none that fits.
 pub fn thumbnail(path: &Path, size: u32) -> Option<Bgra> {
+    #[cfg(target_os = "linux")]
+    {
+        return preview_rgba(path, size).map(|img| crate::thumbnails::to_bgra(&img));
+    }
+    #[cfg(not(target_os = "linux"))]
+    thumbnail_windows(path, size)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn preview_rgba(path: &Path, size: u32) -> Option<image::RgbaImage> {
     let size = size.max(16);
+    let (jpeg, orientation, _) = read_best_preview(path, size)?;
+    std::panic::catch_unwind(move || {
+        use image::ImageDecoder;
+        let mut decoder = image::codecs::jpeg::JpegDecoder::new(std::io::Cursor::new(jpeg)).ok()?;
+        let mut limits = image::Limits::default();
+        limits.reserve(decoder.total_bytes()).ok()?;
+        decoder.set_limits(limits).ok()?;
+        let mut img = image::DynamicImage::from_decoder(decoder).ok()?;
+        if let Some(o) = image::metadata::Orientation::from_exif(orientation) {
+            img.apply_orientation(o);
+        }
+        Some(crate::thumbnails::fit(img.into_rgba8(), size))
+    })
+    .ok()
+    .flatten()
+}
+
+fn read_best_preview(path: &Path, size: u32) -> Option<(Vec<u8>, u8, bool)> {
     let mut file = File::open(path).ok()?;
     let total = file.metadata().ok()?.len();
     let mut head = vec![0u8; HEAD.min(total as usize)];
@@ -80,17 +108,28 @@ pub fn thumbnail(path: &Path, size: u32) -> Option<Bgra> {
     let mut jpeg = vec![0u8; len];
     file.seek(SeekFrom::Start(at)).ok()?;
     file.read_exact(&mut jpeg).ok()?;
-    let orientation = found.orientation;
+    Some((jpeg, found.orientation, found.main.is_none()))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn thumbnail_windows(path: &Path, size: u32) -> Option<Bgra> {
+    let size = size.max(16);
+    let (jpeg, orientation, raw) = read_best_preview(path, size)?;
+    let dng = path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("dng"));
     // (a broken preview must not take the worker down: a decoder's panic is an answer of "none" here)
     std::panic::catch_unwind(move || {
         use image::ImageDecoder;
-        let mut decoder = image::codecs::jpeg::JpegDecoder::new(std::io::Cursor::new(jpeg)).ok()?;
-        // Keep ImageReader::decode's allocation limit when reading the profile separately.
-        let mut limits = image::Limits::default();
-        limits.reserve(decoder.total_bytes()).ok()?;
-        decoder.set_limits(limits).ok()?;
-        let profile = decoder.icc_profile().ok().flatten();
-        let mut img = image::DynamicImage::from_decoder(decoder).ok()?;
+        let (mut img, profile) = if dng && let Some(rgba) = dng_jpeg(&jpeg) {
+            (image::DynamicImage::ImageRgba8(rgba), None)
+        } else {
+            let mut decoder = image::codecs::jpeg::JpegDecoder::new(std::io::Cursor::new(jpeg)).ok()?;
+            // Keep ImageReader::decode's allocation limit when reading the profile separately.
+            let mut limits = image::Limits::default();
+            limits.reserve(decoder.total_bytes()).ok()?;
+            decoder.set_limits(limits).ok()?;
+            let profile = decoder.icc_profile().ok().flatten();
+            (image::DynamicImage::from_decoder(decoder).ok()?, profile)
+        };
         if let Some(o) = image::metadata::Orientation::from_exif(orientation) {
             img.apply_orientation(o);
         }
@@ -108,10 +147,56 @@ pub fn thumbnail(path: &Path, size: u32) -> Option<Bgra> {
                 }
             }
         }
+        if raw {
+            return Some(crate::look::decode::raw_jpeg_within(img.into_rgba8(), size));
+        }
         Some(crate::look::decode::bgra_within(img.into_rgba8(), size))
     })
     .ok()
     .flatten()
+}
+
+// Small DNG screen JPEGs show colour differences at edges
+// before we even resize (#2171). Use the Windows JPEG decoder at native size.
+// Keep tagged pictures on the existing profile and EXIF paths.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn dng_jpeg(bytes: &[u8]) -> Option<image::RgbaImage> {
+    use image::ImageDecoder;
+    use windows::Win32::Graphics::Imaging::{
+        CLSID_WICImagingFactory, CLSID_WICJpegDecoder, GUID_WICPixelFormat32bppRGBA, IWICBitmapDecoder, IWICImagingFactory,
+        WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
+    };
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+
+    if bytes.len() > 4 << 20 || !bytes.starts_with(b"\xff\xd8\xff\xe0\0\x10JFIF\0") {
+        return None;
+    }
+    let mut header = image::codecs::jpeg::JpegDecoder::new(std::io::Cursor::new(bytes)).ok()?;
+    let (w, h) = header.dimensions();
+    if w.max(h) > 2048 || header.color_type() != image::ColorType::Rgb8
+        || header.icc_profile().ok()?.is_some() || header.exif_metadata().ok()?.is_some()
+    {
+        return None;
+    }
+    crate::shell::ensure_com();
+    unsafe {
+        let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let stream = factory.CreateStream().ok()?;
+        stream.InitializeFromMemory(bytes).ok()?;
+        let decoder: IWICBitmapDecoder = CoCreateInstance(&CLSID_WICJpegDecoder, None, CLSCTX_INPROC_SERVER).ok()?;
+        decoder.Initialize(&stream, WICDecodeMetadataCacheOnDemand).ok()?;
+        let frame = decoder.GetFrame(0).ok()?;
+        let (mut width, mut height) = (0, 0);
+        frame.GetSize(&mut width, &mut height).ok()?;
+        if (width, height) != (w, h) {
+            return None;
+        }
+        let converter = factory.CreateFormatConverter().ok()?;
+        converter.Initialize(&frame, &GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
+        let mut image = image::RgbaImage::new(w, h);
+        converter.CopyPixels(std::ptr::null(), w * 4, image.as_mut()).ok()?;
+        Some(image)
+    }
 }
 
 /// What a file's head names: where its JPEG previews are (offset in the file, length) and the picture's orientation (1 to 8).
@@ -230,6 +315,18 @@ fn cr3_previews(head: &[u8]) -> Option<Previews> {
         }
     }
     (!jpegs.is_empty()).then_some(Previews { jpegs, orientation, main: None })
+}
+
+// DirectLook chooses a larger minimum size than thumbnails. Share the PRVW ranges and CMT1
+// orientation, leaving the candidate size and file length checks to the RAW preview reader.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn cr3_preview_ranges(file: &mut File) -> Option<(Vec<(u32, u32)>, Option<u8>)> {
+    file.rewind().ok()?;
+    let mut head = Vec::new();
+    file.take(HEAD as u64).read_to_end(&mut head).ok()?;
+    let found = cr3_previews(&head)?;
+    let ranges = found.jpegs.into_iter().filter_map(|(at, len)| Some((at.try_into().ok()?, len.try_into().ok()?))).collect();
+    Some((ranges, Some(found.orientation)))
 }
 
 /// One box of an ISO media file: its type, where its contents begin and where it ends as its size says (which may be past what was
@@ -480,6 +577,25 @@ mod tests {
         p
     }
 
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn dng_jpeg_keeps_channels_and_leaves_metadata_to_the_regular_reader() {
+        let jpeg = halves_jpeg(64, 32);
+        let img = dng_jpeg(&jpeg).unwrap();
+        assert_eq!(img.dimensions(), (64, 32));
+        assert!(img.get_pixel(5, 5)[0] > 200 && img.get_pixel(58, 5)[1] > 200);
+        assert!(dng_jpeg(&jpeg[..12]).is_none());
+        assert!(dng_jpeg(&halves_jpeg(2049, 8)).is_none());
+        let mut exif = b"Exif\0\0".to_vec();
+        exif.extend(tiff_naming(6, 0, 0));
+        let mut tagged = jpeg[..20].to_vec();
+        tagged.extend([0xff, 0xe1]);
+        tagged.extend(((exif.len() + 2) as u16).to_be_bytes());
+        tagged.extend(exif);
+        tagged.extend(&jpeg[20..]);
+        assert!(dng_jpeg(&tagged).is_none());
+    }
+
     #[test]
     fn only_a_single_jpeg_strip_in_the_first_cr2_directory_is_a_preview() {
         let jpeg = halves_jpeg(800, 600);
@@ -524,6 +640,23 @@ mod tests {
         let preview = [&preview_uuid[..], &[0, 0, 0, 0, 0, 0, 0, 1], &iso_box(b"PRVW", &prvw)].concat();
         [iso_box(b"ftyp", b"crx \0\0\0\x01crx isom"), iso_box(b"moov", &iso_box(b"uuid", &canon)), iso_box(b"uuid", &preview), iso_box(b"mdat", &[0; 4096])]
             .concat()
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn directlook_uses_the_cr3_preview_and_its_orientation() {
+        use crate::look::decode::{DecodedSource, decode_raw_preview};
+
+        let file = cr3_with(CR3_PREVIEW_UUID);
+        let path = temp("first.cr3", &file);
+        let first = decode_raw_preview(&path, 2560).expect("the PRVW first frame");
+        assert!(matches!(first.source, DecodedSource::EmbeddedJpeg));
+        assert_eq!((first.width, first.height, first.orientation), (1080, 1620, 6));
+
+        // The box still declares a JPEG but the file ends in the middle of it.
+        let short = temp("short.cr3", &file[..file.len() / 2]);
+        assert!(decode_raw_preview(&short, 2560).is_none());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     /// A CR3 is an ISO media file, not a TIFF: its PRVW preview is found and turned by the orientation of its CMT1 directory.
@@ -714,6 +847,7 @@ mod tests {
         assert!(!handles(Path::new("d.png")) && !handles(Path::new("e.mp4")) && !handles(Path::new("noext")));
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[test]
     fn embedded_jpeg_uses_its_own_profile_and_the_containers_orientation() {
         use image::{ImageDecoder, ImageEncoder};

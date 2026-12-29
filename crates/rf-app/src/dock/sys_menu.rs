@@ -17,11 +17,9 @@ use std::time::{Duration, Instant};
 use rf_ui::{Icon, IconName as L, tokens::icon};
 use gpui::*;
 use rf_ui::{FluentBuilder as _, h_flex, v_flex};
-use rf_win::apps::App as AppEntry;
 use rf_win::dock::layout::{DockEdge, Rect};
 use rf_win::dock::panel::{self as geo, CloseCause};
 use rf_win::dock::power::{self, Action as PowerAction, Menu as PowerMenu, Step as PowerStep};
-use rf_win::dock::startapps;
 use rf_win::dock::startpage::room_above;
 
 use super::backdrop::IslandGlass;
@@ -47,7 +45,11 @@ pub enum Act {
     Uri(&'static str),
     /// A tool the shell starts by its file name (a console, a Control Panel file, a program on the search path).
     Open(&'static str),
-    /// Windows Terminal with administrator rights (Windows shows its consent prompt: the user asked with this click).
+    /// The terminal chosen in Settings (inalterm while it is the terminal, else Windows Terminal, else PowerShell),
+    /// opened in the home folder (issue 5609: the row started wt.exe by name, so on Windows 10 without Windows
+    /// Terminal, and with inalterm installed as the terminal, it did nothing).
+    Terminal,
+    /// The same terminal with administrator rights (Windows shows its consent prompt: the user asked with this click).
     TerminalAdmin,
     TaskManager,
     /// rustyfiles' own Settings window.
@@ -67,6 +69,11 @@ pub struct Row {
     pub group: u8,
 }
 
+/// Where the Terminal rows start: the home folder, as Windows' own Win+X Terminal does.
+fn terminal_home() -> PathBuf {
+    dirs::home_dir().unwrap_or_else(|| PathBuf::from(r"C:\"))
+}
+
 /// The menu, top to bottom.
 pub fn rows() -> Vec<Row> {
     let r = |label, icon, act, group| Row { label, icon, act, group };
@@ -80,7 +87,7 @@ pub fn rows() -> Vec<Row> {
         r(t!("Bilgisayar Yönetimi"), L::Server, Act::Open("compmgmt.msc"), 0),
         r(t!("Olay Görüntüleyicisi"), L::ScrollText, Act::Open("eventvwr.msc"), 0),
         r(t!("Hizmetler"), L::Cog, Act::Open("services.msc"), 0),
-        r(t!("Terminal"), L::Terminal, Act::Open("wt.exe"), 1),
+        r(t!("Terminal"), L::Terminal, Act::Terminal, 1),
         r(t!("Terminal (Yönetici)"), L::ShieldCheck, Act::TerminalAdmin, 1),
         r(t!("Görev Yöneticisi"), L::Activity, Act::TaskManager, 1),
         r(t!("Denetim Masası"), L::SlidersHorizontal, Act::Open("control.exe"), 1),
@@ -105,7 +112,7 @@ fn letter_act(key: &str) -> Option<Act> {
         "k" => Act::Open("diskmgmt.msc"),
         "g" => Act::Open("compmgmt.msc"),
         "v" => Act::Open("eventvwr.msc"),
-        "i" => Act::Open("wt.exe"),
+        "i" => Act::Terminal,
         "a" => Act::TerminalAdmin,
         "t" => Act::TaskManager,
         "n" => Act::Uri("ms-settings:"),
@@ -231,16 +238,18 @@ pub fn open(mon: MonId, glass: Rc<RefCell<IslandGlass>>, cx: &mut App) {
 
 fn basis_of(mon: MonId, cx: &App) -> Option<Basis> {
     let (scale, work) = host::monitor_work(cx)?;
-    let glass = host::visible_glass_rect_on(mon, Kind::Left, cx)?;
-    Some(Basis { scale, work, glass, edge: host::dock_edge_on(mon, cx) })
+    // (with Start and the apps on one island there is no left glass: the logo is at the start of the middle one, and without this
+    // the right click and Win+X did nothing there)
+    let glass = host::visible_glass_rect_on(mon, Kind::Left, cx).or_else(|| host::visible_glass_rect_on(mon, Kind::Middle, cx))?;
+    Some(Basis { scale, work, glass, edge: host::dock_edge(cx) })
 }
 
-/// The height the menu may have (logical px): the room above the island, or beside a vertical dock the work area's height (what
-/// `place_rect` shortens a taller menu to).
+/// The height the menu may have (logical px): the room beside the island (inward from its edge), or beside a vertical dock the work
+/// area's height (what `place_rect` shortens a taller menu to).
 fn room_of(basis: Basis) -> f32 {
     match basis.edge {
         DockEdge::Bottom => room_above(basis.glass.top, basis.work.top, basis.scale, geo::GAP),
-        DockEdge::Top => room_above(-basis.glass.bottom, -basis.work.bottom, basis.scale, geo::GAP),
+        DockEdge::Top => room_above(basis.work.bottom, basis.glass.bottom, basis.scale, geo::GAP),
         DockEdge::Right | DockEdge::Left => basis.work.height() as f32 / basis.scale.max(0.01),
     }
 }
@@ -274,7 +283,10 @@ fn open_now(mon: MonId, glass: Rc<RefCell<IslandGlass>>, cx: &mut App) {
     super::app_menu::close(CloseCause::ForegroundLost, cx);
 
     host::set_active(mon, cx);
-    let Some(basis) = basis_of(mon, cx) else { return };
+    let Some(basis) = basis_of(mon, cx) else {
+        log::warn!("dock: the Start menu's place is not known; it does not open");
+        return;
+    };
     let made = cx.try_global::<MenuHost>().and_then(|h| h.made.as_ref().map(|m| (m.handle, m.hwnd)));
     let (handle, hwnd) = match made {
         Some(m) => m,
@@ -602,19 +614,18 @@ impl MenuView {
                 Self::open_in_shell(PathBuf::from(file));
                 self.finish_chosen(cx);
             }
+            Act::Terminal => {
+                rf_win::look::win::allow_any_foreground();
+                crate::ctx_menu::open_terminal(terminal_home());
+                self.finish_chosen(cx);
+            }
             Act::TerminalAdmin => {
                 rf_win::look::win::allow_any_foreground();
-                let app = AppEntry { name: "Terminal".to_string(), id: "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App".to_string() };
-                cx.background_spawn(async move {
-                    if let Err(e) = startapps::launch_as_admin(&app) {
-                        log::warn!("dock: Terminal (admin) could not be started: {e:#}");
-                    }
-                })
-                .detach();
+                crate::ctx_menu::open_terminal_admin(terminal_home());
                 self.finish_chosen(cx);
             }
             Act::TaskManager => {
-                if crate::settings::dock_hypertask() {
+                if crate::settings::other_task_manager() {
                     // The menu has the foreground until its closing animation finishes.
                     cx.spawn(async move |_, cx| {
                         cx.background_executor().timer(Duration::from_millis(u64::from(geo::ANIM_MS) + 60)).await;
@@ -636,7 +647,7 @@ impl MenuView {
                 self.finish_chosen(cx);
             }
             Act::Power => {
-                self.power_items = power::items(power::hibernate_offered());
+                self.power_items = power::items(power::hibernate_offered(), power::switch_user_offered());
                 self.power_hi = 1;
                 self.set_power(PowerMenu::Open, window, cx);
             }
@@ -923,10 +934,12 @@ impl Render for MenuView {
             }
         };
 
+        let font = host::dock_font(cx);
         div()
             .id("sys-menu")
             .relative()
             .size_full()
+            .when_some(font, |d, f| d.font_family(f))
             .bg(fill)
             .text_color(text)
             .text_size(px(13.))
@@ -977,7 +990,7 @@ mod tests {
         let rows = rows();
         // (the labels are looked up in the display language of the moment: compare what does not depend on it)
         let acts: Vec<Act> = rows.iter().map(|r| r.act).collect();
-        for want in [Act::Open("devmgmt.msc"), Act::Open("diskmgmt.msc"), Act::Open("compmgmt.msc"), Act::Open("eventvwr.msc"), Act::Open("ncpa.cpl"), Act::Uri("ms-settings:appsfeatures"), Act::Uri("ms-settings:"), Act::TaskManager, Act::TerminalAdmin, Act::OwnSettings, Act::Files, Act::Power] {
+        for want in [Act::Open("devmgmt.msc"), Act::Open("diskmgmt.msc"), Act::Open("compmgmt.msc"), Act::Open("eventvwr.msc"), Act::Open("ncpa.cpl"), Act::Uri("ms-settings:appsfeatures"), Act::Uri("ms-settings:"), Act::TaskManager, Act::Terminal, Act::TerminalAdmin, Act::OwnSettings, Act::Files, Act::Power] {
             assert!(acts.contains(&want), "{want:?}");
         }
         for (i, a) in acts.iter().enumerate() {

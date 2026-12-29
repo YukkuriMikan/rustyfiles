@@ -28,6 +28,7 @@ enum Msg {
     /// The notification folder changed at this instant.
     Hint(Instant),
     Remove(u32),
+    RemoveMany(Vec<u32>),
     Clear,
     Quit,
 }
@@ -42,6 +43,13 @@ impl Watch {
     /// The user clicked the small x of one notification.
     pub fn remove(&self, id: u32) {
         let _ = self.tx.send(Msg::Remove(id));
+    }
+
+    /// The user dismissed all notifications belonging to one app group.
+    pub fn remove_many(&self, ids: Vec<u32>) {
+        if !ids.is_empty() {
+            let _ = self.tx.send(Msg::RemoveMany(ids));
+        }
     }
 
     /// The user clicked "clear all".
@@ -233,8 +241,38 @@ pub fn watch(poll: Duration, callback: impl Fn(&Snapshot) + Send + 'static) -> W
                     }
                     need_read = true;
                 }
+                Some(Msg::RemoveMany(mut ids)) if removal_on => {
+                    let mut seen = Vec::with_capacity(ids.len());
+                    ids.retain(|id| {
+                        if seen.contains(id) {
+                            false
+                        } else {
+                            seen.push(*id);
+                            true
+                        }
+                    });
+                    if ids.is_empty() {
+                        continue;
+                    }
+                    removal.asked(ids.iter().copied());
+                    if let Some(list) = fake_list.as_mut() {
+                        list.retain(|t| !ids.contains(&t.id));
+                    } else if let Some(l) = &listener {
+                        // One by one, matching `Msg::Clear` (`ClearNotifications()` fails for unpackaged apps).
+                        // Counts and the first error's number are logged, never a notification's text.
+                        let mut first_error = None;
+                        let failed = ids.iter().filter(|&&id| l.RemoveNotification(id).map_err(|e| first_error.get_or_insert(e.code().0)).is_err()).count();
+                        if failed > 0 {
+                            log::warn!("notifications: group clear removed {} of {}; first error {:#010x}", ids.len() - failed, ids.len(), first_error.unwrap_or(0));
+                        } else {
+                            log::info!("notifications: group clear removed {}", ids.len());
+                        }
+                        refused = !ids.is_empty() && failed == ids.len();
+                    }
+                    need_read = true;
+                }
                 // (the panel does not offer them when removing is off; a stray message does nothing)
-                Some(Msg::Remove(_) | Msg::Clear) => {}
+                Some(Msg::Remove(_) | Msg::RemoveMany(_) | Msg::Clear) => {}
             }
         }
     });
@@ -409,4 +447,20 @@ pub fn count_now() -> Option<(Access, usize)> {
     // The panel leaves out an item it cannot read, cannot get a number for, or that has no visible text.
     // The badge counts those same items and no others so the two cannot disagree (issues 4843, 5189).
     Some((access, readable_count((0..n).map(|i| list.GetAt(i).ok().filter(has_visible_text).and_then(|item| item.Id().ok())))))
+}
+
+/// Removes a single notification from Windows' list on the calling worker thread (starting COM as MTA).
+/// Used after a clicked notification's activation has run so its payload can still be read first (issues 6479, 6481).
+pub fn remove_one(id: u32) {
+    if fake_from_env().is_some() {
+        return;
+    }
+    init_mta();
+    let Ok(l) = UserNotificationListener::Current() else { return };
+    if let Err(e) = l.RemoveNotification(id) {
+        let code = e.code().0;
+        if code != HR_NOT_FOUND {
+            log::warn!("notifications: RemoveNotification({id}) failed: {code:#010x}");
+        }
+    }
 }

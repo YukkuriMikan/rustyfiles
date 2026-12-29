@@ -838,8 +838,10 @@ impl DirectWriteState {
 
             // Take the line's ascent and descent from the requested fonts only. DirectWrite's line
             // metrics also cover fallback fonts, so typing a character drawn with a taller
-            // fallback font would move the whole line's baseline. DirectWrite puts a font's line
-            // gap above the baseline, so the ascent includes it here too.
+            // fallback font would move the whole line's baseline. A font's line gap is left out:
+            // DirectWrite puts all of it above the baseline, and since a line is centered in its
+            // line height by ascent and descent, a font with a large gap (many Japanese OpenType
+            // fonts) was drawn half that gap too low and cut off at the bottom.
             let (ascent, descent) =
                 font_runs
                     .iter()
@@ -847,7 +849,7 @@ impl DirectWriteState {
                         let metrics = self.font_metrics(run.font_id);
                         let scale = font_size / metrics.units_per_em as f32;
                         (
-                            ascent.max(scale * (metrics.ascent + metrics.line_gap)),
+                            ascent.max(scale * metrics.ascent),
                             descent.max(scale * -metrics.descent),
                         )
                     });
@@ -2505,6 +2507,23 @@ mod tests {
             assert_eq!(line.x_for_index(2), px(0.));
             assert_eq!(line.closest_index_for_x(px(1.)), text.len());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_fonts_line_gap_does_not_push_its_text_down() -> Result<()> {
+        let system = DirectWriteTextSystem::new()?;
+        let font_id = system.font_id(&gpui::font("Arial"))?;
+        let metrics = system.font_metrics(font_id);
+        assert!(metrics.line_gap > 0., "Arial has a line gap");
+        let text = "Search";
+        let runs = [FontRun {
+            len: text.len(),
+            font_id,
+        }];
+        let line = system.layout_line(text, px(100.), &runs);
+        assert_eq!(line.ascent, metrics.ascent(px(100.)));
+        assert_eq!(line.descent, -metrics.descent(px(100.)));
         Ok(())
     }
 

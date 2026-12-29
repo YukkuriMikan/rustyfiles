@@ -15,6 +15,8 @@ use crate::theme::{self, Palette};
 
 struct Cmd {
     label: &'static str,
+    /// The label as written here, in Turkish: what its English is looked up by ([`english_name`]).
+    source: &'static str,
     keys: &'static str,
     icon: L,
     action: fn() -> Box<dyn Action>,
@@ -22,7 +24,7 @@ struct Cmd {
 
 macro_rules! cmd {
     ($label:expr, $keys:expr, $icon:expr, $act:expr) => {
-        Cmd { label: crate::i18n::t($label), keys: $keys, icon: $icon, action: || Box::new($act) }
+        Cmd { label: crate::i18n::t($label), source: $label, keys: $keys, icon: $icon, action: || Box::new($act) }
     };
 }
 
@@ -48,6 +50,9 @@ fn commands() -> Vec<Cmd> {
         // (in the list so that Settings › Keyboard shortcuts shows them and they can be given other keys: issue 1066)
         cmd!("Sonraki sekme", "Ctrl+Tab", L::ChevronRight, NextTab),
         cmd!("Önceki sekme", "Ctrl+Shift+Tab", L::ChevronLeft, PrevTab),
+        // (no key of their own: whoever wants them on Ctrl+Tab gives them the keys in Settings, issue 5967)
+        cmd!("Son kullanım sırasına göre sonraki sekme", "", L::ChevronRight, NextRecentTab),
+        cmd!("Son kullanım sırasına göre önceki sekme", "", L::ChevronLeft, PrevRecentTab),
         cmd!("Sekmeyi çoğalt", "Ctrl+Shift+K", L::Copy, DuplicateTab),
         cmd!("Diğer sekmeleri kapat", "", L::X, CloseOtherTabs),
         cmd!("Tüm sekmeleri kapat", "", L::X, CloseAllTabs),
@@ -82,6 +87,7 @@ fn commands() -> Vec<Cmd> {
         cmd!("Simgeleri büyüt", "Ctrl+=", L::ZoomIn, ZoomIn),
         cmd!("Rafa ekle", "Ctrl+Shift+S", L::Inbox, AddToShelf),
         cmd!("Rafı göster/gizle", "", L::Inbox, ToggleShelf),
+        cmd!("Yer imleri çubuğunu göster/gizle", "", L::Bookmark, ToggleBookmarksBar),
         cmd!("Tam ekran", "F11", L::Maximize, ToggleFullscreen),
         cmd!("Her zaman üstte", "", L::Pin, ToggleAlwaysOnTop),
         cmd!("Kompakt görünüm", "", L::PictureInPicture2, ToggleCompactOverlay),
@@ -106,12 +112,15 @@ fn commands() -> Vec<Cmd> {
         cmd!("Çift panel aç/kapat", "Ctrl+Shift+D", L::Columns2, ToggleDualPane),
         cmd!("Panel değiştir", "F6", L::ArrowLeftRight, SwitchPane),
         cmd!("Panelleri karşılaştır", "Shift+F2", L::GitCompareArrows, ComparePanes),
+        cmd!("Sol panelin sürücüsünü seç", "Alt+F1", L::HardDrive, DrivePickerLeft),
+        cmd!("Sağ panelin sürücüsünü seç", "Alt+F2", L::HardDrive, DrivePickerRight),
         cmd!("Panellerin içeriklerini de karşılaştır", "", L::FileDiff, CompareContents),
         cmd!("Alt klasörleri de karşılaştır aç/kapat", "", L::FolderTree, CompareSubfolders),
         cmd!("Farklı olanları seç", "", L::ListChecks, SelectCompareDifferences),
         cmd!("Bölmeyi yan yana böl", "", L::Columns2, SplitPaneSideBySide),
         cmd!("Bölmeyi üst üste böl", "", L::Rows2, SplitPaneStacked),
         cmd!("Etkin bölmeyi kapat", "Ctrl+Shift+W", L::X, CloseActivePane),
+        cmd!("Klasörü diğer panelde göster", "", L::Columns2, ShowInOtherPane),
         cmd!("Önizleme paneli", "Alt+P", L::PanelRight, TogglePreview),
         cmd!("Kenar çubuğu", "Ctrl+B", L::PanelLeft, ToggleSidebar),
         cmd!("Terminalde aç", "Ctrl+Shift+`", L::SquareTerminal, OpenTerminal),
@@ -121,6 +130,7 @@ fn commands() -> Vec<Cmd> {
         cmd!("Klasörü düzenle", "", L::WandSparkles, OrganizeFolder),
         cmd!("Açık / koyu tema", "Ctrl+Alt+T", L::SunMoon, ToggleTheme),
         cmd!("Yeni pencerede aç", "Ctrl+Alt+Enter", L::AppWindow, OpenInNewWindow),
+        cmd!("Yeni sekmede aç", "Shift+Enter", L::SquarePlus, OpenSelectedInNewTab),
         cmd!("Tümünü seç", "Ctrl+A", L::SquareCheck, SelectAll),
         cmd!("Seçimi tersine çevir", "", L::ArrowLeftRight, InvertSelection),
         cmd!("Tüm grupları daralt / genişlet", "Ctrl+Shift+G", L::ChevronsDownUp, ToggleAllGroups),
@@ -146,16 +156,37 @@ fn commands() -> Vec<Cmd> {
     ]
 }
 
-/// (label, shortcut) for every command that has one (shown in Settings).
+// Settings also lists actions that do not belong in the palette itself, such as opening it (issue 6322).
+fn shortcut_commands() -> impl Iterator<Item = Cmd> {
+    commands().into_iter().chain([
+        cmd!("Komut paleti", "F1", L::Command, ToggleCommandPalette),
+        cmd!("DirectLook'ta aç", "Ctrl+Enter", L::Eye, OpenInDirectLook),
+        cmd!("Yinele", "Ctrl+Y", L::Redo2, Redo),
+        cmd!("Tırnak içinde kopyala", "Ctrl+Alt+C", L::ClipboardCopy, CopyPathQuoted),
+        cmd!("Araç çubuğu", "Ctrl+Shift+B", L::PanelTop, ToggleToolbar),
+    ])
+}
+
 /// Every command for the shortcut editor: (label, default keys, action short name).
 pub fn shortcut_entries() -> Vec<(&'static str, &'static str, String)> {
-    commands()
-        .into_iter()
+    shortcut_commands()
         .map(|c| {
             let name = (c.action)().name().rsplit("::").next().unwrap_or_default().to_string();
             (c.label, c.keys, name)
         })
         .collect()
+}
+
+/// A command's English name, by its action's short name. (not `i18n::english_of` its label: in German "Aktualisieren" is both Refresh
+/// and Update, and that one gives either)
+pub fn english_name(action: &str) -> &'static str {
+    static NAMES: std::sync::LazyLock<std::collections::HashMap<String, &'static str>> = std::sync::LazyLock::new(|| {
+        let english: std::collections::HashMap<_, _> = rf_i18n::i18n_en::EN.iter().copied().collect();
+        shortcut_commands()
+            .map(|c| ((c.action)().name().rsplit("::").next().unwrap_or_default().to_string(), english.get(c.source).copied().unwrap_or("")))
+            .collect()
+    });
+    NAMES.get(action).copied().unwrap_or("")
 }
 
 pub enum PaletteEvent {
@@ -260,7 +291,7 @@ pub(crate) fn score(label: &str, q: &str) -> Option<i32> {
 
 fn as_path(q: &str) -> Option<PathBuf> {
     let t = q.trim().trim_matches('"');
-    let looks = t.len() >= 2 && (t.as_bytes()[1] == b':' || t.starts_with("\\\\") || t.starts_with('%'));
+    let looks = t.len() >= 2 && (t.as_bytes()[1] == b':' || t.starts_with("\\\\") || t.starts_with('%')) || crate::quick_jump::is_unix_path(t);
     looks.then(|| PathBuf::from(t))
 }
 
@@ -342,6 +373,11 @@ impl CommandPalette {
         let mut this = Self { input, mode, cmds, folders, tabs, filtered: Vec::new(), path: None, selected: 0, scroll: ScrollHandle::new(), _sub: sub };
         this.refilter(cx);
         this
+    }
+
+    /// Whether the keyboard is in the palette's box.
+    pub fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
+        self.input.read(cx).focus_handle(cx).is_focused(window)
     }
 
     fn refilter(&mut self, cx: &mut Context<Self>) {
@@ -454,6 +490,7 @@ impl Render for CommandPalette {
             list = list.child(self.row(ix, icon, label, keys, &p, cx));
             ix += 1;
         }
+        let card_w = palette_width(f32::from(window.viewport_size().width));
         // scrim + card
         div()
             .id("palette-scrim")
@@ -471,8 +508,8 @@ impl Render for CommandPalette {
                     .absolute()
                     .top(px(72.))
                     .left(relative(0.5))
-                    .ml(px(-290.))
-                    .w(px(580.))
+                    .ml(px(-card_w / 2.))
+                    .w(px(card_w))
                     .p_2()
                     .gap_2()
                     .rounded(theme::RADIUS)
@@ -520,9 +557,25 @@ impl Render for CommandPalette {
     }
 }
 
+const PALETTE_MAX_W: f32 = 580.;
+const PALETTE_MIN_W: f32 = 220.;
+const PALETTE_SIDE_MARGIN: f32 = 16.;
+
+fn palette_width(viewport_w: f32) -> f32 {
+    (viewport_w - 2. * PALETTE_SIDE_MARGIN).clamp(PALETTE_MIN_W, PALETTE_MAX_W)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{PaletteMode, Row, as_path, commands, filter, offered, score, tab_score};
+    use super::{PALETTE_MAX_W, PALETTE_MIN_W, PaletteMode, Row, as_path, commands, filter, offered, palette_width, score, tab_score};
+
+    #[test]
+    fn palette_width_fits_narrow_windows_and_caps_at_default() {
+        assert_eq!(palette_width(1200.), PALETTE_MAX_W);
+        assert_eq!(palette_width(400.), 368.);
+        assert_eq!(palette_width(320.), 288.);
+        assert_eq!(palette_width(200.), PALETTE_MIN_W);
+    }
 
     /// The tab search lists every tab that matches; commands and folders keep to what shows at once (issue 79).
     #[test]
@@ -605,5 +658,6 @@ mod tests {
         assert!(score("Yeni klasör", "xyz").is_none());
         assert_eq!(as_path(r"C:\Windows"), Some(PathBuf::from(r"C:\Windows")));
         assert!(as_path("yeni").is_none());
+        assert_eq!(as_path("~/Downloads").is_some(), cfg!(not(windows)));
     }
 }
