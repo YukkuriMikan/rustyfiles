@@ -1,0 +1,114 @@
+# Run only via scripts/test-sandbox.ps1 -TestScript scripts/sandbox/directlook-delete.ps1.
+# Send messages only to the disposable guest's own preview, never to the desktop.
+$ErrorActionPreference = 'Stop'
+if ($PSScriptRoot -ne (Split-Path -Parent $env:RF_TEST_ROOT) -or $env:RF_TEST_RESULTS -ne 'C:\RfResults' -or !$env:RF_TEST_EXE -or
+    $env:RUSTYFILES_MULTI_INSTANCE -ne '1' -or $env:RUSTYFILES_INSTANCE -notlike 'sandbox-*' -or
+    $env:RF_TEST_ROOT -ne (Join-Path $env:TEMP ("RustyFiles-" + $env:RUSTYFILES_INSTANCE.Substring(8) + "\fixtures"))) {
+    throw 'This test requires a fresh Windows Sandbox.'
+}
+
+Add-Type -AssemblyName System.Drawing
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class PreviewTest {
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h,StringBuilder t,int n);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern bool PostMessage(IntPtr h,uint msg,IntPtr key,IntPtr data);
+    public delegate bool Callback(IntPtr h,IntPtr data);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Callback cb,IntPtr data);
+    public static string Title(IntPtr h) {
+        var t=new StringBuilder(512); GetWindowText(h,t,t.Capacity); return t.ToString();
+    }
+    public static IntPtr Find(int id,string title) {
+        IntPtr found=IntPtr.Zero;
+        EnumWindows((h,d)=>{
+            uint pid; GetWindowThreadProcessId(h,out pid);
+            if(pid!=id || !IsWindowVisible(h) || !Title(h).Contains(title)) return true;
+            found=h; return false;
+        },IntPtr.Zero);
+        return found;
+    }
+}
+'@
+
+function Wait-PreviewState($test, $description) {
+    $until = [DateTime]::UtcNow.AddSeconds(18)
+    do {
+        Start-Sleep -Milliseconds 80
+        if (& $test) { return }
+    } while ([DateTime]::UtcNow -lt $until)
+    throw "Timed out waiting for $description. Preview title: $([PreviewTest]::Title($preview))"
+}
+
+function Send-PreviewKey([IntPtr]$handle, [int]$key) {
+    if (!$handle -or $handle -ne [PreviewTest]::GetForegroundWindow()) { throw 'Lost focus' }
+    if (![PreviewTest]::PostMessage($handle,0x100,[IntPtr]$key,[IntPtr]1)) { throw 'Key down failed' }
+    Start-Sleep -Milliseconds 35
+    if (![PreviewTest]::PostMessage($handle,0x101,[IntPtr]$key,[IntPtr]0xC0000001L)) { throw 'Key up failed' }
+}
+
+function Test-PreviewResult([string]$expected, [string]$remaining) {
+    Wait-PreviewState {
+        $names = @(Get-ChildItem -LiteralPath $env:RF_TEST_ROOT -File -Filter '*.png' | Sort-Object Name)
+        $ids = ($names | ForEach-Object { $_.BaseName.Substring(4) }) -join ''
+        if ($ids -ne $remaining) { return $false }
+        if (!$expected) { return ![PreviewTest]::IsWindowVisible($preview) }
+        return [PreviewTest]::Title($preview).Contains("$expected.png") -and $preview -eq [PreviewTest]::GetForegroundWindow()
+    } "preview '$expected' with files '$remaining'"
+    "Preview '$expected', files '$remaining'"
+}
+
+@('language = "en"', 'quick_setup_closed = true', 'adaptive_offered = true', 'star_asked = true',
+  'auto_update = false', 'run_in_background = false', 'dock_enabled = false', 'restore_session = false',
+  'directlook_enabled = true', 'delete_to_bin = true', 'confirm_delete = "permanentonly"',
+  'default_view = "grid"', 'fast_recycle = false') | Set-Content "$env:RUSTYFILES_CONFIG_DIR\settings.toml" -Encoding ascii
+@('look_tray_icon = false', 'look_system_wide = false', 'look_focus_on_open = true',
+  'look_close_on_lost_focus = false') | Set-Content "$env:RUSTYFILES_CONFIG_DIR\directlook.toml" -Encoding ascii
+$image = [Drawing.Bitmap]::new(480,320)
+$graphics = [Drawing.Graphics]::FromImage($image)
+try {
+    foreach ($i in 1..8) {
+        $graphics.Clear([Drawing.Color]::FromArgb(80,$i*27,170))
+        $image.Save("$env:RF_TEST_ROOT\item$i.png",[Drawing.Imaging.ImageFormat]::Png)
+    }
+} finally { $graphics.Dispose(); $image.Dispose() }
+
+$main = $preview = [IntPtr]::Zero
+$app = Start-Process -FilePath $env:RF_TEST_EXE -ArgumentList ('"'+$env:RF_TEST_ROOT+'"') -PassThru
+try {
+    Wait-PreviewState {
+        $script:main = [PreviewTest]::Find($app.Id,'fixtures')
+        return $main -ne [IntPtr]::Zero
+    } 'the fixture folder'
+    [void][PreviewTest]::SetForegroundWindow($main)
+    Start-Sleep -Milliseconds 1200
+    Send-PreviewKey $main 0x24
+    Start-Sleep -Milliseconds 200
+    Send-PreviewKey $main 0x20
+    Wait-PreviewState {
+        foreach ($p in (Get-Process -Name rustyfiles)) {
+            if ($p.Id -eq $app.Id -or $p.Path -ne $env:RF_TEST_EXE) { continue }
+            $script:preview = [PreviewTest]::Find($p.Id,'item1.png')
+            if ($preview -ne [IntPtr]::Zero) { return $true }
+        }
+    } 'the first image'
+    [void][PreviewTest]::SetForegroundWindow($preview)
+    Test-PreviewResult 'item1' '12345678'
+    $delete = 0x2e
+    $right = 0x27
+    foreach ($key in $delete,$delete) { Send-PreviewKey $preview $key }
+    Test-PreviewResult 'item3' '345678'
+    foreach ($key in $delete,$right,$delete) { Send-PreviewKey $preview $key }
+    Test-PreviewResult 'item6' '4678'
+    foreach ($key in $right,$right,$delete,$delete) { Send-PreviewKey $preview $key }
+    Test-PreviewResult 'item6' '46'
+    foreach ($key in $delete,$delete) { Send-PreviewKey $preview $key }
+    Test-PreviewResult '' ''
+} finally {
+    if ($main) { [void][PreviewTest]::PostMessage($main,0x10,[IntPtr]::Zero,[IntPtr]::Zero) }
+}

@@ -31,6 +31,8 @@ pub enum Msg {
     Toggle(PathBuf),
     /// Seçim değişti: açıksa bu dosyaya geç, değilse bir şey yapma.
     Follow(PathBuf),
+    /// Acknowledge only the arrow that requested this path. None cancels dependent keys.
+    Stepped(u64, Option<PathBuf>),
     /// Only seek if the preview is still displaying this file when the message arrives.
     SeekVideo(PathBuf, i8),
     /// The file list owns this deletion. Only release the viewer and yield to its confirmation.
@@ -66,6 +68,7 @@ impl Msg {
             Msg::Show(p, o) => format!("{PREFIX}show|{}|{}", opts(o), p.display()),
             Msg::Toggle(p) => format!("{PREFIX}toggle|{}", p.display()),
             Msg::Follow(p) => format!("{PREFIX}follow|{}", p.display()),
+            Msg::Stepped(id, p) => format!("{PREFIX}stepped|{id}|{}", p.as_deref().map(|p| p.to_string_lossy()).unwrap_or_default()),
             Msg::SeekVideo(p, by) => format!("{PREFIX}seek-video|{by}|{}", p.display()),
             // (U+001F, which no Windows path holds, parts the two)
             Msg::Compare(a, b) => format!("{PREFIX}compare|{}{PAIR}{}", a.display(), b.display()),
@@ -102,6 +105,11 @@ impl Msg {
             }
             "toggle" => Msg::Toggle(PathBuf::from(arg)),
             "follow" => Msg::Follow(PathBuf::from(arg)),
+            "stepped" => {
+                let (id, path) = arg.split_once('|')?;
+                if path.contains(['\r', '\n', '\0']) { return None; }
+                Msg::Stepped(id.parse().ok()?, (!path.is_empty()).then(|| path.into()))
+            }
             "seek-video" => {
                 let (step, path) = arg.split_once('|')?;
                 let by = step.parse::<i8>().ok()?;
@@ -161,6 +169,8 @@ pub enum ToApp {
     OpenSettings,
     /// Navigate the list that supplied the preview.
     Step(Arrow),
+    /// An arrow in a preview that needs an acknowledgement before processing more keys.
+    StepFrom(u64, Arrow, PathBuf),
     /// Delete in DirectLook (Shift+Delete: `true`, for good): the shown file is deleted from the list it was opened from, the way
     /// Delete deletes it there (the same question, the Recycle Bin), and DirectLook goes on to the next file (`Msg::AfterDelete`).
     Delete(PathBuf, bool),
@@ -171,6 +181,10 @@ impl ToApp {
         match self {
             ToApp::LookClosed => format!("{TO_APP_PREFIX}closed"),
             ToApp::OpenSettings => format!("{TO_APP_PREFIX}settings"),
+            ToApp::StepFrom(id, arrow, path) => {
+                let key = match arrow { Arrow::Right => "right", Arrow::Left => "left", Arrow::Up => "up", Arrow::Down => "down" };
+                format!("{TO_APP_PREFIX}step|{id}|{key}|{}", path.display())
+            }
             ToApp::Step(Arrow::Right) => format!("{TO_APP_PREFIX}next"),
             ToApp::Step(Arrow::Left) => format!("{TO_APP_PREFIX}prev"),
             ToApp::Step(Arrow::Up) => format!("{TO_APP_PREFIX}up"),
@@ -186,6 +200,12 @@ impl ToApp {
             // (a message without a path deletes nothing)
             return match verb {
                 _ if path.is_empty() || path.contains(['\r', '\n', '\0']) => None,
+                "step" => {
+                    let (id, rest) = path.split_once('|')?;
+                    let (key, from) = rest.split_once('|')?;
+                    if from.is_empty() { return None; }
+                    Some(ToApp::StepFrom(id.parse().ok()?, Arrow::from_key(key)?, from.into()))
+                }
                 "delete" => Some(ToApp::Delete(PathBuf::from(path), false)),
                 "delete-permanently" => Some(ToApp::Delete(PathBuf::from(path), true)),
                 _ => None,
@@ -281,6 +301,8 @@ mod tests {
             Msg::Show(p.clone(), ShowOpts { topmost: true, pin: false }),
             Msg::Toggle(p.clone()),
             Msg::Follow(p.clone()),
+            Msg::Stepped(31, Some(p.clone())),
+            Msg::Stepped(32, None),
             Msg::SeekVideo(p.clone(), -60),
             Msg::SeekVideo(p.clone(), 1),
             Msg::PrepareDelete(p.clone()),
@@ -311,6 +333,8 @@ mod tests {
             ("left", "prev", Arrow::Left), ("right", "next", Arrow::Right),
             ("up", "up", Arrow::Up), ("down", "down", Arrow::Down),
         ] {
+            let step = ToApp::StepFrom(42, arrow, PathBuf::from(r"Z:\次の|写真.jpg"));
+            assert_eq!(ToApp::decode(&step.encode()), Some(step));
             let msg = ToApp::Step(Arrow::from_key(key).unwrap());
             assert_eq!(msg.encode(), format!("{}{wire}", super::TO_APP_PREFIX));
             assert_eq!(ToApp::decode(&msg.encode()), Some(ToApp::Step(arrow)));

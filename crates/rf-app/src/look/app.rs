@@ -142,6 +142,9 @@ fn handle(msg: Msg, cx: &mut App) {
                 super::system::follow(p, cx);
             }
         }
+        Msg::Stepped(id, next) => {
+            LookManager::with_active(cx, |v, window, cx| v.finish_step(id, next, window, cx));
+        }
         Msg::Compare(a, b) => {
             // (the type filter is not asked: two files were chosen to be compared, whatever they are)
             super::system::app_source(cx);

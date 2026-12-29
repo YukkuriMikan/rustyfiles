@@ -1,6 +1,8 @@
 //! Hızlı Bakış penceresi: dinamik başlık çubuğu (görsel içerikte içeriğin üstünde durur, fare
 //! durunca gizlenir), eylem düğmeleri, tam ekran, sabitleme.
 
+mod keys;
+use keys::{Key, Keys};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -78,7 +80,7 @@ pub struct LookWindow {
     more_open: bool,
     /// The lower edge of the "More" menu as last laid out.
     more_bottom: std::rc::Rc<std::cell::Cell<Pixels>>,
-    delete_press: Option<(PathBuf, bool)>,
+    keys: Keys,
     delete_focus: Option<bool>,
     pub(crate) busy: bool,
     /// Gövdeden sürükleme dosyayı dışarı sürükler (kendi sürüklemesi olmayan içerikte).
@@ -248,7 +250,9 @@ impl LookWindow {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut subs = vec![cx.observe_window_activation(window, |this: &mut Self, window, cx| {
-            this.delete_press = None;
+            if !window.is_window_active() {
+                this.keys.cancel();
+            }
             if window.is_window_active() {
                 this.was_active = true;
                 // tıklanınca ya da öne gelince tuşlar (Esc, Boşluk, F11…) bu pencereye gelsin
@@ -344,7 +348,7 @@ impl LookWindow {
             chrome_shown: false,
             more_open: false,
             more_bottom: Default::default(),
-            delete_press: None,
+            keys: Keys::default(),
             delete_focus: None,
             busy: false,
             drag_by_body: true,
@@ -387,6 +391,7 @@ impl LookWindow {
             return false;
         }
         // Allow the owner's confirmation to cover this window without destroying its geometry or keyboard focus.
+        if !focused { self.keys = Keys::default(); }
         self.delete_focus = Some(focused);
         if self.topmost {
             rf_win::look::win::set_topmost(self.hwnd, false);
@@ -397,17 +402,70 @@ impl LookWindow {
         true
     }
 
+    fn queue_key(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
+        if self.delete_focus == Some(false) || !window.is_window_active() { return; }
+        self.keys.push(key, Instant::now());
+        self.run_key(window, cx);
+    }
+
+    fn run_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !window.is_window_active() || self.other.is_some() || self.pinned || self.more_open
+            || crate::prompt::current(window, cx).is_some() || !super::system::from_app(cx)
+        {
+            self.keys.cancel();
+            return;
+        }
+        let Some(key) = self.keys.next(self.delete_focus.is_some(), self.busy, Instant::now()) else { return };
+        match key {
+            Key::Delete => self.delete_preview(false, window, cx),
+            Key::Step(arrow) => {
+                static STEP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                let id = STEP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                self.keys.step = Some(id);
+                let request = super::ipc::ToApp::StepFrom(id, arrow, self.path.clone());
+                let sent = cx.background_spawn(async move {
+                    rf_win::single_instance::send_to(&rf_win::single_instance::instance_name(), &request.encode())
+                });
+                cx.spawn_in(window, async move |this, cx| {
+                    if sent.await {
+                        cx.background_executor().timer(Duration::from_secs(2)).await;
+                    }
+                    let _ = this.update(cx, |v, _| {
+                        if v.keys.acknowledge(id) { v.keys.cancel(); }
+                    });
+                }).detach();
+            }
+        }
+    }
+
+    pub(crate) fn finish_step(&mut self, id: u64, next: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.keys.acknowledge(id) { return; }
+        let Some(next) = next else { return self.keys.cancel() };
+        if !super::system::allowed(&next, cx) {
+            self.keys.cancel();
+            window.remove_window();
+            return;
+        }
+        let next = super::native(next);
+        if next == self.path {
+            self.run_key(window, cx);
+        } else {
+            self.advance_to(next, window, cx);
+        }
+    }
+
     // Only a real key press in this preview can request a single-file deletion. A message
     // from the list must never reissue its Delete or change the set of selected paths.
-    fn delete_preview(&mut self, path: &std::path::Path, permanently: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.other.is_some() || !super::system::from_app(cx) || self.more_open || crate::prompt::current(window, cx).is_some()
+    fn delete_preview(&mut self, permanently: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.path.clone();
+        if !window.is_window_active() || self.other.is_some() || !super::system::from_app(cx) || self.more_open || crate::prompt::current(window, cx).is_some()
             || !path.to_str().is_some_and(|s| !s.is_empty() && !s.contains(['\n', '\r', '\0']))
-            || !self.prepare_delete(path, window.is_window_active())
+            || !self.prepare_delete(&path, true)
         {
+            self.keys.cancel();
             return;
         }
         rf_win::look::win::allow_any_foreground();
-        let path = self.path.clone();
         let request = super::ipc::ToApp::Delete(path.clone(), permanently);
         let sent = cx.background_spawn(async move {
             rf_win::single_instance::send_to(&rf_win::single_instance::instance_name(), &request.encode())
@@ -438,9 +496,10 @@ impl LookWindow {
         }
         self.restore_after_delete(window);
         if let Some(next) = next {
-            self.set_path(super::native(next), window, cx);
-        } else if self.viewer.name() == "video" {
-            self.reload_viewer(false, window, cx);
+            self.advance_to(super::native(next), window, cx);
+        } else {
+            self.keys.cancel();
+            if self.viewer.name() == "video" { self.reload_viewer(false, window, cx); }
         }
     }
 
@@ -588,6 +647,13 @@ impl LookWindow {
         }
         self.last_load = Some(now);
         self.watch(window, cx);
+        // Only resume once the new viewer is ready, including background opens on network drives.
+        if self.keys.waiting() {
+            let view = cx.entity().downgrade();
+            window.on_next_frame(move |window, cx| {
+                let _ = view.update(cx, |v, cx| v.run_key(window, cx));
+            });
+        }
         if draw_now {
             cx.notify();
         }
@@ -631,7 +697,13 @@ impl LookWindow {
     }
 
     pub(crate) fn set_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        // A selection change from another window is not the result of a buffered key.
+        self.keys = Keys::default();
         self.restore_after_delete(window);
+        self.advance_to(path, window, cx);
+    }
+
+    fn advance_to(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_loss = FocusLoss::default();
         self.path = path;
         self.other = None;
@@ -645,6 +717,7 @@ impl LookWindow {
 
     /// Shows two files side by side; the next `set_path` goes back to one.
     pub(crate) fn set_pair(&mut self, left: PathBuf, right: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.keys = Keys::default();
         self.restore_after_delete(window);
         self.focus_loss = FocusLoss::default();
         self.path = left;
@@ -988,7 +1061,10 @@ impl Render for LookWindow {
                         if ctrl && k == "a" { selection.clear(window); }
                         cx.notify();
                     } else if k == "delete" && m.shift && !m.control && !m.alt && !m.platform {
-                        if !ev.is_held { v.delete_press = Some((v.path.clone(), true)); }
+                        // Never defer Shift+Delete to a different file.
+                        if !ev.is_held && v.delete_focus.is_none() && v.keys.step.is_none() && !v.keys.waiting() {
+                            v.keys.pressed = Some(true);
+                        }
                     } else if k == "w" && m.control && !m.alt && !m.shift && !m.platform {
                         // Ctrl+W closes what is being looked at, as in a browser or an image viewer (issue 2292)
                         window.remove_window();
@@ -1003,7 +1079,7 @@ impl Render for LookWindow {
                         if v.viewer.on_key(k, m, window, cx) {
                             cx.notify();
                         } else if !ev.is_held && !v.more_open && crate::prompt::current(window, cx).is_none() {
-                            v.delete_press = Some((v.path.clone(), false));
+                            v.keys.pressed = Some(false);
                         }
                     }
                     "escape" | "space" => window.remove_window(),
@@ -1018,7 +1094,12 @@ impl Render for LookWindow {
                             if v.viewer.on_key(k, m, window, cx) {
                                 cx.notify();
                             } else {
-                                crate::look::app::step(arrow);
+                                v.keys.pressed = None;
+                                if v.other.is_none() && !v.pinned && super::system::from_app(cx) {
+                                    v.queue_key(Key::Step(arrow), window, cx);
+                                } else {
+                                    crate::look::app::step(arrow);
+                                }
                             }
                         }
                     }
@@ -1026,11 +1107,15 @@ impl Render for LookWindow {
             }))
             // Only return focus to the list after key-up so auto-repeat cannot delete its other selections.
             .on_key_up(cx.listener(|v, ev: &KeyUpEvent, window, cx| {
-                if ev.keystroke.key == "delete" && let Some((path, permanent)) = v.delete_press.take() {
+                if ev.keystroke.key == "delete" && let Some(permanent) = v.keys.pressed.take() {
                     cx.stop_propagation();
                     let m = ev.keystroke.modifiers;
                     if !m.control && !m.alt && !m.platform && permanent == m.shift {
-                        v.delete_preview(&path, permanent, window, cx);
+                        if permanent {
+                            v.delete_preview(true, window, cx);
+                        } else {
+                            v.queue_key(Key::Delete, window, cx);
+                        }
                     }
                 }
             }))

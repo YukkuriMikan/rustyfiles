@@ -7315,7 +7315,7 @@ impl FolderView {
     /// gone: the next file of the list, else the one before it, else none (`Some(None)`). `None`: not this list's to delete.
     /// Items are told apart by their full path: search results can hold several files of one name.
     pub(crate) fn look_delete_next(&self, shown: &std::path::Path) -> Option<Option<PathBuf>> {
-        if !matches!(self.location(), Location::Path(_) | Location::Search { .. }) || self.renaming.is_some() || self.picking {
+        if !(matches!(self.location(), Location::Path(_)) || self.is_search()) || self.renaming.is_some() || self.picking {
             return None;
         }
         let ei = self.preview_entry()?;
@@ -7327,6 +7327,30 @@ impl FolderView {
         let rows: Vec<(Option<PathBuf>, bool)> =
             self.visible.iter().map(|&x| (self.path_of(x), self.entries[x as usize].is_dir())).collect();
         look_delete_plan(&rows, at, shown)
+    }
+
+    // A directory notification may arrive after the next key. In particular, deleting
+    // the last two files quickly must not offer the first deleted file as a predecessor.
+    pub(crate) fn forget_preview_file(&mut self, path: &Path, cx: &mut Context<Self>) {
+        // When the tag store drops this assignment, its observer must not reload the
+        // entire list and clear the new selection (issue 1722).
+        if matches!(self.location(), Location::Tag(_)) {
+            self.tag_paths.retain(|p| p != path);
+        }
+        if matches!(self.location(), Location::Path(_)) {
+            if let Some(row) = self.preview_row(path) {
+                let name = self.entry(self.visible[row]).name.to_string();
+                self.apply_patch(vec![(name, None)], cx);
+            }
+        } else if self.is_search() && self.parents.len() == self.entries.len()
+            && let Some(row) = self.preview_row(path)
+        {
+            let index = self.visible[row] as usize;
+            let mut entries = self.entries.as_ref().clone();
+            entries.remove(index);
+            self.parents.remove(index);
+            self.swap_in(entries, None, None, None, cx);
+        }
     }
 
     /// The file DirectLook shows after a delete from it: the list's cursor goes there as DirectLook's arrows take it (`None`: the

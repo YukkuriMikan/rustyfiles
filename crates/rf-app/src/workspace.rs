@@ -2124,12 +2124,19 @@ fn look_owner_index(showing: Option<&std::path::Path>, targets: &[Option<PathBuf
 
 /// DirectLook asked for the next or the previous item (an arrow key in its window): the list it shows the picture of moves its
 /// selection by one and DirectLook is sent the item now selected. Only while DirectLook was opened from our list.
-fn step_quick_look(arrow: crate::look::ipc::Arrow, cx: &mut App) {
+fn step_quick_look(arrow: crate::look::ipc::Arrow, from: Option<&Path>, cx: &mut App) -> Option<PathBuf> {
     if !crate::folder_view::QUICK_LOOK_OPEN.load(std::sync::atomic::Ordering::Relaxed) {
-        return;
+        return None;
     }
     let showing = LOOK_FOLLOWED.lock().unwrap().clone();
-    let Some((handle, view)) = look_owner(showing.as_deref(), cx) else { return };
+    let (handle, view) = look_owner(showing.as_deref(), cx)?;
+    let tab = view.read(cx);
+    if tab.deleting_preview.upgrade().is_some() { return None; }
+    // Only an exact match can authorize the next buffered key. Preserve ordinary
+    // navigation for previews of extracted or downloaded copies (issue 6176).
+    let linked = from.is_some_and(|p| showing.as_deref() == Some(p)
+        && tab.preview_target().is_some_and(|(shown, _)| shown == p)
+        && (matches!(tab.location(), Location::Home | Location::Path(_)) || tab.is_search()));
     let done = handle
         .update(cx, |_, _, cx| {
             // (over the files whose type DirectLook does not preview: landing on one would close the preview, issue 6176)
@@ -2153,8 +2160,12 @@ fn step_quick_look(arrow: crate::look::ipc::Arrow, cx: &mut App) {
         .ok();
     if let Some((path, e)) = done.flatten() {
         *LOOK_FOLLOWED.lock().unwrap() = Some(path.clone());
+        if linked && crate::archive_view::split_inside(&path).is_none() {
+            return Some(path);
+        }
         crate::archive_view::look_send(path, e.size, true);
     }
+    None
 }
 
 // Delete must never fall back to the newest window, or to the path supplied over IPC.
@@ -2225,7 +2236,8 @@ fn preview_delete_completion(
 ) -> crate::status_center::OnDone {
     use crate::look::ipc::Msg;
     use std::sync::atomic::Ordering;
-    let successor = if paths.len() == 1 && !matches!(v.location(), Location::Home) {
+    let single_file = paths.len() == 1 && !matches!(v.location(), Location::Home);
+    let successor = if single_file {
         v.look_delete_next(&path).flatten()
     } else {
         v.preview_successor(row, paths)
@@ -2247,7 +2259,12 @@ fn preview_delete_completion(
         {
             return;
         }
-        let next = successor.and_then(|p| owner.update(cx, |v, cx| v.select_preview_successor(p, cx)));
+        let next = owner.update(cx, |v, cx| {
+            if single_file {
+                v.forget_preview_file(&request, cx);
+            }
+            successor.and_then(|p| v.select_preview_successor(p, cx))
+        });
         *LOOK_FOLLOWED.lock().unwrap() = next.clone();
         reply.message = Some(if next.is_some() {
             Msg::AfterDelete((*request).clone(), next)
@@ -2875,7 +2892,12 @@ fn route_ipc_step(msg: String, cx: &mut App) -> RouteStep {
             return RouteStep::Done(true);
         }
         Some(crate::look::ipc::ToApp::Step(arrow)) => {
-            step_quick_look(arrow, cx);
+            step_quick_look(arrow, None, cx);
+            return RouteStep::Done(true);
+        }
+        Some(crate::look::ipc::ToApp::StepFrom(id, arrow, from)) => {
+            let next = step_quick_look(arrow, Some(&from), cx);
+            crate::look::ipc::send(crate::look::ipc::Msg::Stepped(id, next), false);
             return RouteStep::Done(true);
         }
         Some(crate::look::ipc::ToApp::Delete(shown, permanently)) => {
