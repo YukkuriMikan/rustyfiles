@@ -11,6 +11,7 @@ use rf_ui::{Icon, IconName as L, tokens::{icon, scroll, toolbar}};
 use rf_ui::input::{InputEvent, InputState};
 use gpui::*;
 use rf_core::{Location, format};
+use rf_core::tags::TagDrop;
 use rf_ui::{FluentBuilder as _, h_flex, v_flex};
 
 use crate::actions::*;
@@ -89,6 +90,50 @@ impl Render for PinDrag {
             .text_color(p.text)
             .shadow_md()
             .child(self.title.clone())
+    }
+}
+
+// Tag drags stay internal. In particular they must never become file drops.
+#[derive(Clone)]
+struct TagDrag {
+    id: u32,
+    title: SharedString,
+    target: std::cell::Cell<Option<TagDrop>>,
+}
+
+impl Render for TagDrag {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let p = Palette::for_window(window);
+        h_flex().gap_2().px_3().py_1p5().rounded(theme::RADIUS).bg(p.card_bg).shadow_md()
+            .text_sm().text_color(p.text).child(Icon::new(L::Tag).size(icon::SM)).child(self.title.clone())
+    }
+}
+
+impl TagDrag {
+    fn over(&self, id: u32, bounds: Bounds<Pixels>, pos: Point<Pixels>, cx: &App) {
+        if !bounds.contains(&pos) { return; }
+        let store = &cx.global::<crate::tags::Tags>().0;
+        let mut ancestor = Some(id);
+        while let Some(tag) = ancestor {
+            if self.id == tag { return self.target.set(None); }
+            ancestor = store.parent(tag);
+        }
+        let y = pos.y - bounds.origin.y;
+        let h = bounds.size.height;
+        self.target.set(Some(if y < h * 0.25 {
+            TagDrop::Before(id)
+        } else if y >= h * 0.75 {
+            TagDrop::After(id)
+        } else {
+            TagDrop::Into(id)
+        }));
+    }
+
+    fn target_for(&self, row: u32) -> Option<TagDrop> {
+        self.target.get().filter(|zone| match *zone {
+            TagDrop::Before(id) | TagDrop::After(id) | TagDrop::Into(id) => row == id,
+            TagDrop::Root => false,
+        })
     }
 }
 
@@ -12092,7 +12137,12 @@ impl Workspace {
                 .child(Icon::new(L::Plus).size(icon::SM).text_color(p.text_secondary))
                 .on_click(|_, w, cx| editor::create(None, &[], w, cx));
             col = col.child(
-                h_flex().flex_shrink_0().items_center()
+                h_flex().id("sb-tags-root").flex_shrink_0().items_center()
+                    .drag_over::<TagDrag>(move |s, _, _, _| s.bg(drop_bg).border_b_2().border_color(drop_border))
+                    .on_drop(|drag: &TagDrag, _, cx| {
+                        cx.stop_propagation();
+                        editor::move_tag(drag.id, TagDrop::Root, cx);
+                    })
                     .when(!rail, |d| d.child(div().flex_1().min_w_0().child(heading)))
                     .when(rail, |d| d.justify_center())
                     .child(add),
@@ -12116,6 +12166,20 @@ impl Workspace {
                     );
                     col = col.child(
                         h_flex().id(("sb-tag-zone", id as usize)).flex_shrink_0().items_center().rounded(theme::RADIUS_SM)
+                            .on_drag(TagDrag { id, title: label.clone().into(), target: Default::default() }, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                            .on_drag_move::<TagDrag>(move |ev, _, cx| ev.drag(cx).over(id, ev.bounds, ev.event.position, cx))
+                            .drag_over::<TagDrag>(move |s, drag, _, _| match drag.target_for(id) {
+                                Some(TagDrop::Before(_)) => s.border_t_2().border_color(drop_border),
+                                Some(TagDrop::After(_)) => s.border_b_2().border_color(drop_border),
+                                Some(TagDrop::Into(_)) => s.bg(drop_bg).border_1().border_color(drop_border),
+                                _ => s,
+                            })
+                            .on_drop(move |drag: &TagDrag, _, cx| {
+                                cx.stop_propagation();
+                                if let Some(target) = drag.target_for(id) {
+                                    editor::move_tag(drag.id, target, cx);
+                                }
+                            })
                             .when(!rail, |d| {
                                 d.pl(px(14. * depth.min(6) as f32)).child(
                                     div().id(("sb-tag-fold", id as usize)).size(px(18.)).flex_shrink_0()

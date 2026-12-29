@@ -47,13 +47,29 @@ fn from_input_method(composing: bool, text: &str) -> bool {
     !text.is_empty() && !text.chars().any(char::is_control) && (composing || text.chars().any(wide))
 }
 
+// An uncomposed Japanese full-width Space can arrive as text alone (issue 4662).
+// A space in a name, or Space used to convert a composition, belongs to the IME.
+fn preview_character(text: &str, composing: bool, typing: bool) -> bool {
+    text == "\u{3000}" && !composing && !typing
+}
+
 impl FolderView {
+    fn input_method_keyboard(cx: &App) -> bool {
+        // Windows can expose the physical keyboard's KLID even with a Japanese
+        // IME in the foreground. The input language is in the thread's HKL.
+        #[cfg(windows)]
+        if rf_win::inputlang::thread_language() & 0x3ff == 0x11 {
+            return true;
+        }
+        writes_with_input_method(cx.keyboard_layout().id())
+    }
+
     /// Whether an input method may write in the list now: where typed letters look for a name.
     fn takes_input_method(&self, cx: &App) -> bool {
         self.renaming.is_none()
             && !matches!(self.location(), Location::Settings | Location::DiskUsage(_) | Location::Downloads | Location::WhatsNew | Location::RecycleBin)
             && crate::keymap_editor::capturing(cx).is_none()
-            && writes_with_input_method(cx.keyboard_layout().id())
+            && Self::input_method_keyboard(cx)
     }
 
     /// Over the list while it has the keyboard: what takes the input method's text, and the letters being composed.
@@ -108,13 +124,20 @@ impl EntityInputHandler for FolderView {
     }
 
     /// The chosen text, or the end of a composition with nothing chosen (Escape).
-    fn replace_text_in_range(&mut self, _: Option<Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
+    fn replace_text_in_range(&mut self, _: Option<Range<usize>>, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let composition = std::mem::take(&mut self.composition);
         if composition.is_open() {
             cx.notify();
         }
         if from_input_method(composition.is_open(), text) {
             let now = Instant::now();
+            let typing = !self.typeahead.0.is_empty() && now.duration_since(self.typeahead.1) <= TYPEAHEAD_PAUSE;
+            if preview_character(text, composition.is_open(), typing)
+                && self.focus.is_focused(window) && self.renaming.is_none() && !self.tc_on
+                && (self.space_hold.is_some() || self.preview_space(None, cx))
+            {
+                return;
+            }
             if composition.goes_on {
                 self.typeahead.1 = now;
             }
@@ -167,6 +190,18 @@ mod tests {
     fn a_key_the_list_has_handled_does_not_count_again() {
         for typed in ["p", "P", "ş", "é", " ", "\r", "\u{8}", ""] {
             assert!(!from_input_method(false, typed), "{typed:?}");
+        }
+    }
+
+    #[test]
+    fn only_an_isolated_full_width_space_previews() {
+        use super::preview_character;
+        assert!(from_input_method(false, "\u{3000}"));
+        assert!(preview_character("\u{3000}", false, false));
+        assert!(!preview_character("\u{3000}", true, false));
+        assert!(!preview_character("\u{3000}", false, true));
+        for text in [" ", "", "A\u{3000}B", "\u{3000}\u{3000}"] {
+            assert!(!preview_character(text, false, false));
         }
     }
 

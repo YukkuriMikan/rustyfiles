@@ -1986,6 +1986,12 @@ fn selected_picture_row(visible: &[u32], selected: &HashSet<u32>, entries: &[Ent
     })
 }
 
+// Select All and a marquee can preview an image without putting the cursor on it.
+// Resolve it identically for display and Delete, then still verify the requested full path.
+fn preview_entry_index(cursor: Option<u32>, visible: &[u32], selected: &HashSet<u32>, entries: &[Entry]) -> Option<u32> {
+    cursor.or_else(|| selected_picture_row(visible, selected, entries).map(|row| visible[row]))
+}
+
 /// Selects `visible[from..=to]` (either way round) in place of everything else, and gives back the index the keyboard is left on.
 fn select_between(selected: &mut HashSet<u32>, visible: &[u32], from: usize, to: usize) -> usize {
     selected.clear();
@@ -7300,7 +7306,11 @@ impl FolderView {
         }
     }
 
-    /// For Delete in DirectLook (`workspace::delete_from_quick_look`): when `shown` is the file under the cursor of this list, a
+    fn preview_entry(&self) -> Option<u32> {
+        preview_entry_index(self.cursor_entry(), &self.visible, &self.selected, &self.entries)
+    }
+
+    /// For Delete in DirectLook (`workspace::delete_from_quick_look`): when `shown` is the previewed file of this list, a
     /// file of a disk folder or of search results (not inside an archive, on a server or on a phone), the file to show once it is
     /// gone: the next file of the list, else the one before it, else none (`Some(None)`). `None`: not this list's to delete.
     /// Items are told apart by their full path: search results can hold several files of one name.
@@ -7308,7 +7318,7 @@ impl FolderView {
         if !matches!(self.location(), Location::Path(_) | Location::Search { .. }) || self.renaming.is_some() || self.picking {
             return None;
         }
-        let ei = self.cursor_entry()?;
+        let ei = self.preview_entry()?;
         let at = self.visible.iter().position(|&x| x == ei)?;
         let path = self.path_of(ei)?;
         if rf_win::ftp::is_remote(&path) || crate::archive_view::split_inside(&path).is_some() {
@@ -9955,6 +9965,15 @@ impl FolderView {
         }
     }
 
+    // A committed IME character has no corresponding Space key-up for hold-to-preview.
+    fn preview_space(&mut self, pressed: Option<Instant>, cx: &mut Context<Self>) -> bool {
+        let open = QUICK_LOOK_OPEN.load(Ordering::Relaxed);
+        if !open && !self.can_preview() { return false; }
+        self.space_hold = pressed.filter(|_| !open);
+        cx.emit(FolderEvent::QuickLook);
+        true
+    }
+
     /// Explorer-style type-ahead: typing selects the next item whose name starts with the typed text.
     fn on_typeahead(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
         let m = &ev.keystroke.modifiers;
@@ -10015,10 +10034,7 @@ impl FolderView {
                     cx.stop_propagation();
                     return;
                 }
-                // Home keeps its selection in home_selected and has no folder cursor (issue 3024): ask what the preview would show instead.
-                if self.can_preview() || QUICK_LOOK_OPEN.load(Ordering::Relaxed) {
-                    self.space_hold = (!QUICK_LOOK_OPEN.load(Ordering::Relaxed)).then_some(now);
-                    cx.emit(FolderEvent::QuickLook);
+                if self.preview_space(Some(now), cx) {
                     cx.stop_propagation();
                 }
                 return;
@@ -10646,10 +10662,7 @@ impl FolderView {
             let name = path.file_name()?.to_string_lossy().into_owned();
             return Some((path, Entry::new(&name, rf_core::EntryKind::File, 0, 0, 0, 0)));
         }
-        let ei = self.cursor_entry().or_else(|| {
-            let row = selected_picture_row(&self.visible, &self.selected, &self.entries)?;
-            self.visible.get(row).copied()
-        })?;
+        let ei = self.preview_entry()?;
         let e = self.entries.get(ei as usize)?;
         // (a rename that has landed on the disk but not yet in the listing: the row already shows
         // the new name, so the pane carries it too instead of Entry.name's old one — issue 3526)
@@ -19464,6 +19477,22 @@ fn within<T: Send + 'static>(limit: Duration, f: impl FnOnce() -> T + Send + 'st
 mod selected_picture_tests {
     use super::selected_picture_row;
     use rf_core::{Entry, EntryKind};
+
+    #[test]
+    fn directlook_delete_resolves_a_cursorless_selection_to_the_previewed_entry() {
+        use super::{look_delete_plan, preview_entry_index};
+        use std::path::PathBuf;
+        let names = ["last.jpg", "note.txt", "first.png"];
+        let entries = names.map(|name| Entry::new(name, EntryKind::File, 1, 1, 1, 0));
+        let visible = [1, 2, 0];
+        let selected = visible.into_iter().collect();
+        let entry = |cursor| preview_entry_index(cursor, &visible, &selected, &entries);
+        assert_eq!(entry(Some(0)), Some(0));
+        let at = visible.iter().position(|&i| Some(i) == entry(None)).unwrap();
+        let rows = visible.map(|i| (Some(PathBuf::from(names[i as usize])), false));
+        assert_eq!(look_delete_plan(&rows, at, "first.png".as_ref()), Some(Some("last.jpg".into())));
+        assert_eq!(look_delete_plan(&rows, at, "last.jpg".as_ref()), None);
+    }
 
     #[test]
     fn directlook_steps_from_the_displayed_row_even_in_reverse_order() {

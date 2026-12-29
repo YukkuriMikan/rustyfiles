@@ -26,6 +26,14 @@ fn reveal(parent: Option<u32>, cx: &mut App) {
     }
 }
 
+pub fn move_tag(id: u32, target: rf_core::tags::TagDrop, cx: &mut App) {
+    let mut moved = false;
+    update(cx, |store| moved = store.move_tag(id, target));
+    if moved {
+        reveal(cx.global::<Tags>().0.parent(id), cx);
+    }
+}
+
 pub fn create(parent: Option<u32>, paths: &[PathBuf], window: &mut Window, cx: &mut App) {
     name_dialog(None, parent, paths.to_vec(), window, cx);
 }

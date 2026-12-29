@@ -566,6 +566,13 @@ pub fn toggle_foreground_ime() -> bool {
     opened && (conv_after == conv || ime_ask(hwnd, IMC_SETCONVERSIONMODE, conv_after as isize).is_some())
 }
 
+/// The language of input messages for this thread. An IME can use a different
+/// physical keyboard layout (e.g. Japanese input with a US keyboard).
+pub fn thread_language() -> u16 {
+    // SAFETY: zero queries the calling thread and the returned layout is borrowed.
+    lang_id(unsafe { GetKeyboardLayout(0) }.0 as isize)
+}
+
 /// The language part of a layout handle (its low word).
 pub fn lang_id(layout: isize) -> u16 {
     (layout as usize & 0xFFFF) as u16

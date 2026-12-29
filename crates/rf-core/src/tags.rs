@@ -20,6 +20,15 @@ pub struct Tagged {
     pub tags: Vec<u32>,
 }
 
+/// Stable IDs let a drop survive changes to the visible (possibly folded) tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TagDrop {
+    Before(u32),
+    After(u32),
+    Into(u32),
+    Root,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TagStore {
@@ -136,6 +145,26 @@ impl TagStore {
         } else {
             self.parents.remove(&id);
         }
+        true
+    }
+
+    /// The order of definitions already determines sibling order. Move only the
+    /// source definition so its subtree and all file assignments keep their IDs.
+    pub fn move_tag(&mut self, id: u32, target: TagDrop) -> bool {
+        let Some(from) = self.defs.iter().position(|d| d.id == id) else { return false };
+        let (parent, slot) = match target {
+            TagDrop::Root => (None, self.defs.len()),
+            TagDrop::Into(p) => (Some(p), self.defs.len()),
+            TagDrop::Before(other) | TagDrop::After(other) => {
+                if other == id { return false; }
+                let Some(index) = self.defs.iter().position(|d| d.id == other) else { return false };
+                (self.parent(other), index + usize::from(matches!(target, TagDrop::After(_))))
+            }
+        };
+        // Validate the entire ancestry before changing either the order or the links.
+        if !self.set_parent(id, parent) { return false; }
+        let item = self.defs.remove(from);
+        self.defs.insert(slot - usize::from(from < slot), item);
         true
     }
 
@@ -513,6 +542,35 @@ pub fn moved_to(tagged: &[PathBuf], pairs: &[(PathBuf, PathBuf)]) -> Vec<(PathBu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drag_reorders_siblings_and_moves_whole_groups_across_levels() {
+        use TagDrop::*;
+        let mut t = TagStore::default();
+        t.defs.clear();
+        let (a, b, c, d) = (t.add("a", 0), t.add("b", 1), t.add("c", 2), t.add("d", 3));
+        let file = PathBuf::from("example.png");
+        t.assign(std::slice::from_ref(&file), b);
+        let rows = |s: &TagStore| s.tree().into_iter().map(|(d, depth, _)| (d.id, depth)).collect::<Vec<_>>();
+        assert!(t.move_tag(a, After(c)));
+        assert_eq!(rows(&t), [(b, 0), (c, 0), (a, 0), (d, 0)]);
+        assert!(t.move_tag(d, Before(b)));
+        assert!(t.move_tag(b, Into(c)));
+        assert!(t.move_tag(a, Before(b)));
+        assert!(t.move_tag(c, Into(d)));
+        let nested = [(d, 0), (c, 1), (a, 2), (b, 2)];
+        assert_eq!(rows(&t), nested);
+        for target in [Into(d), After(d), Before(b), Into(b), Before(9999), Into(9999)] {
+            assert!(!t.move_tag(d, target));
+            assert_eq!(rows(&t), nested);
+        }
+        assert!(!t.move_tag(9999, Root));
+        assert!(t.move_tag(c, Root));
+        assert!(t.move_tag(a, After(b)));
+        let restored: TagStore = serde_json::from_slice(&serde_json::to_vec(&t).unwrap()).unwrap();
+        assert_eq!(rows(&restored), [(d, 0), (c, 0), (b, 1), (a, 1)]);
+        assert_eq!(restored.tags_of(&file), &[b]);
+    }
 
     #[test]
     fn tags_can_move_between_groups_without_changing_assignments() {
