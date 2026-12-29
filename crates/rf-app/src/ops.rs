@@ -1225,7 +1225,12 @@ impl FolderView {
             (rf_core::Location::DiskUsage(_), Some(dv)) => dv.read(cx).selected_paths(),
             _ => self.selection_paths(),
         };
-        self.delete_paths(paths, permanent, window, cx);
+        let after = if !permanent && self.focus.is_focused(window) {
+            crate::workspace::follow_list_delete(self, &paths, cx)
+        } else {
+            None
+        };
+        self.delete_paths_then(paths, permanent, after, window, cx);
     }
 
     /// Whether [`delete_paths`] asks before deleting these files from a disk folder (DirectLook's Delete brings the list's window
@@ -1240,6 +1245,14 @@ impl FolderView {
     /// Deletes `paths` the way the selection is deleted (the same question first, the same Status Center work). The sidebar's
     /// folder menu uses it for the folder it was opened on (issue 53).
     pub fn delete_paths(&mut self, paths: Vec<PathBuf>, permanent: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.delete_paths_then(paths, permanent, None, window, cx);
+    }
+
+    pub(crate) fn delete_paths_then(
+        &mut self, paths: Vec<PathBuf>, permanent: bool, after: Option<crate::status_center::OnDone>,
+        window: &mut Window, cx: &mut Context<Self>,
+    ) {
+        use crate::settings::DeletePref;
         if paths.is_empty() {
             return;
         }
@@ -1285,14 +1298,22 @@ impl FolderView {
         let device = paths.iter().any(|p| rf_win::fileops::device_named(p));
         let permanent = permanent || device || rf_win::localized::is_network(&paths[0]) || !cx.global::<crate::settings::Settings>().delete_to_bin;
         let ask = delete_asks(false, device, permanent, cx.global::<crate::settings::Settings>().confirm_delete, rf_win::recycle_settings::windows_asks_before_recycling);
-        // Total Commander's question (Settings → `tc_confirm_ops`) stands in for the app's own: the items listed, and where they go
-        if self.tc_on && cx.global::<crate::settings::Settings>().tc_confirm_ops {
-            let listed = paths.clone();
-            crate::tc_confirm::show_delete(&listed, permanent, move |cx| crate::status_center::delete(cx, paths.clone(), permanent), window, cx);
+        let tc = self.tc_on && cx.global::<crate::settings::Settings>().tc_confirm_ops;
+        if !ask && !tc {
+            crate::status_center::delete_then(cx, paths, permanent, crate::status_center::DeleteHistory::Record, after);
             return;
         }
-        if !ask {
-            crate::status_center::delete(cx, paths, permanent);
+        if after.is_some() {
+            window.activate_window();
+        }
+        // Keep the completion in the confirmation itself. Dismissing it drops the pending preview request.
+        let after = std::cell::RefCell::new(after);
+        let run = move |paths, cx: &mut App| {
+            crate::status_center::delete_then(cx, paths, permanent, crate::status_center::DeleteHistory::Record, after.take());
+        };
+        if tc {
+            let listed = paths.clone();
+            crate::tc_confirm::show_delete(&listed, permanent, move |cx| run(paths.clone(), cx), window, cx);
             return;
         }
         let what = if paths.len() == 1 {
@@ -1312,7 +1333,7 @@ impl FolderView {
             None,
             vec![
                 crate::prompt::Button::new(t!("Sil"), if permanent { crate::prompt::Kind::Danger } else { crate::prompt::Kind::Primary }, move |_, _, cx| {
-                    crate::status_center::delete(cx, paths.clone(), permanent);
+                    run(paths.clone(), cx);
                     Ok(())
                 }),
                 crate::prompt::Button::cancel(),

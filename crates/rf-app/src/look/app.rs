@@ -44,17 +44,6 @@ pub(crate) fn step(arrow: super::ipc::Arrow) {
     });
 }
 
-/// Delete (Shift+Delete: `permanently`) on the shown file: rustyfiles deletes it from the list the preview was opened from, asking
-/// its own question, and answers with `Msg::AfterDelete`. Nothing is deleted here: the list holds the file and knows the user's
-/// way of deleting (the Recycle Bin, Total Commander's question). The window that asks may come in front of this one, so this
-/// process lets it take the foreground.
-pub(crate) fn delete(path: std::path::PathBuf, permanently: bool) {
-    rf_win::look::win::allow_any_foreground();
-    std::thread::spawn(move || {
-        let _ = rf_win::single_instance::send_to(&rf_win::single_instance::instance_name(), &ToApp::Delete(path, permanently).encode());
-    });
-}
-
 /// Ayarlar sayfasını rustyfiles'ta açar (çalışmıyorsa başlatır).
 fn open_settings() {
     std::thread::spawn(|| {
@@ -166,9 +155,18 @@ fn handle(msg: Msg, cx: &mut App) {
                 }
             });
         }
+        Msg::PrepareDelete(path) => {
+            LookManager::with_active(cx, |v, _, _| v.prepare_delete(&path, false));
+        }
+        Msg::AfterDelete(path, next) => {
+            LookManager::with_active(cx, |v, window, cx| v.finish_delete(&path, next, window, cx));
+        }
+        Msg::CloseIfShowing(path) => {
+            if LookManager::with_active(cx, |v, _, _| v.deleting(&path)) == Some(true) {
+                LookManager::close(cx);
+            }
+        }
         Msg::Close => LookManager::close(cx),
-        Msg::AfterDelete(Some(p)) if super::system::allowed(&p, cx) => LookManager::show_after_delete(p, cx),
-        Msg::AfterDelete(_) => LookManager::close(cx),
         Msg::Reload => {
             cx.set_global(LookSettings::load());
             look_for_f3d(cx);

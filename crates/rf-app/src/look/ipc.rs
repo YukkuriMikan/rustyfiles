@@ -33,6 +33,12 @@ pub enum Msg {
     Follow(PathBuf),
     /// Only seek if the preview is still displaying this file when the message arrives.
     SeekVideo(PathBuf, i8),
+    /// The file list owns this deletion. Only release the viewer and yield to its confirmation.
+    PrepareDelete(PathBuf),
+    /// Complete only the outstanding deletion of this path. No replacement means cancellation or failure.
+    AfterDelete(PathBuf, Option<PathBuf>),
+    /// Close the last preview without closing a newer one.
+    CloseIfShowing(PathBuf),
     /// Two files side by side (Space on two selected files): left, right.
     Compare(PathBuf, PathBuf),
     Close,
@@ -45,9 +51,6 @@ pub enum Msg {
     TrayAgain,
     /// The rustyfiles that started DirectLook has ended (see `app::watch_parent`).
     ParentGone,
-    /// The shown file was deleted with Delete in DirectLook (`ToApp::Delete`): show this one, the next file of the list, with the
-    /// keyboard (the list's window may have taken it for its question); `None`, no file is left, closes the preview.
-    AfterDelete(Option<PathBuf>),
 }
 
 impl Msg {
@@ -66,13 +69,15 @@ impl Msg {
             Msg::SeekVideo(p, by) => format!("{PREFIX}seek-video|{by}|{}", p.display()),
             // (U+001F, which no Windows path holds, parts the two)
             Msg::Compare(a, b) => format!("{PREFIX}compare|{}{PAIR}{}", a.display(), b.display()),
+            Msg::PrepareDelete(p) => format!("{PREFIX}prepare-delete|{}", p.display()),
+            Msg::AfterDelete(p, next) => format!("{PREFIX}after-delete|{}{PAIR}{}", p.display(), next.as_deref().map(|p| p.to_string_lossy()).unwrap_or_default()),
+            Msg::CloseIfShowing(p) => format!("{PREFIX}close-if|{}", p.display()),
             Msg::Close => format!("{PREFIX}close"),
             Msg::Reload => format!("{PREFIX}reload"),
             Msg::Quit => format!("{PREFIX}quit"),
             Msg::Wake => String::new(),
             Msg::TrayAgain => format!("{PREFIX}tray"),
             Msg::ParentGone => format!("{PREFIX}parent-gone"),
-            Msg::AfterDelete(p) => format!("{PREFIX}after-delete|{}", p.as_ref().map(|p| p.display().to_string()).unwrap_or_default()),
         }
     }
 
@@ -109,12 +114,18 @@ impl Msg {
                 let (a, b) = arg.split_once(PAIR)?;
                 Msg::Compare(PathBuf::from(a), PathBuf::from(b))
             }
+            "prepare-delete" if !arg.is_empty() => Msg::PrepareDelete(PathBuf::from(arg)),
+            "after-delete" => {
+                let (old, next) = arg.split_once(PAIR)?;
+                if old.is_empty() || next.contains(PAIR) { return None; }
+                Msg::AfterDelete(old.into(), (!next.is_empty()).then(|| next.into()))
+            }
+            "close-if" if !arg.is_empty() => Msg::CloseIfShowing(PathBuf::from(arg)),
             "close" => Msg::Close,
             "reload" => Msg::Reload,
             "quit" => Msg::Quit,
             "tray" => Msg::TrayAgain,
             "parent-gone" => Msg::ParentGone,
-            "after-delete" => Msg::AfterDelete((!arg.is_empty()).then(|| PathBuf::from(arg))),
             _ => return None,
         })
     }
@@ -174,7 +185,7 @@ impl ToApp {
         if let Some((verb, path)) = rest.split_once('|') {
             // (a message without a path deletes nothing)
             return match verb {
-                _ if path.is_empty() => None,
+                _ if path.is_empty() || path.contains(['\r', '\n', '\0']) => None,
                 "delete" => Some(ToApp::Delete(PathBuf::from(path), false)),
                 "delete-permanently" => Some(ToApp::Delete(PathBuf::from(path), true)),
                 _ => None,
@@ -272,6 +283,10 @@ mod tests {
             Msg::Follow(p.clone()),
             Msg::SeekVideo(p.clone(), -60),
             Msg::SeekVideo(p.clone(), 1),
+            Msg::PrepareDelete(p.clone()),
+            Msg::AfterDelete(p.clone(), None),
+            Msg::AfterDelete(p.clone(), Some(PathBuf::from(r"Z:\次の写真.png"))),
+            Msg::CloseIfShowing(p.clone()),
             Msg::Compare(p.clone(), PathBuf::from(r"D:\yedek\ş|x.mp4")),
             Msg::Close,
             Msg::Reload,
@@ -279,8 +294,6 @@ mod tests {
             Msg::Wake,
             Msg::TrayAgain,
             Msg::ParentGone,
-            Msg::AfterDelete(Some(p.clone())),
-            Msg::AfterDelete(None),
         ] {
             assert_eq!(Msg::decode(&m.encode()), Some(m.clone()), "{m:?}");
         }
@@ -302,6 +315,15 @@ mod tests {
             assert_eq!(msg.encode(), format!("{}{wire}", super::TO_APP_PREFIX));
             assert_eq!(ToApp::decode(&msg.encode()), Some(ToApp::Step(arrow)));
         }
+    }
+
+    #[test]
+    fn file_list_can_only_request_preview_preparation() {
+        let path = PathBuf::from(r"D:\files\picture.png");
+        let prepare = Msg::PrepareDelete(path.clone()).encode();
+        assert_eq!(ToApp::decode(&prepare), None);
+        assert_eq!(Msg::decode(&ToApp::Delete(path, false).encode()), None);
+        assert_eq!(Msg::decode(&format!("{}delete-if|file", super::PREFIX)), None);
     }
 
     #[test]

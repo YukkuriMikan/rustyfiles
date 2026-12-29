@@ -2642,17 +2642,21 @@ pub(crate) enum DeleteHistory {
 }
 
 pub(crate) fn delete_ex(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent: bool, history: DeleteHistory) {
+    delete_then(cx, paths, permanent, history, None);
+}
+
+pub(crate) fn delete_then(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent: bool, history: DeleteHistory, after: Option<OnDone>) {
     if has_root(&paths) {
         return root_notice(cx);
     }
     // first nothing of ours may hold a folder under these (issue 1236): after the update that asked for the delete, as it updates
     // every window
     cx.defer(move |cx| {
-        delete_now(cx, paths, permanent, history);
+        delete_now(cx, paths, permanent, history, after);
     });
 }
 
-fn delete_now(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent: bool, history: DeleteHistory) {
+fn delete_now(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent: bool, history: DeleteHistory, after: Option<OnDone>) {
     let ready = crate::workspace::release_paths(&paths, cx);
     let record = matches!(history, DeleteHistory::Record);
     // a pinned folder that is deleted leaves the sidebar (its question was answered before this)
@@ -2671,8 +2675,11 @@ fn delete_now(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent: bool, his
     let listed = paths.clone();
     let deleted = paths.clone();
     let (reread, noted) = reread_after();
-    let on_done: OnDone = Box::new(move |_, cx: &mut App| {
+    let on_done: OnDone = Box::new(move |ok, cx: &mut App| {
         reread(cx);
+        if let Some(after) = after {
+            after(ok, cx);
+        }
         crate::disk_usage::forget_deleted(cx, deleted.clone());
         // what was deleted leaves the tags and Home's recent list (only what is really gone: a part that failed stays)
         crate::workspace::forget_deleted_recent(cx, deleted.clone());

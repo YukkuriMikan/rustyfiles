@@ -2146,6 +2146,18 @@ pub fn main() {
         rf_win::handover::serve(move |m, ack| {
             let _ = launch_tx.unbounded_send((m, ack));
         });
+    } else if multi && !elevated_one_shot && !bar_preview && !dock && !snip_only && !quick_search && pick.is_none()
+        && std::env::var("RUSTYFILES_INSTANCE").is_ok_and(|name| {
+            !name.is_empty() && std::env::var("RUSTYFILES_LOOK_INSTANCE").as_deref() == Ok(name.as_str())
+        })
+    {
+        // Explicitly paired isolated copies need DirectLook callbacks, but must not intercept launches.
+        let tx = ipc_tx.clone();
+        rf_win::single_instance::serve(move |msg| {
+            if look::ipc::ToApp::decode(&msg).is_some() {
+                let _ = tx.unbounded_send(msg);
+            }
+        });
     }
     #[cfg(target_os = "linux")]
     if (!multi || std::env::var_os("RUSTYFILES_DBUS_FILEMANAGER1").is_some())

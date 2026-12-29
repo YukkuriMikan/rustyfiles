@@ -1037,6 +1037,7 @@ pub struct Workspace {
     /// The open project's name being typed in the sidebar.
     project_naming: Option<projects_view::ProjectNaming>,
     parent_backspace: ParentBackspace,
+    list_delete_down: bool,
     sidebar_open: bool,
     sidebar_w: f32,
     sidebar_width_explorer_mode: bool,
@@ -2111,66 +2112,138 @@ fn step_quick_look(arrow: crate::look::ipc::Arrow, cx: &mut App) {
     }
 }
 
-/// Delete in DirectLook (`ToApp::Delete`): the file it shows, when that is still the item under the cursor of the list it was opened
-/// from, is deleted the way that list's Delete deletes it (the same question first, Total Commander's with its keys, the Recycle
-/// Bin). The list's window comes forward only when it asks. Once the file is gone the list's cursor goes to the next file (the one
-/// before it after the last) and DirectLook shows that, or closes when no file is left. A file inside an archive, on a server or on a
-/// phone is not deleted from the preview: nothing happens.
-fn delete_from_quick_look(shown: PathBuf, permanently: bool, cx: &mut App) {
+// Delete must never fall back to the newest window, or to the path supplied over IPC.
+// The item may have changed between the key press and the main UI receiving it.
+fn look_delete_target(
+    request: &Path, followed: Option<&Path>, current: Option<&Path>, selected: impl FnOnce() -> Vec<PathBuf>,
+) -> Option<PathBuf> {
+    if followed != Some(request) || current != Some(request) {
+        return None;
+    }
+    selected().into_iter().find(|p| p == request)
+}
+
+// Dismissing a confirmation (including Escape), rejecting a stale request and failing the
+// operation all return the existing preview to its normal state without changing its file.
+struct LookDeleteReply {
+    message: Option<crate::look::ipc::Msg>,
+    queued: Option<futures::channel::oneshot::Sender<crate::look::ipc::Msg>>,
+}
+
+impl LookDeleteReply {
+    fn new(path: &Path) -> Self {
+        Self { message: Some(crate::look::ipc::Msg::AfterDelete(path.to_owned(), None)), queued: None }
+    }
+}
+
+impl Drop for LookDeleteReply {
+    fn drop(&mut self) {
+        if let Some(message) = self.message.take() {
+            if let Some(tx) = self.queued.take() {
+                let _ = tx.send(message);
+            } else {
+                crate::look::ipc::send(message, false);
+            }
+        }
+    }
+}
+
+// The list already resolved its full selection. DirectLook can release a video and follow
+// the result, but cannot replace the list's targets with its own or issue another delete.
+pub(crate) fn follow_list_delete(v: &mut FolderView, paths: &[PathBuf], cx: &mut Context<FolderView>) -> Option<crate::status_center::OnDone> {
+    use crate::look::ipc::{Msg, app_name};
+    if !crate::folder_view::QUICK_LOOK_OPEN.load(std::sync::atomic::Ordering::Relaxed) || v.deleting_preview.upgrade().is_some() {
+        return None;
+    }
+    let path = LOOK_FOLLOWED.lock().unwrap().clone()?;
+    if !paths.contains(&path) || v.preview_target()?.0 != path {
+        return None;
+    }
+    let row = v.preview_row(&path)?;
+    let mut reply = LookDeleteReply::new(&path);
+    let (tx, rx) = futures::channel::oneshot::channel::<Msg>();
+    reply.queued = Some(tx);
+    let prepare = Msg::PrepareDelete(path.clone());
+    // Serialize the two notifications even when the operation finishes immediately.
+    cx.background_spawn(async move {
+        let instance = app_name();
+        if rf_win::single_instance::send_to(&instance, &prepare.encode()) && let Ok(result) = rx.await {
+            let _ = rf_win::single_instance::send_to(&instance, &result.encode());
+        }
+    }).detach();
+    Some(preview_delete_completion(v, path, row, paths, reply, cx))
+}
+
+fn preview_delete_completion(
+    v: &mut FolderView, path: PathBuf, row: usize, paths: &[PathBuf],
+    mut reply: LookDeleteReply, cx: &mut Context<FolderView>,
+) -> crate::status_center::OnDone {
+    use crate::look::ipc::Msg;
     use std::sync::atomic::Ordering;
+    let successor = if paths.len() == 1 && !matches!(v.location(), Location::Home) {
+        v.look_delete_next(&path).flatten()
+    } else {
+        v.preview_successor(row, paths)
+    };
+    let location = v.location().clone();
+    let owner = cx.entity().downgrade();
+    let request = std::rc::Rc::new(path);
+    v.deleting_preview = std::rc::Rc::downgrade(&request);
+    Box::new(move |ok, cx| {
+        if !ok || !crate::folder_view::QUICK_LOOK_OPEN.load(Ordering::Relaxed)
+            || LOOK_FOLLOWED.lock().unwrap().as_ref() != Some(request.as_ref())
+        {
+            return;
+        }
+        let Some(owner) = owner.upgrade() else { return };
+        let v = owner.read(cx);
+        if v.location() != &location || v.renaming.is_some() || v.loading
+            || !v.deleting_preview.ptr_eq(&std::rc::Rc::downgrade(&request))
+        {
+            return;
+        }
+        let next = successor.and_then(|p| owner.update(cx, |v, cx| v.select_preview_successor(p, cx)));
+        *LOOK_FOLLOWED.lock().unwrap() = next.clone();
+        reply.message = Some(if next.is_some() {
+            Msg::AfterDelete((*request).clone(), next)
+        } else {
+            crate::folder_view::QUICK_LOOK_OPEN.store(false, Ordering::Relaxed);
+            Msg::CloseIfShowing((*request).clone())
+        });
+        drop(reply);
+    })
+}
+
+fn delete_from_quick_look(request: PathBuf, permanently: bool, cx: &mut App) {
+    use std::sync::atomic::Ordering;
+    let reply = LookDeleteReply::new(&request);
     if !crate::folder_view::QUICK_LOOK_OPEN.load(Ordering::Relaxed) {
         return;
     }
-    // (what DirectLook shows must be what the list sent it: an archive's member is shown from a copy, which is not deleted)
-    let Some(path) = LOOK_FOLLOWED.lock().unwrap().clone().filter(|f| crate::spring_load::same_path(f, &shown)) else {
-        log::info!("look delete: {} is not the file the list sent", shown.display());
-        return;
-    };
-    let Some((handle, view)) = look_owner(Some(&path), cx) else { return };
-    let Some(next) = view.read(cx).look_delete_next(&path) else {
-        log::info!("look delete: {} is not a file of a folder under the list's cursor", path.display());
-        return;
-    };
-    let asked = handle.update(cx, |_, window, cx| {
-        let asks = view.read(cx).delete_will_ask(std::slice::from_ref(&path), permanently, cx);
-        if asks {
-            window.activate_window();
+    let followed = LOOK_FOLLOWED.lock().unwrap().clone();
+    for (handle, ws) in open_workspaces(cx).into_iter().rev() {
+        let Some(ws) = ws.upgrade() else { continue };
+        let ws = ws.read(cx);
+        if ws.picker().is_some() || ws.dialog.is_some() || ws.bulk.is_some() || ws.dialog_keyboard.open {
+            continue;
         }
-        view.update(cx, |v, cx| v.delete_paths(vec![path.clone()], permanently, window, cx));
-    });
-    if asked.is_err() {
+        let view = ws.active_view();
+        let tab = view.read(cx);
+        if tab.loading || tab.renaming.is_some() || tab.deleting_preview.upgrade().is_some() {
+            continue;
+        }
+        let Some((path, _)) = tab.preview_target() else { continue };
+        if !matches!(tab.location(), Location::Home) && tab.look_delete_next(&request).is_none() { continue; }
+        let Some(target) = look_delete_target(&request, followed.as_deref(), Some(&path), || tab.selection_paths()) else { continue };
+        let _ = handle.update(cx, |_, window, cx| {
+            view.update(cx, |v, cx| {
+                let Some(row) = v.preview_row(&target) else { return };
+                let done = preview_delete_completion(v, request, row, std::slice::from_ref(&target), reply, cx);
+                v.delete_paths_then(vec![target], permanently, Some(done), window, cx);
+            });
+        });
         return;
     }
-    log::info!("look delete: {} (next {:?})", path.display(), next);
-    // The delete runs in the Status Center after a question that may be answered at any time or not at all: the file is looked for
-    // until it is gone, while DirectLook still shows it (moved on or closed: given up).
-    cx.spawn(async move |cx| {
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(600);
-        loop {
-            cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
-            let still = crate::folder_view::QUICK_LOOK_OPEN.load(Ordering::Relaxed)
-                && LOOK_FOLLOWED.lock().unwrap().as_deref().is_some_and(|f| crate::spring_load::same_path(f, &path));
-            if !still || std::time::Instant::now() > until {
-                return;
-            }
-            // (`exists` can wait on a slow disk: never on this thread)
-            let p = path.clone();
-            if !cx.background_executor().spawn(async move { p.exists() }).await {
-                break;
-            }
-        }
-        cx.update(|cx| {
-            let _ = handle.update(cx, |_, _, cx| view.update(cx, |v, cx| v.cursor_to_shown(next.as_deref(), cx)));
-            *LOOK_FOLLOWED.lock().unwrap() = next.clone();
-            if next.is_none() {
-                crate::folder_view::QUICK_LOOK_OPEN.store(false, Ordering::Relaxed);
-            }
-            // (this window may have the foreground now, after its question: DirectLook takes the keyboard back)
-            rf_win::look::win::allow_any_foreground();
-            crate::look::ipc::send(crate::look::ipc::Msg::AfterDelete(next), false);
-        });
-    })
-    .detach();
 }
 
 /// The list DirectLook's file came from: of every list that could be the one (each window's tabs, the tab in front first, and in a
@@ -3367,6 +3440,22 @@ impl Workspace {
                 return;
             }
             let key = &ev.keystroke;
+            if key.key == "delete" && !key.modifiers.modified() && !key.modifiers.shift {
+                // Leave the first press to the list's DeleteItems binding. Auto-repeat must not
+                // delete the survivor selected after the preview advances.
+                if let Some(ws) = ws.upgrade() {
+                    ws.update(cx, |this, cx| {
+                        let tab = this.active_tab().read(cx);
+                        if tab.focus.is_focused(window) && tab.renaming.is_none() {
+                            if this.list_delete_down || tab.deleting_preview.upgrade().is_some() {
+                                cx.stop_propagation();
+                            }
+                            this.list_delete_down = true;
+                        }
+                    });
+                }
+                return;
+            }
             let Some(by) = crate::look::viewers::video::seek_seconds(&key.key, &key.modifiers) else { return };
             let Some(ws) = ws.upgrade() else { return };
             let ws = ws.read(cx);
@@ -3600,6 +3689,7 @@ impl Workspace {
             if !window.is_window_active() {
                 // Key-up may be delivered to a different application after switching away.
                 this.parent_backspace.reset();
+                this.list_delete_down = false;
                 // (for the same reason; and Ctrl+Esc opens the Start menu, of which this window hears no more than this: issue 6412)
                 this.cancel_recent_walk(cx);
                 crate::sound_tiles::stop(cx);
@@ -3712,6 +3802,7 @@ impl Workspace {
             filter_input,
             project_naming: None,
             parent_backspace: ParentBackspace::default(),
+            list_delete_down: false,
             sidebar_open: prefs.sidebar_open,
             compact: None,
             sidebar_w: if prefs.windows_file_explorer_theme {
@@ -15495,8 +15586,12 @@ impl Render for Workspace {
         }
         // Hızlı Bakış penceresi uygulamadan açıldıysa odaktaki öğeyi izler (oklar burada çalışır)
         let look_open = crate::folder_view::QUICK_LOOK_OPEN.load(std::sync::atomic::Ordering::Relaxed);
+        // A watcher can remove the cursor before the delete callback has selected its successor.
         if look_open && window.is_window_active() {
-            if let Some((path, e)) = self.active_tab().read(cx).preview_target() {
+            let tab = self.active_tab().read(cx);
+            if let Some((path, e)) = tab.preview_target()
+                && tab.deleting_preview.upgrade().is_none_or(|old| tab.preview_row(&old).is_some())
+            {
                 let mut last = LOOK_FOLLOWED.lock().unwrap();
                 if last.as_ref() != Some(&path) {
                     *last = Some(path.clone());
@@ -15620,7 +15715,12 @@ impl Render for Workspace {
             .id("workspace")
             // Release at the workspace level so navigation, redraws and focus changes
             // between the filter and list do not lose the press state.
-            .capture_key_up(cx.listener(|this, ev: &KeyUpEvent, _, _| this.parent_backspace.release(&ev.keystroke)))
+            .capture_key_up(cx.listener(|this, ev: &KeyUpEvent, _, _| {
+                this.parent_backspace.release(&ev.keystroke);
+                if ev.keystroke.key == "delete" {
+                    this.list_delete_down = false;
+                }
+            }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, _| {
                 if let Some(path) = this.place_press.moved(ev.position, ev.pressed_button) {
                     crate::ops::drag_paths_out(vec![path]);
@@ -16236,6 +16336,20 @@ mod tests {
         assert_eq!(look_pair(&[(a.clone(), false), (c.clone(), true)], none), None);
         // an item inside an archive has no path to open
         assert_eq!(look_pair(&[(a.clone(), false), (b.clone(), false)], |p: &Path| p == b.as_path()), None);
+    }
+
+    #[test]
+    fn directlook_delete_requires_the_same_preview_and_a_current_selection() {
+        use super::look_delete_target;
+        let a = Path::new(r"Z:\one\example.png");
+        let b = Path::new(r"Z:\two\example.png");
+        let selected = || vec![b.to_owned(), a.to_owned()];
+        assert_eq!(look_delete_target(a, Some(a), Some(a), selected), Some(a.to_owned()));
+        assert_eq!(look_delete_target(a, Some(a), Some(a), || vec![b.to_owned()]), None);
+        for stale in [None, Some(b)] {
+            assert_eq!(look_delete_target(a, stale, Some(a), selected), None);
+            assert_eq!(look_delete_target(a, Some(a), stale, selected), None);
+        }
     }
 
     #[test]
