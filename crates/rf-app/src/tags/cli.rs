@@ -2,9 +2,9 @@
 //! the tag store. A CLI invocation never edits the settings files itself.
 use std::io::Read;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::sync::mpsc::Sender;
 
-use gpui::{App, AppContext};
+use gpui::App;
 use rf_core::tags::{TagDrop, TagStore};
 use rf_win::single_instance;
 use serde::Deserialize;
@@ -165,41 +165,34 @@ impl Command {
 }
 
 fn channel() -> String {
-    format!("{}-tags", single_instance::instance_name())
-}
-
-fn reply_channel(pid: u32) -> String {
-    format!("{}-reply-{pid}", channel())
+    // Never hand an edit to an older listener expecting a separate reply pipe.
+    format!("{}-tags-v2", single_instance::instance_name())
 }
 
 fn error(reason: impl ToString) -> String {
     json!({"ok":false,"error":reason.to_string()}).to_string()
 }
 
-fn respond(pid: u32, result: String) {
+fn respond(reply: Sender<String>, result: String) {
     let body = if result.len() > LIMIT { error("Response too large. Reduce limit or paths.") } else { result };
-    // Only replies can be retried. Never repeat a mutation on a timeout.
-    for _ in 0..10 {
-        if single_instance::send_cli(&reply_channel(pid), &body) { break; }
-        std::thread::sleep(Duration::from_millis(30));
-    }
+    let _ = reply.send(body);
 }
 
 pub fn serve(cx: &mut App) {
     use futures::StreamExt;
     let (tx, mut rx) = futures::channel::mpsc::unbounded();
-    single_instance::serve_cli(&channel(), move |pid, text| {
+    single_instance::serve_cli(&channel(), move |reply, text| {
         let request = serde_json::from_str::<Request>(&text).map_err(|e| e.to_string())
             .and_then(|r| r.command.validate(true).map(|_| r));
         match request {
-            Ok(r) => { let _ = tx.unbounded_send((pid, r)); }
-            Err(e) => respond(pid, error(e)),
+            Ok(r) => { let _ = tx.unbounded_send((reply, r)); }
+            Err(e) => respond(reply, error(e)),
         }
     });
     cx.spawn(async move |cx| {
-        while let Some((pid, request)) = rx.next().await {
+        while let Some((reply, request)) = rx.next().await {
             if let Err(e) = cx.update(super::db::refresh).await {
-                cx.background_spawn(async move { respond(pid, error(e)) }).detach();
+                respond(reply, error(e));
                 continue;
             }
             let _ = cx.update(|cx| {
@@ -209,7 +202,7 @@ pub fn serve(cx: &mut App) {
                         let out = json!({"ok":true, "changed":changed.is_some(), "applied":request.apply && changed.is_some(), "data":data}).to_string();
                         if request.apply && let Some(store) = changed {
                             super::update_then(cx, |t| *t = store, move |saved| {
-                                respond(pid, match saved { Ok(()) => out, Err(e) => error(e) });
+                                respond(reply, match saved { Ok(()) => out, Err(e) => error(e) });
                             });
                             return;
                         }
@@ -217,7 +210,7 @@ pub fn serve(cx: &mut App) {
                     }
                     Err(e) => error(e),
                 };
-                cx.background_spawn(async move { respond(pid, result) }).detach();
+                respond(reply, result);
             });
         }
     }).detach();
@@ -239,12 +232,7 @@ fn client(args: &[String]) -> Result<String, String> {
     if text.len() > LIMIT { return Err("Request exceeds 60 KiB".into()); }
     let req: Request = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     req.command.validate(false)?;
-    let (tx, rx) = std::sync::mpsc::channel();
-    single_instance::serve_cli(&reply_channel(std::process::id()), move |_, msg| { let _ = tx.send(msg); });
-    if !single_instance::send_cli(&channel(), &text) {
-        return Err("Start the matching RustyFiles instance first.".into());
-    }
-    rx.recv_timeout(Duration::from_secs(12)).map_err(|_| "No reply. Verify current tags before retrying.".into())
+    single_instance::request_cli(&channel(), &text)
 }
 
 pub fn main() -> i32 {

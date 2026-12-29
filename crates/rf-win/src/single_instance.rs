@@ -14,6 +14,9 @@ use windows::core::PCWSTR;
 
 use crate::wide::wide;
 
+mod tag_pipe;
+pub use tag_pipe::{request_cli, serve_cli};
+
 /// Groups whose names carry the session number as well. The mutex is in the `Local\` namespace, which is per session already, but a
 /// named PIPE lives in one namespace for the whole machine: two sessions of one user name (the console and a remote one, fast user
 /// switching) would find each other's pipe, and a second `--dock` or `--shell` in session 2 would greet (and a `stop` would end) the
@@ -392,16 +395,7 @@ pub fn send_to(app: &str, message: &str) -> bool {
 const BUSY_WAIT_MS: u32 = 200;
 const BUSY_TRIES: u32 = 5;
 
-fn send(pipe: &str, message: &str) -> bool {
-    send_checked(pipe, message, false)
-}
-
-/// Tag requests and replies must authenticate both ends of this local pipe.
-pub fn send_cli(app: &str, message: &str) -> bool {
-    send_checked(&names_for(app).1, message, true)
-}
-
-fn send_checked(pipe: &str, message: &str, cli: bool) -> bool {
+fn open_pipe(pipe: &str, access: u32, flags: FILE_FLAGS_AND_ATTRIBUTES) -> windows::core::Result<HANDLE> {
     let w = wide(pipe);
     unsafe {
         // A BUSY PIPE IS NOT AN ABSENT ONE. The server accepts a client on the one instance that listens and makes the next
@@ -410,24 +404,24 @@ fn send_checked(pipe: &str, message: &str, cli: bool) -> bool {
         // "stop", and the stop was the one that got lost (issue 18: the Dock switch went off and the dock stayed; measured with
         // the test below, 199 of 200 such pairs lost a message). The pipe's own wait is for exactly this.
         let mut tries = 0;
-        let h = loop {
-            match CreateFileW(PCWSTR(w.as_ptr()), GENERIC_WRITE.0, FILE_SHARE_NONE, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None) {
-                Ok(h) => break h,
+        loop {
+            match CreateFileW(PCWSTR(w.as_ptr()), access, FILE_SHARE_NONE, None, OPEN_EXISTING, flags, None) {
+                Ok(h) => return Ok(h),
                 Err(e) if e.code() == ERROR_PIPE_BUSY.to_hresult() && tries < BUSY_TRIES => {
                     tries += 1;
                     // (returns as soon as an instance listens; an error when none came in the time, and then the next try says so)
                     let _ = WaitNamedPipeW(PCWSTR(w.as_ptr()), BUSY_WAIT_MS);
                 }
-                Err(_) => return false,
+                Err(e) => return Err(e),
             }
-        };
-        let trusted = if cli {
-            let mut pid = 0;
-            windows::Win32::System::Pipes::GetNamedPipeServerProcessId(h, &mut pid).is_ok() && cli_peer(pid)
-        } else {
-            server_is_this_user(h)
-        };
-        if !trusted {
+        }
+    }
+}
+
+fn send(pipe: &str, message: &str) -> bool {
+    let Ok(h) = open_pipe(pipe, GENERIC_WRITE.0, FILE_FLAGS_AND_ATTRIBUTES(0)) else { return false };
+    unsafe {
+        if !server_is_this_user(h) {
             let _ = CloseHandle(h);
             return false;
         }
@@ -448,31 +442,38 @@ pub fn serve(on_message: impl Fn(String) + Send + Sync + 'static) {
 
 /// [`serve`] for another application of the bundle.
 pub fn serve_app(app: &str, on_message: impl Fn(String) + Send + Sync + 'static) {
-    serve_lines(app, false, move |_, line| on_message(line));
-}
-
-/// Local commands that modify user data are accepted only from another invocation
-/// of this executable under the same account. Use the actual PID for replies.
-pub fn serve_cli(app: &str, on_message: impl Fn(u32, String) + Send + Sync + 'static) {
-    serve_lines(app, true, on_message);
-}
-
-fn cli_client(pipe: HANDLE) -> Option<u32> {
-    let mut pid = 0;
-    // SAFETY: the reader owns this connected pipe until it disconnects below.
-    unsafe { windows::Win32::System::Pipes::GetNamedPipeClientProcessId(pipe, &mut pid).ok()?; }
-    cli_peer(pid).then_some(pid)
+    listen(app, false, move |pipe| {
+        let mut buf = vec![0u8; 16 * 1024];
+        let mut total = Vec::new();
+        loop {
+            let mut n = 0u32;
+            if unsafe { ReadFile(pipe, Some(&mut buf), Some(&mut n), None) }.is_err() || n == 0 {
+                break;
+            }
+            total.extend_from_slice(&buf[..n as usize]);
+            if total.len() > 64 * 1024 {
+                break;
+            }
+        }
+        unsafe {
+            let _ = DisconnectNamedPipe(pipe);
+            let _ = CloseHandle(pipe);
+        }
+        for line in String::from_utf8_lossy(&total).lines() {
+            on_message(line.to_string());
+        }
+    });
 }
 
 fn tag_sessions(local: u32, peer: u32, desktop_elevated: Option<bool>) -> bool {
     local == peer || ((local == 0 || peer == 0) && desktop_elevated == Some(false))
 }
 
-fn cli_peer(pid: u32) -> bool {
+fn cli_peer(pid: u32) -> Result<(), &'static str> {
     use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
-    if !process_is_this_user(pid, false) { return false; }
-    let Some(exe) = crate::tasklist::process_exe_path(pid) else { return false };
-    if std::env::current_exe().ok().as_ref() != Some(&exe) { return false; }
+    if !process_is_this_user(pid, false) { return Err("account mismatch or process token unavailable"); }
+    let exe = crate::tasklist::process_exe_path(pid).ok_or("process image unavailable")?;
+    if std::env::current_exe().ok().as_ref() != Some(&exe) { return Err("different executable"); }
 
     // Windows OpenSSH launches the local CLI in session 0. Only this tag
     // protocol may cross to a non-elevated desktop of that same account.
@@ -481,11 +482,11 @@ fn cli_peer(pid: u32) -> bool {
     // SAFETY: the OS writes the session numbers into live variables. Fail closed on errors.
     unsafe {
         if ProcessIdToSessionId(pid, &mut peer).is_err() || ProcessIdToSessionId(std::process::id(), &mut local).is_err() {
-            return false;
+            return Err("session unavailable");
         }
     }
     let elevated = if local == peer { None } else { elevation_of((local == 0).then_some(pid)) };
-    tag_sessions(local, peer, elevated)
+    tag_sessions(local, peer, elevated).then_some(()).ok_or("different desktop or desktop elevation not permitted")
 }
 
 #[test]
@@ -498,21 +499,23 @@ fn only_session_zero_can_bridge_a_normal_desktop_for_tags() {
     assert!(!tag_sessions(1, 0, None));
 }
 
-fn serve_lines(app: &str, cli: bool, on_message: impl Fn(u32, String) + Send + Sync + 'static) {
-    let on_message = std::sync::Arc::new(on_message);
+// Each worker owns one connection. Ordinary launches still use one-way pipes.
+fn listen(app: &str, duplex: bool, serve: impl Fn(HANDLE) + Send + Sync + 'static) {
+    let serve = std::sync::Arc::new(serve);
+    let mode = if duplex { windows::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX } else { PIPE_ACCESS_INBOUND };
     let (_, pipe_name) = names_for(app);
     std::thread::Builder::new()
         .name("rf-instance-pipe".into())
         .spawn(move || {
             let w = wide(&pipe_name);
             let make = |first: bool| unsafe {
-                let access = if first { PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE } else { PIPE_ACCESS_INBOUND };
+                let access = if first { mode | FILE_FLAG_FIRST_PIPE_INSTANCE } else { mode };
                 CreateNamedPipeW(
                     PCWSTR(w.as_ptr()),
                     access,
                     PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                     PIPE_UNLIMITED_INSTANCES,
-                    0,
+                    if duplex { 64 * 1024 } else { 0 },
                     64 * 1024,
                     0,
                     None,
@@ -543,30 +546,8 @@ fn serve_lines(app: &str, cli: bool, on_message: impl Fn(u32, String) + Send + S
                 listening = make(false);
                 // Read each client on its own thread so a stalled client can't block the next one.
                 let raw = pipe.0 as isize;
-                let cb = on_message.clone();
-                std::thread::spawn(move || unsafe {
-                    let pipe = HANDLE(raw as *mut _);
-                    let peer = if cli { cli_client(pipe) } else { Some(0) };
-                    let mut buf = vec![0u8; 16 * 1024];
-                    let mut total = Vec::new();
-                    loop {
-                        let mut n = 0u32;
-                        if ReadFile(pipe, Some(&mut buf), Some(&mut n), None).is_err() || n == 0 {
-                            break;
-                        }
-                        total.extend_from_slice(&buf[..n as usize]);
-                        if total.len() > 64 * 1024 {
-                            break;
-                        }
-                    }
-                    let _ = DisconnectNamedPipe(pipe);
-                    let _ = CloseHandle(pipe);
-                    let Some(pid) = peer else { return };
-                    if cli && total.len() > 64 * 1024 { return; }
-                    for line in String::from_utf8_lossy(&total).lines() {
-                        cb(pid, line.to_string());
-                    }
-                });
+                let cb = serve.clone();
+                std::thread::spawn(move || cb(HANDLE(raw as *mut _)));
             }
         })
         .ok();
