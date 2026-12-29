@@ -14,7 +14,6 @@ use windows::core::PCWSTR;
 pub struct Identity {
     pub volume: u32,
     pub index: u64,
-    pub created: u64,
 }
 
 struct Handle(HANDLE);
@@ -40,8 +39,9 @@ fn info(h: &Handle) -> Option<(Identity, u32)> {
     // SAFETY: the handle stays open throughout the call.
     unsafe { GetFileInformationByHandle(h.0, &mut i) }.ok()?;
     let index = (i.nFileIndexHigh as u64) << 32 | i.nFileIndexLow as u64;
-    let created = (i.ftCreationTime.dwHighDateTime as u64) << 32 | i.ftCreationTime.dwLowDateTime as u64;
-    (index != 0).then_some((Identity { volume: i.dwVolumeSerialNumber, index, created }, i.nNumberOfLinks))
+    // NTFS can tunnel creation times across names during a rename. Compare
+    // the complete file reference (including its sequence) on the same volume.
+    (index != 0).then_some((Identity { volume: i.dwVolumeSerialNumber, index }, i.nNumberOfLinks))
 }
 
 fn final_name(h: &Handle) -> Option<PathBuf> {
@@ -121,7 +121,7 @@ impl Volumes {
         }
         let unresolved = if current.is_some() { Lookup::Detached } else { Lookup::Unknown };
         let Some(h) = volume.find(id) else { return unresolved };
-        // Do not reattach a recycled file ID, or guess between multiple hard links.
+        // Check the opened object and do not guess between multiple hard links.
         if info(&h) != Some((id, 1)) { return unresolved; }
         let Some(path) = final_name(&h) else { return unresolved };
         if path.components().any(|p| p.as_os_str().eq_ignore_ascii_case("$Recycle.Bin")) {

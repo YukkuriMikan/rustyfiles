@@ -24,8 +24,8 @@ CREATE TABLE tags (
 );
 CREATE TABLE items (
     path_key TEXT PRIMARY KEY NOT NULL, path TEXT NOT NULL,
-    volume INTEGER, file_id INTEGER, created INTEGER,
-    CHECK((volume IS NULL) = (file_id IS NULL) AND (volume IS NULL) = (created IS NULL))
+    volume INTEGER, file_id INTEGER,
+    CHECK((volume IS NULL) = (file_id IS NULL))
 );
 CREATE INDEX by_identity ON items(volume, file_id) WHERE file_id IS NOT NULL;
 CREATE TABLE assignments (
@@ -56,8 +56,8 @@ fn legacy(dir: &Path) -> Result<TagStore> {
 fn write_item(tx: &Transaction<'_>, key: &str, item: &Tagged, id: Option<Identity>) -> Result<()> {
     // Store the bit pattern of the unsigned NTFS index in SQLite's signed INTEGER.
     let path = item.path.to_str().context("Invalid Unicode in tagged path")?;
-    tx.prepare_cached("INSERT INTO items VALUES (?1,?2,?3,?4,?5)")?.execute(params![
-        key, path, id.map(|i| i.volume), id.map(|i| i.index as i64), id.map(|i| i.created as i64),
+    tx.prepare_cached("INSERT INTO items VALUES (?1,?2,?3,?4)")?.execute(params![
+        key, path, id.map(|i| i.volume), id.map(|i| i.index as i64),
     ])?;
     let mut add = tx.prepare_cached("INSERT INTO assignments VALUES (?1,?2,?3)")?;
     for (position, tag) in item.tags.iter().enumerate() {
@@ -116,17 +116,17 @@ impl Catalog {
         }
         let mut ids = Ids::new();
         {
-            let mut stmt = tx.prepare("SELECT path_key,path,volume,file_id,created,tag_id
+            let mut stmt = tx.prepare("SELECT path_key,path,volume,file_id,tag_id
                 FROM items JOIN assignments USING(path_key) ORDER BY path_key, position")?;
             let mut rows = stmt.query([])?;
             while let Some(r) = rows.next()? {
                 let key: String = r.get(0)?;
                 if let Some(volume) = r.get(2)? {
-                    ids.insert(key.clone(), Identity { volume, index: r.get::<_, i64>(3)? as u64, created: r.get::<_, i64>(4)? as u64 });
+                    ids.insert(key.clone(), Identity { volume, index: r.get::<_, i64>(3)? as u64 });
                 }
                 let path = PathBuf::from(r.get::<_, String>(1)?);
                 ensure!(norm(&path) == key, "Invalid tag path key");
-                store.items.entry(key).or_insert_with(|| Tagged { path, tags: Vec::new() }).tags.push(r.get(5)?);
+                store.items.entry(key).or_insert_with(|| Tagged { path, tags: Vec::new() }).tags.push(r.get(4)?);
             }
         }
         tx.commit()?;
