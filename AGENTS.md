@@ -33,7 +33,9 @@ RustyFiles 公式（`gelenmedya/rustyfiles`）は更新の参照・取り込み�
 ## 検証と安全
 
 - 不具合は再現または計測で原因を特定し、修正後に同じ条件で確認する。壊れやすいロジックに回帰テストを加え、変更に関係するテストを実行する。主要なテストは `cargo test -p rf-app -p rf-win -p rf-core`。
-- 実機検証には専用のコピーとテストデータを使い、利用者の実設定には触れない。`RUSTYFILES_CONFIG_DIR` に空の専用フォルダーを指定し、`RUSTYFILES_MULTI_INSTANCE=1` を設定する。[起動例](CONTRIBUTING.md#building)を参照。
+- RustyFiles と DirectLook の画面操作試験は Windows Sandbox 内で行う。ビルドと単体テストはホストでよい。試験用の本体・Dock を利用者のデスクトップで起動せず、Sandbox が利用できない場合は未検証として報告する。実機固有の試験が必要なら先に相談する。導入後のファイル照合・常駐確認はホストで行う。
+- `powershell.exe -NoProfile -File scripts/test-sandbox.ps1 -PortableDir <展開先>` でポータブル版を検証する。既定は起動とフォルダー移動の試験。個別の試験は `-TestScript <単独で動くps1>` で渡し、ゲストの `RF_TEST_EXE`、`RF_TEST_ROOT`、`RF_TEST_RESULTS` を使う。試験データと設定はゲスト内に作成し、結果と画像だけを `target/sandbox/<ID>/results` に保存する。専用の空の `RUSTYFILES_CONFIG_DIR` と `RUSTYFILES_MULTI_INSTANCE=1` を維持する。[起動例](CONTRIBUTING.md#building)を参照。
+- `wsb.exe` を使い、試験ごとに新しい ID の Sandbox を起動してその ID だけを終了する。他のチャットなどで使用中の Sandbox には接続せず、終了もさせない。`-PrepareOnly` は共有用ファイルと構成の準備だけを行うため、試験合格には数えない。
 - テストのために `explorer.exe` を終了したり、レジストリのシェル設定を変更したり、管理者権限を要求したりしない。
 - UI は実際のウィンドウで操作し、ファイル操作は一覧とディスク上の結果を照合する。実施した検証と未確認の範囲を区別して伝える。
 - 失敗したテストはクリーンな `main` でも確認する。依頼と無関係な既存の失敗は報告し、修正・除外・削除しない。性能テストの失敗は単独で再確認し、基準を緩めない。
