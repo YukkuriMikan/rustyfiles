@@ -5318,6 +5318,15 @@ impl Workspace {
         lost && window.is_window_active() && !lent()
     }
 
+    // A Delete press can move focus into a confirmation before key-up. The dialog
+    // and the list are siblings, so both must observe the release (issue 6650).
+    fn release_list_key(&mut self, ev: &KeyUpEvent, _: &mut Window, _: &mut Context<Self>) {
+        self.parent_backspace.release(&ev.keystroke);
+        if ev.keystroke.key == "delete" {
+            self.list_delete_down = false;
+        }
+    }
+
     /// Tab (or Shift+Tab, `back`) in a dialog. WHY not the window's own: that goes round everything in the window, so from the last box of
     /// the rule editor it came to a button of Settings behind it, and there the shortcuts worked again (issue 6650).
     fn tab_in_dialog(&self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -15801,12 +15810,7 @@ impl Render for Workspace {
             .id("workspace")
             // Release at the workspace level so navigation, redraws and focus changes
             // between the filter and list do not lose the press state.
-            .capture_key_up(cx.listener(|this, ev: &KeyUpEvent, _, _| {
-                this.parent_backspace.release(&ev.keystroke);
-                if ev.keystroke.key == "delete" {
-                    this.list_delete_down = false;
-                }
-            }))
+            .capture_key_up(cx.listener(Self::release_list_key))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, _| {
                 if let Some(path) = this.place_press.moved(ev.position, ev.pressed_button) {
                     crate::ops::drag_paths_out(vec![path]);
@@ -16332,6 +16336,7 @@ impl Render for Workspace {
             .absolute()
             .inset_0()
             .track_focus(&self.dialogs_focus)
+            .capture_key_up(cx.listener(Self::release_list_key))
             .on_action(cx.listener(|this, _: &rf_ui::root::NextStop, window, cx| this.tab_in_dialog(false, window, cx)))
             .on_action(cx.listener(|this, _: &rf_ui::root::PreviousStop, window, cx| this.tab_in_dialog(true, window, cx)))
             .children(dialogs)

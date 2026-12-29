@@ -56,10 +56,11 @@ pub enum Msg {
 }
 
 impl Msg {
-    /// Messages that may open or raise a preview window in the DirectLook process and need Windows
-    /// foreground permission when "Focus the window when it opens" is on (issue 4445).
+    /// Answering a confirmation gives the list the last input. Grant foreground again
+    /// on the reply so a focused preview can take it back, including on cancel (issue 4445).
+    /// List-initiated deletes use the separate ordered PrepareDelete channel.
     pub fn grants_foreground(&self) -> bool {
-        matches!(self, Msg::Show(..) | Msg::Toggle(..) | Msg::Compare(..))
+        matches!(self, Msg::Show(..) | Msg::Toggle(..) | Msg::Compare(..) | Msg::AfterDelete(..))
     }
 
     pub fn encode(&self) -> String {
@@ -361,12 +362,17 @@ mod tests {
     }
 
     #[test]
-    fn only_open_messages_grant_foreground() {
+    fn only_open_messages_and_preview_delete_replies_grant_foreground() {
         let p = PathBuf::from(r"C:\a.jpg");
         assert!(Msg::Show(p.clone(), ShowOpts::default()).grants_foreground());
         assert!(Msg::Toggle(p.clone()).grants_foreground());
         assert!(Msg::Compare(p.clone(), p.clone()).grants_foreground());
-        for m in [Msg::Follow(p), Msg::Close, Msg::Reload, Msg::Quit, Msg::Wake, Msg::TrayAgain, Msg::ParentGone] {
+        assert!(Msg::AfterDelete(p.clone(), Some("next.png".into())).grants_foreground());
+        assert!(Msg::AfterDelete(p.clone(), None).grants_foreground());
+        for m in [
+            Msg::PrepareDelete(p.clone()), Msg::CloseIfShowing(p.clone()), Msg::Stepped(1, Some(p.clone())),
+            Msg::Follow(p), Msg::Close, Msg::Reload, Msg::Quit, Msg::Wake, Msg::TrayAgain, Msg::ParentGone,
+        ] {
             assert!(!m.grants_foreground(), "{m:?} must not grant foreground");
         }
     }

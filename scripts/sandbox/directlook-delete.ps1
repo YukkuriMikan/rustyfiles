@@ -1,5 +1,5 @@
 # Run only via scripts/test-sandbox.ps1 -TestScript scripts/sandbox/directlook-delete.ps1.
-# Send messages only to the disposable guest's own preview, never to the desktop.
+# Exercise the disposable guest's list and preview, never the host desktop.
 $ErrorActionPreference = 'Stop'
 if ($PSScriptRoot -ne (Split-Path -Parent $env:RF_TEST_ROOT) -or $env:RF_TEST_RESULTS -ne 'C:\RfResults' -or !$env:RF_TEST_EXE -or
     $env:RUSTYFILES_MULTI_INSTANCE -ne '1' -or $env:RUSTYFILES_INSTANCE -notlike 'sandbox-*' -or
@@ -14,6 +14,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 public static class PreviewTest {
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] public static extern void keybd_event(byte key,byte scan,uint flags,UIntPtr extra);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
@@ -52,23 +53,35 @@ function Send-PreviewKey([IntPtr]$handle, [int]$key, [int]$hold = 35) {
     if (![PreviewTest]::PostMessage($handle,0x101,[IntPtr]$key,[IntPtr]0xC0000001L)) { throw 'Key up failed' }
 }
 
-function Test-PreviewResult([string]$expected, [string]$remaining) {
+# PostMessage doesn't transfer Windows' last-input ownership when answering a
+# confirmation. Use a real key transition here to test foreground restoration.
+function Send-GuestKey([IntPtr]$handle, [byte]$key) {
+    if (!$handle -or $handle -ne [PreviewTest]::GetForegroundWindow()) { throw 'Lost focus' }
+    $flags = if ($key -eq 0x2e) { 1 } else { 0 }
+    [PreviewTest]::keybd_event($key,0,$flags,[UIntPtr]::Zero)
+    try { Start-Sleep -Milliseconds 65 }
+    finally { [PreviewTest]::keybd_event($key,0,($flags -bor 2),[UIntPtr]::Zero) }
+}
+
+function Test-PreviewResult([string]$expected, [string]$remaining, [IntPtr]$front = $preview) {
     Wait-PreviewState {
         $names = @(Get-ChildItem -LiteralPath $env:RF_TEST_ROOT -File -Filter '*.png' | Sort-Object Name)
         $ids = ($names | ForEach-Object { $_.BaseName.Substring(4) }) -join ''
         if ($ids -ne $remaining) { return $false }
         if (!$expected) { return ![PreviewTest]::IsWindowVisible($preview) }
-        return [PreviewTest]::Title($preview).Contains("$expected.png") -and $preview -eq [PreviewTest]::GetForegroundWindow()
+        return [PreviewTest]::Title($preview).Contains("$expected.png") -and $front -eq [PreviewTest]::GetForegroundWindow()
     } "preview '$expected' with files '$remaining'"
     "Preview '$expected', files '$remaining'"
 }
 
-foreach ($confirmation in 'permanentonly','always') {
+foreach ($scenario in 'permanentonly','always','list') {
+    $confirmation = if ($scenario -eq 'list') { 'always' } else { $scenario }
+    $focusOnOpen = if ($scenario -eq 'list') { 'false' } else { 'true' }
     @('language = "en"', 'quick_setup_closed = true', 'adaptive_offered = true', 'star_asked = true',
       'auto_update = false', 'run_in_background = false', 'dock_enabled = false', 'restore_session = false',
       'directlook_enabled = true', 'delete_to_bin = true', ('confirm_delete = "' + $confirmation + '"'),
       'default_view = "grid"', 'fast_recycle = false') | Set-Content "$env:RUSTYFILES_CONFIG_DIR\settings.toml" -Encoding ascii
-    @('look_tray_icon = false', 'look_system_wide = false', 'look_focus_on_open = true',
+    @('look_tray_icon = false', 'look_system_wide = false', ("look_focus_on_open = $focusOnOpen"), 'look_topmost = true', 'look_topmost_settled = true',
       'look_close_on_lost_focus = false') | Set-Content "$env:RUSTYFILES_CONFIG_DIR\directlook.toml" -Encoding ascii
     $image = [Drawing.Bitmap]::new(480,320)
     $graphics = [Drawing.Graphics]::FromImage($image)
@@ -98,10 +111,25 @@ foreach ($confirmation in 'permanentonly','always') {
                 if ($preview -ne [IntPtr]::Zero) { return $true }
             }
         } 'the first image'
-        [void][PreviewTest]::SetForegroundWindow($preview)
-        Test-PreviewResult 'item1' '12345678'
         $delete = 0x2e
         $right = 0x27
+        if ($scenario -eq 'list') {
+            # The dialog is a sibling of the list. Release Delete over the dialog,
+            # then make sure the next press still reaches the list on its own.
+            Test-PreviewResult 'item1' '12345678' $main
+            foreach ($id in 1,2,3) {
+                Send-GuestKey $main $delete
+                Start-Sleep -Milliseconds 500
+                if (!(Test-Path -LiteralPath "$env:RF_TEST_ROOT\item$id.png")) { throw 'Deleted before confirmation' }
+                Send-GuestKey $main 13
+                Test-PreviewResult "item$($id + 1)" ('12345678'.Substring($id)) $main
+            }
+            [void][PreviewTest]::PostMessage($preview,0x10,[IntPtr]::Zero,[IntPtr]::Zero)
+            Wait-PreviewState { ![PreviewTest]::IsWindowVisible($preview) } 'preview closure'
+            continue
+        }
+        [void][PreviewTest]::SetForegroundWindow($preview)
+        Test-PreviewResult 'item1' '12345678'
         if ($confirmation -eq 'always') {
             # Let the preview change between Delete down and up. A single press must
             # show the owner's confirmation and apply to the newly selected file.
@@ -111,9 +139,18 @@ foreach ($confirmation in 'permanentonly','always') {
                 Send-PreviewKey $preview $delete 54
                 Wait-PreviewState { [PreviewTest]::GetForegroundWindow() -eq $main } "confirmation for item$id"
                 if (!(Test-Path -LiteralPath "$env:RF_TEST_ROOT\item$id.png")) { throw 'Deleted before confirmation' }
-                Send-PreviewKey $main 13
+                Send-GuestKey $main 13
                 $remaining = $remaining.Replace([string]$id,'')
                 Test-PreviewResult "item$($id + 1)" $remaining
+            }
+            # Leave the next picture on screen before pressing Delete again.
+            foreach ($answer in 27,13) {
+                Start-Sleep -Milliseconds 1800
+                Send-GuestKey $preview $delete
+                Wait-PreviewState { [PreviewTest]::GetForegroundWindow() -eq $main } 'confirmation for item7'
+                Send-GuestKey $main $answer
+                if ($answer -eq 27) { Test-PreviewResult 'item7' '13578' }
+                else { Test-PreviewResult 'item8' '1358' }
             }
             [void][PreviewTest]::PostMessage($preview,0x10,[IntPtr]::Zero,[IntPtr]::Zero)
             Wait-PreviewState { ![PreviewTest]::IsWindowVisible($preview) } 'preview closure'
