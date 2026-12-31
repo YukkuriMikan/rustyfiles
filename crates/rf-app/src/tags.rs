@@ -421,6 +421,10 @@ fn tag_color_dialog(id: u32, color: u32, window: &mut gpui::Window, cx: &mut gpu
 /// A right click on a tag in the sidebar or on Home: what Settings offers for it (issue 4932), plus clearing it from all files.
 /// `None`: the tag is gone meanwhile.
 pub fn sidebar_menu(id: u32, store: &TagStore) -> Option<Vec<crate::fluent_menu::Item>> {
+    sidebar_menu_at(id, store, None)
+}
+
+fn sidebar_menu_at(id: u32, store: &TagStore, here: Option<&Path>) -> Option<Vec<crate::fluent_menu::Item>> {
     use crate::fluent_menu::{Item, MenuIcon};
     use rf_ui::IconName as L;
     let def = store.def(id)?;
@@ -434,6 +438,7 @@ pub fn sidebar_menu(id: u32, store: &TagStore) -> Option<Vec<crate::fluent_menu:
         Item::sub(t!("Renk"), MenuIcon::Dot(color(now)), editor::colors(id, now)),
         Item::action(t!("Alt etiket ekle…"), MenuIcon::Lucide(L::Plus), move |w, cx| editor::create(Some(id), &[], w, cx)),
         Item::sub(t!("Üst etiket"), MenuIcon::Lucide(L::FolderTree), editor::parent_items(id, store)),
+        Item::sub(t!("Gösterileceği klasörler"), MenuIcon::Lucide(L::Folder), editor::folder_items(id, store, here)),
         Item::Separator,
         Item::action(t!("Tüm dosyalardan kaldır"), MenuIcon::Lucide(L::X), move |window, cx| {
             clear_dialog(id, window, cx)
@@ -579,14 +584,14 @@ mod sidebar_tests {
         assert!(matches!(
             &menu[..],
             [Item::Action { .. }, Item::Sub { .. }, Item::Action { .. }, Item::Sub { .. },
-                Item::Separator, Item::Action { enabled: false, .. }, Item::Action { .. }]
+                Item::Sub { .. }, Item::Separator, Item::Action { enabled: false, .. }, Item::Action { .. }]
         ));
         store.toggle(&[std::path::PathBuf::from(r"C:\Work\a.txt")], id);
         let with_items = sidebar_menu(id, &store).unwrap();
         assert!(matches!(
             &with_items[..],
             [Item::Action { .. }, Item::Sub { .. }, Item::Action { .. }, Item::Sub { .. },
-                Item::Separator, Item::Action { enabled: true, .. }, Item::Action { .. }]
+                Item::Sub { .. }, Item::Separator, Item::Action { enabled: true, .. }, Item::Action { .. }]
         ));
         let Item::Sub { items: Sub::Items(colors), .. } = &menu[1] else { panic!("the colours are a submenu") };
         let ticked: Vec<usize> = colors.iter().enumerate().filter(|(_, i)| matches!(i, Item::Action { checked: true, .. })).map(|(n, _)| n).collect();

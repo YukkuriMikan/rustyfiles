@@ -36,6 +36,13 @@ CREATE TABLE assignments (
 CREATE INDEX by_tag ON assignments(tag_id, path_key);
 PRAGMA user_version = 1;";
 
+const FOLDERS: &str = "
+CREATE TABLE tag_folders (
+    tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL, path TEXT NOT NULL, PRIMARY KEY(tag_id, position)
+);
+PRAGMA user_version = 2;";
+
 type Ids = BTreeMap<String, Identity>;
 
 struct Catalog {
@@ -69,8 +76,12 @@ fn write_item(tx: &Transaction<'_>, key: &str, item: &Tagged, id: Option<Identit
 fn write_defs(tx: &Transaction<'_>, store: &TagStore) -> Result<()> {
     tx.execute("DELETE FROM tags", [])?;
     let mut add = tx.prepare_cached("INSERT INTO tags VALUES (?1,?2,?3,?4,?5)")?;
+    let mut link = tx.prepare_cached("INSERT INTO tag_folders VALUES (?1,?2,?3)")?;
     for (position, d) in store.defs.iter().enumerate() {
         add.execute(params![d.id, d.name, d.color, store.parent(d.id), position as i64])?;
+        for (i, path) in store.folders(d.id).iter().enumerate() {
+            link.execute(params![d.id, i as i64, path.to_str().context("Invalid Unicode in tag folder")?])?;
+        }
     }
     Ok(())
 }
@@ -83,19 +94,19 @@ impl Catalog {
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;")?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        ensure!((0..=2).contains(&version), "Unsupported tag database version {version}");
+        if version == 0 { tx.execute_batch(SCHEMA)?; }
+        if version < 2 { tx.execute_batch(FOLDERS)?; }
         if version == 0 {
             // The schema and the import commit together. Never modify or re-import
             // the old JSON, including after all tags have intentionally been removed.
             let old = legacy(dir)?;
-            tx.execute_batch(SCHEMA)?;
             write_defs(&tx, &old)?;
             let mut volumes = Volumes::default();
             for (key, item) in &old.items {
                 write_item(&tx, key, item, volumes.identity(&item.path))?;
             }
             tx.execute("UPDATE catalog SET next_id=?1", [old.next_id])?;
-        } else {
-            ensure!(version == 1, "Unsupported tag database version {version}");
         }
         let mut store = TagStore::default();
         let (next, revision) = tx.query_row("SELECT next_id, revision FROM catalog WHERE singleton=1", [], |r| Ok((r.get(0)?,r.get(1)?)))?;
@@ -113,6 +124,13 @@ impl Catalog {
         }
         for (id, parent) in parents {
             ensure!(store.set_parent(id, Some(parent)), "Invalid tag hierarchy");
+        }
+        {
+            let mut stmt = tx.prepare("SELECT tag_id, path FROM tag_folders ORDER BY tag_id, position")?;
+            let mut rows = stmt.query([])?;
+            while let Some(r) = rows.next()? {
+                ensure!(store.link_folder(r.get(0)?, PathBuf::from(r.get::<_, String>(1)?)), "Invalid tag folder");
+            }
         }
         let mut ids = Ids::new();
         {
@@ -145,7 +163,9 @@ impl Catalog {
         // Reject stale writers (another instance using the same portable folder).
         ensure!(tx.execute("UPDATE catalog SET next_id=?1,revision=revision+1 WHERE revision=?2",
             params![store.next_id, self.revision])? == 1, "Tag database changed in another process. Restart RustyFiles.");
-        if store.defs != self.store.defs || store.defs.iter().any(|d| store.parent(d.id) != self.store.parent(d.id)) {
+        if store.defs != self.store.defs || store.defs.iter().any(|d|
+            store.parent(d.id) != self.store.parent(d.id) || store.folders(d.id) != self.store.folders(d.id)
+        ) {
             write_defs(&tx, &store)?;
         }
         {
@@ -298,6 +318,39 @@ mod tests {
 
     impl Drop for Fixture {
         fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    }
+
+    #[test]
+    fn folder_links_upgrade_v1_and_survive_edits_without_changing_assignments() -> Result<()> {
+        let dir = Fixture::new("folders");
+        let db = Connection::open(dir.0.join("tags.sqlite3"))?;
+        db.execute_batch(SCHEMA)?;
+        db.execute_batch("INSERT INTO tags VALUES(1,'group',1,NULL,0),(2,'child',2,1,1);
+                          UPDATE catalog SET next_id=3, revision=4;")?;
+        let file = dir.0.join("old.txt");
+        db.execute("INSERT INTO items VALUES(?1,?2,NULL,NULL)", params![norm(&file), file.to_str()])?;
+        db.execute("INSERT INTO assignments VALUES(?1,2,0)", [norm(&file)])?;
+        drop(db);
+        let mut db = Catalog::open(&dir.0)?;
+        assert_eq!(db.revision, 4);
+        let mut edit = db.store.clone();
+        let a = dir.0.join("旅行");
+        let b = dir.0.join("second");
+        assert!(edit.link_folder(1, a.clone()) && edit.link_folder(1, b.clone()));
+        db.save(edit)?;
+        drop(db);
+        let mut db = Catalog::open(&dir.0)?;
+        assert_eq!(db.store.folders(1), &[a.clone(), b.clone()]);
+        assert_eq!(db.store.parent(2), Some(1));
+        assert_eq!(db.store.tags_of(&file), &[2]);
+        let mut edit = db.store.clone();
+        edit.unlink_folder(1, &a);
+        db.save(edit)?;
+        drop(db);
+        let db = Catalog::open(&dir.0)?;
+        assert_eq!(db.store.folders(1), &[b]);
+        assert_eq!(db.store.tags_of(&file), &[2]);
+        Ok(())
     }
 
     #[test]

@@ -11298,11 +11298,10 @@ impl Workspace {
                 )
             })
             .when_some(if let Location::Tag(id) = target3 { Some(id) } else { None }, |d, id| {
+                let here = self.active_tab().read(cx).location().path().map(Path::to_path_buf);
                 d.on_mouse_down(MouseButton::Right, move |_: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    if let Some(items) = crate::tags::sidebar_menu(id, &cx.global::<crate::tags::Tags>().0) {
-                        crate::fluent_menu::show_context(crate::fluent_menu::Menu { quick: Vec::new(), items }, window.mouse_position(), window, cx);
-                    }
+                    crate::tags::editor::menu(id, here.as_deref(), window.mouse_position(), window, cx);
                 })
             })
             .when(matches!(target3, Location::RecycleBin), |d| {
@@ -12180,7 +12179,11 @@ impl Workspace {
             );
             if !folded("tags") {
                 let mut hidden_below = None;
-                let rows: Vec<_> = cx.global::<crate::tags::Tags>().0.tree().into_iter().filter_map(|(d, depth, branch)| {
+                // Opening a tag should not make that group disappear under the pointer.
+                let folder = if matches!(cur, Location::Tag(_)) {
+                    self.active_tab().read(cx).history.back_entries().find(|l| !matches!(l, Location::Tag(_))).and_then(Location::path)
+                } else { cur.path() };
+                let rows: Vec<_> = cx.global::<crate::tags::Tags>().0.sidebar_tree(folder).into_iter().filter_map(|(d, depth, branch)| {
                     if hidden_below.is_some_and(|n| depth > n) { return None; }
                     let closed = branch && folded(&editor::fold_key(d.id));
                     hidden_below = closed.then_some(depth);
@@ -12188,6 +12191,7 @@ impl Workspace {
                 }).collect();
                 for (d, depth, branch, closed) in rows {
                     let id = d.id;
+                    let here = cur.path().map(Path::to_path_buf);
                     let loc = Location::Tag(id);
                     let active = cur == loc;
                     let label = crate::i18n::td(&d.name);
@@ -12226,7 +12230,7 @@ impl Workspace {
                             .child(div().flex_1().min_w_0().child(row))
                             .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
                                 cx.stop_propagation();
-                                editor::menu(id, ev.position, window, cx);
+                                editor::menu(id, here.as_deref(), ev.position, window, cx);
                             })
                             .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_bg).border_1().border_color(drop_border))
                             .on_drag_move::<ExternalPaths>(|ev, _, _| {

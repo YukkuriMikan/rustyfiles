@@ -151,9 +151,53 @@ pub(super) fn parent_items(id: u32, store: &rf_core::tags::TagStore) -> Vec<Item
     items
 }
 
-pub fn menu(id: u32, pos: Point<Pixels>, window: &mut Window, cx: &mut App) {
+pub fn folder_items(id: u32, store: &rf_core::tags::TagStore, here: Option<&std::path::Path>) -> Vec<Item> {
+    let mut items = Vec::new();
+    let linked = store.folders(id);
+    if let Some(path) = here.filter(|p| p.is_absolute()).map(|p| p.to_path_buf()) {
+        let already = linked.iter().any(|p| rf_core::navtree::norm(p) == rf_core::navtree::norm(&path));
+        items.push(Item::action(t!("Geçerli klasörü ekle"), MenuIcon::Lucide(L::Plus), move |_, cx| {
+            update(cx, |store| { store.link_folder(id, path.clone()); });
+        }).enabled(!already));
+    }
+    items.push(Item::action(t!("Klasör ekle…"), MenuIcon::Lucide(L::Folder), move |_, cx| {
+        let (tx, rx) = futures::channel::oneshot::channel();
+        let title = t!("Klasör seç");
+        rf_win::sta::run(move |owner| {
+            let _ = tx.send(rf_win::dialogs::pick(owner, title, rf_win::dialogs::Pick::Folder));
+        });
+        cx.spawn(async move |cx| {
+            if let Ok(Some(path)) = rx.await {
+                let _ = cx.update(|cx| update(cx, |store| { store.link_folder(id, path); }));
+            }
+        }).detach();
+    }));
+    if !linked.is_empty() {
+        items.push(Item::Separator);
+        for path in linked.iter().cloned() {
+            let label = format!("{}  {}", t!("Kaldır"), path.display());
+            items.push(Item::action(label, MenuIcon::Lucide(L::X), move |_, cx| {
+                update(cx, |store| store.unlink_folder(id, &path));
+            }));
+        }
+    }
+    let mut parent = store.parent(id);
+    while let Some(p) = parent {
+        if !store.folders(p).is_empty() {
+            items.push(Item::Separator);
+            for path in store.folders(p) {
+                let label = format!("{}  {}", t!("Üst etiket"), path.display());
+                items.push(Item::action(label, MenuIcon::None, |_, _| {}).enabled(false));
+            }
+        }
+        parent = store.parent(p);
+    }
+    items
+}
+
+pub fn menu(id: u32, here: Option<&std::path::Path>, pos: Point<Pixels>, window: &mut Window, cx: &mut App) {
     // The padding and the tag label handle separate events. Both must offer the same menu (issue 4932).
-    if let Some(items) = super::sidebar_menu(id, &cx.global::<Tags>().0) {
+    if let Some(items) = super::sidebar_menu_at(id, &cx.global::<Tags>().0, here) {
         fluent_menu::show_context(Menu { quick: Vec::new(), items }, pos, window, cx);
     }
 }

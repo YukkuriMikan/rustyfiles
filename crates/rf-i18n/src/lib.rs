@@ -399,6 +399,9 @@ fn localized(i: u16, id: u32) -> Option<&'static str> {
             translations.entry(key_id("Ses simgesi ya da bir uygulamanın Dock simgesi üzerinde fare tekerleğinin bir çentiği sesi bu kadar açar ya da kısar. Varsayılan, her birinin kendi adımıdır: sistemin sesi için %2, bir uygulamanınki için %1."))
                 .or_insert("音量ボタンやアプリのアイコン上でホイールを1目盛り回したときの変更幅です。既定では全体の音量は2％、アプリ別は1％です。");
             translations.entry(key_id("Üst etiket")).or_insert("親タグ");
+            translations.entry(key_id("Gösterileceği klasörler")).or_insert("表示するフォルダー");
+            translations.entry(key_id("Geçerli klasörü ekle")).or_insert("現在のフォルダーを追加");
+            translations.entry(key_id("Taşınan: {done} / {total}")).or_insert("{total}件中{done}件を移動済み");
             translations.entry(key_id("Üst etiket yok")).or_insert("親なし（最上位）");
             translations.entry(key_id("Üst etiket artık yok.")).or_insert("親タグが削除されました。");
             translations.entry(key_id("Alt etiketler bir üst düzeye taşınır.")).or_insert("子タグは1つ上の階層に移ります。");

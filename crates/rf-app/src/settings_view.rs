@@ -7934,6 +7934,10 @@ fn tags(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
                         }),
                 )
                 .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_sm().child(crate::i18n::td(&d.name)))
+                .child(button(("tag-folders", id as usize), p, t!("Gösterileceği klasörler"), move |window, cx| {
+                    let items = editor::folder_items(id, &cx.global::<crate::tags::Tags>().0, None);
+                    fluent_menu::show(Menu { quick: Vec::new(), items }, window.mouse_position(), window, cx);
+                }))
                 .child(button(("tag-parent", id as usize), p, t!("Üst etiket"), move |window, cx| {
                     let items = editor::parents(id, cx);
                     fluent_menu::show(Menu { quick: Vec::new(), items }, window.mouse_position(), window, cx);

@@ -248,7 +248,7 @@ fn stopped_while_preparing(tracker: &Tracker, life: &Life) -> bool {
 /// The user said "No" (or closed the window, or pressed Esc) to a question of the engine's own (issue 2832: a file too large for
 /// the Recycle Bin gets "permanently delete?"): `ERROR_CANCELLED` comes from the cancelled call, `COPYENGINE_E_USER_CANCELLED`
 /// from the item's own result.
-fn declined(hr: HRESULT) -> bool {
+pub(crate) fn declined(hr: HRESULT) -> bool {
     hr == ERROR_CANCELLED.to_hresult() || hr == COPYENGINE_E_USER_CANCELLED
 }
 

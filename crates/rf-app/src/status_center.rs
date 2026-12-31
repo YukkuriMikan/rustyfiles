@@ -1305,6 +1305,23 @@ fn copy_out_of_archive(cx: &mut App, sources: Vec<std::path::PathBuf>, dest: std
     set_route(cx, id, route);
 }
 
+// Count the selected items, not the number of copy jobs inside each folder.
+// A partially moved folder stays in the list of items needing attention.
+fn move_report(
+    result: anyhow::Result<bool>, sources: &[std::path::PathBuf], pairs: &[(std::path::PathBuf, std::path::PathBuf)],
+) -> anyhow::Result<bool> {
+    if matches!(result, Ok(true)) || pairs.is_empty() { return result; }
+    let moved: std::collections::HashSet<_> = pairs.iter().map(|(from, _)| rf_core::navtree::norm(from)).collect();
+    let remaining: Vec<_> = sources.iter().filter(|s| !moved.contains(&rf_core::navtree::norm(s))).collect();
+    if remaining.is_empty() { return result; }
+    let count = t!("Taşınan: {done} / {total}")
+        .replace("{done}", &(sources.len() - remaining.len()).to_string())
+        .replace("{total}", &sources.len().to_string());
+    let names: Vec<_> = remaining.iter().take(5).map(|p| p.file_name().unwrap_or_default().to_string_lossy()).collect();
+    let reason = result.err().map(|e| crate::shellless::op_failure_text(&e)).unwrap_or_default();
+    anyhow::bail!("{count} — {}  {reason}", names.join(", "))
+}
+
 fn transfer_now(
     cx: &mut App,
     kind: Transfer,
@@ -1429,6 +1446,7 @@ fn transfer_now(
         let _arriving = Arriving::bringing(&dest, &rf_win::wide::long_names(&sources));
         // (a drop names items past 260 characters by their short names: the pane they leave is found by the real ones, issue 4924)
         let mut touched = rf_win::wide::long_names(&sources);
+        let selected_count = touched.len();
         touched.extend(sources.iter().filter(|s| s.to_string_lossy().contains('~')).cloned());
         noted.note(kind, &touched, &dest);
         t.set_verify(verify);
@@ -1445,7 +1463,10 @@ fn transfer_now(
             fileops::transfer_tracked(kind, &sources, &dest, t.clone())
         };
         let pairs = t.results.lock().unwrap().clone();
-        *tags_went.lock().unwrap() = rf_core::tags::moved_to(&tagged, &pairs);
+        let r = if kind == Transfer::Move && !t.cancel.load(Ordering::Relaxed) {
+            move_report(r, &touched[..selected_count], &pairs)
+        } else { r };
+        *tags_went.lock().unwrap() = crate::undo::arrived(rf_core::tags::moved_to(&tagged, &pairs));
         // (a folder that is still there, as something in it was skipped, keeps its pin)
         *pins_went.lock().unwrap() = crate::undo::arrived(rf_core::tags::moved_to(&pinned, &pairs));
         // what now sits directly in the destination: the new item, or the folder a merge went into
@@ -3613,6 +3634,19 @@ mod tests {
         assert_eq!(bad.view().stage, Stage::Result(xfer::Outcome::Failed));
         bad.dismissed = true;
         assert_eq!(bad.view().stage, Stage::Hidden);
+    }
+
+    #[test]
+    fn partial_move_reports_only_the_unfinished_selection() {
+        let files = ["a.txt", "held.txt", "c.txt"].map(std::path::PathBuf::from);
+        let moved = vec![(files[0].clone(), "dst/a.txt".into()), (files[2].clone(), "dst/c.txt".into())];
+        for result in [Ok(false), Err(anyhow::anyhow!("offline"))] {
+            let text = super::move_report(result, &files, &moved).unwrap_err().to_string();
+            assert!(text.contains('2') && text.contains('3') && text.contains("held.txt"), "{text}");
+            assert!(!text.contains("a.txt") && !text.contains("c.txt"));
+        }
+        assert!(super::move_report(Ok(true), &files, &moved).unwrap());
+        assert!(!super::move_report(Ok(false), &files, &[]).unwrap());
     }
 
     #[test]

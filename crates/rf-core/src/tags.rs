@@ -38,6 +38,9 @@ pub struct TagStore {
     pub next_id: u32,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     parents: BTreeMap<u32, u32>,
+    /// Sidebar visibility only. File assignments and tag queries stay global.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    folders: BTreeMap<u32, Vec<PathBuf>>,
     /// Set when `load` could not read an existing file (such as a lock or permission error)
     /// so a later `save` does not overwrite the user's tags with an empty store.
     #[serde(skip)]
@@ -63,6 +66,7 @@ impl Default for TagStore {
                 .collect(),
             items: BTreeMap::new(),
             parents: BTreeMap::new(),
+            folders: BTreeMap::new(),
             next_id: defaults.len() as u32 + 1,
             unreadable: false,
         }
@@ -128,6 +132,49 @@ impl TagStore {
 
     pub fn parent(&self, id: u32) -> Option<u32> {
         self.parents.get(&id).copied()
+    }
+
+    pub fn folders(&self, id: u32) -> &[PathBuf] {
+        self.folders.get(&id).map(Vec::as_slice).unwrap_or_default()
+    }
+
+    pub fn link_folder(&mut self, id: u32, path: PathBuf) -> bool {
+        if self.def(id).is_none() || !path.is_absolute() { return false; }
+        let norm = key(&path);
+        let roots = self.folders.entry(id).or_default();
+        if roots.iter().any(|p| key(p) == norm) { return false; }
+        roots.push(path);
+        true
+    }
+
+    pub fn unlink_folder(&mut self, id: u32, path: &Path) {
+        let Some(roots) = self.folders.get_mut(&id) else { return };
+        let norm = key(path);
+        roots.retain(|p| key(p) != norm);
+        if roots.is_empty() { self.folders.remove(&id); }
+    }
+
+    /// A group limits its entire subtree. A child's own roots can narrow it
+    /// further. Inherit dynamically so moving a tag needs no copied rules.
+    pub fn sidebar_tree(&self, folder: Option<&Path>) -> Vec<(&TagDef, usize, bool)> {
+        let mut rows = self.tree();
+        if self.folders.is_empty() { return rows; }
+        let here = folder.map(key);
+        let mut hidden = None;
+        rows.retain(|(tag, depth, _)| {
+            if hidden.is_some_and(|n| *depth > n) { return false; }
+            let roots = self.folders(tag.id);
+            let show = roots.is_empty() || here.as_ref().is_some_and(|k| roots.iter().any(|root| is_at_or_under(k, &key(root))));
+            hidden = (!show).then_some(*depth);
+            show
+        });
+        // Avoid an empty expander when all children are hidden here.
+        let mut below = 0;
+        for (_, depth, branch) in rows.iter_mut().rev() {
+            *branch = below > *depth;
+            below = *depth;
+        }
+        rows
     }
 
     /// A parent is a grouping, not another label written onto each file.
@@ -232,6 +279,7 @@ impl TagStore {
 
     /// Deletes a tag and takes it off every item.
     pub fn remove(&mut self, id: u32) {
+        self.folders.remove(&id);
         // Promote children one level. They keep their IDs and all file links.
         let parent = self.parents.remove(&id);
         self.parents.retain(|_, p| {
@@ -574,6 +622,35 @@ mod tests {
         let restored: TagStore = serde_json::from_slice(&serde_json::to_vec(&t).unwrap()).unwrap();
         assert_eq!(rows(&restored), [(d, 0), (c, 0), (b, 1), (a, 1)]);
         assert_eq!(restored.tags_of(&file), &[b]);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn sidebar_links_match_whole_folder_names_and_follow_the_parent() {
+        let mut t = TagStore::default();
+        t.defs.clear();
+        let root = t.add("root", 1);
+        let child = t.add("child", 2);
+        let leaf = t.add("leaf", 3);
+        let global = t.add("global", 4);
+        t.set_parent(child, Some(root));
+        t.set_parent(leaf, Some(child));
+        assert!(t.link_folder(root, r"D:\Art".into()));
+        assert!(t.link_folder(root, r"\\NAS\share\Art".into()));
+        assert!(!t.link_folder(root, "d:/ART/".into()));
+        let visible = |t: &TagStore, p: &str| t.sidebar_tree(Some(Path::new(p))).into_iter().map(|(d, _, _)| d.id).collect::<Vec<_>>();
+        assert_eq!(visible(&t, r"d:\art"), [root, child, leaf, global]);
+        assert_eq!(visible(&t, r"\\nas\share\art\2026"), [root, child, leaf, global]);
+        assert_eq!(visible(&t, r"D:\Artist"), [global]);
+        assert_eq!(t.sidebar_tree(None).len(), 1);
+        assert!(t.link_folder(child, r"D:\Art\Photos".into()));
+        assert!(!t.sidebar_tree(Some(Path::new(r"D:\Art")))[0].2);
+        assert_eq!(visible(&t, r"D:\Art\Photos"), [root, child, leaf, global]);
+        t.unlink_folder(child, Path::new(r"d:\Art\photos"));
+        t.move_tag(child, TagDrop::Root);
+        assert_eq!(visible(&t, r"Z:\Other"), [global, child, leaf]);
+        t.remove(root);
+        assert!(t.folders(root).is_empty());
     }
 
     #[test]
