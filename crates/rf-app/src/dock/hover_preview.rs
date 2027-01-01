@@ -35,7 +35,7 @@ use gpui::*;
 use rf_ui::FluentBuilder as _;
 use rf_win::dock::{island, toolbar};
 use rf_win::sysstatus::media::{self, PreviewMedia, Transport};
-use rf_win::dock::layout::Rect;
+use rf_win::dock::layout::{DockEdge, Rect, edge_axes};
 use rf_win::dock::panel as geo;
 use rf_win::dock::preview::{self, Input, Layout, Machine, Output};
 use rf_win::dock::winops::{self, WinRef};
@@ -56,6 +56,7 @@ const LOOK_EVERY: Duration = Duration::from_millis(100);
 /// What the middle island tells about the icon the pointer is on.
 #[derive(Clone)]
 pub struct IconInfo {
+    pub mon: host::MonId,
     pub app: DockApp,
     /// The app's picture for the big icon of a window with no live picture (48 px), if the island has it by now.
     pub icon: Option<Arc<RenderImage>>,
@@ -94,7 +95,7 @@ struct PreviewHost {
     shown: bool,
     /// Bumped at every show and hide: a task of an earlier state sees that and does nothing.
     generation: u64,
-    basis: Option<(f32, Rect, i32)>,
+    basis: Option<(f32, Rect, DockEdge, i32)>,
     /// Each app's windows in the order they were first seen (`preview::keep_order`): the cards keep their places.
     orders: std::collections::HashMap<String, Vec<isize>>,
 }
@@ -153,6 +154,11 @@ pub fn icon_hover(info: Option<IconInfo>, cx: &mut App) {
     }
     let input = match info {
         Some(i) => {
+            // The same app can be on two docks. Its key alone would keep the old
+            // preview open and lose the new hover when the monitor check runs.
+            if host_g(cx).info.as_ref().is_some_and(|old| old.mon != i.mon) {
+                dismiss(cx);
+            }
             let key = i.app.key.clone();
             let mut refs = winops::refs(&i.app.windows);
             let host = host_g(cx);
@@ -362,6 +368,45 @@ fn ensure_window(island: &Rc<RefCell<IslandGlass>>, cx: &mut App) -> Option<(Win
     Some((handle, hwnd, true))
 }
 
+// Use the hovered dock's edge together with its work area. A primary dock
+// at the bottom would leave just one pixel above a secondary dock at the top.
+#[derive(Clone, Copy)]
+struct PreviewArea {
+    scale: f32,
+    work: Rect,
+    glass: Rect,
+    edge: DockEdge,
+}
+
+impl PreviewArea {
+    fn current(cx: &App) -> Option<Self> {
+        let (scale, work, glass) = popup_win::anchor_basis(cx)?;
+        Some(Self { scale, work, glass, edge: host::active_edge(cx) })
+    }
+
+    // Track the inward face, ignoring changes in the length of the island.
+    fn basis(self) -> (f32, Rect, DockEdge, i32) {
+        (self.scale, self.work, self.edge, edge_axes(self.glass, self.edge).top)
+    }
+
+    fn room(self, gap: f32) -> (f32, f32) {
+        let work = edge_axes(self.work, self.edge);
+        let along = work.width() as f32 / self.scale;
+        let inward = preview::room_above_with_gap(edge_axes(self.glass, self.edge).top, self.scale, gap, work);
+        if self.edge.is_vertical() { (inward, along) } else { (along, inward) }
+    }
+
+    fn place(self, at: i32, size: (f32, f32), gap: f32) -> Rect {
+        let Self { scale, work, glass, edge } = self;
+        match edge {
+            DockEdge::Bottom => preview::above_icon_with_gap(at, glass.top, size, scale, gap, work),
+            DockEdge::Top => preview::below_icon_with_gap(at, glass.bottom, size, scale, gap, work),
+            DockEdge::Right => preview::beside_icon_with_gap(at, glass.left, size, scale, gap, work),
+            DockEdge::Left => preview::beside_icon_right_with_gap(at, glass.right, size, scale, gap, work),
+        }
+    }
+}
+
 /// Shows the preview of the app `key` (or swaps to it): its cards, then the window, then the glass and the live pictures.
 fn show_now(key: String, started: Instant, cx: &mut App) {
     let Some(h) = cx.try_global::<PreviewHost>() else { return };
@@ -370,11 +415,12 @@ fn show_now(key: String, started: Instant, cx: &mut App) {
         return;
     }
     let Some(info) = h.info.clone().filter(|i| i.app.key == key) else { return };
-    if host::is_fullscreen(cx) {
+    if host::active(cx) != info.mon || host::is_fullscreen(cx) {
         dismiss(cx);
         return;
     }
-    let Some((scale, work, glass)) = popup_win::anchor_basis(cx) else { return };
+    let Some(area) = PreviewArea::current(cx) else { return };
+    let scale = area.scale;
     let Some((handle, hwnd, made_now)) = ensure_window(&info.glass, cx) else {
         log::warn!("dock: cannot make the hover preview's window");
         return;
@@ -385,7 +431,12 @@ fn show_now(key: String, started: Instant, cx: &mut App) {
         return;
     }
     let controls = cx.try_global::<Settings>().is_some_and(|s| s.dock_preview_controls);
-    let grid = preview::grid(alive.len(), work.width() as f32 / scale);
+    let dock = host::size_on(info.mon, cx);
+    let near = cx.try_global::<Settings>().is_some_and(|s| s.dock_preview_near);
+    let gap = if near { preview::preview_gap(info.reach, dock) } else { preview::icon_gap(dock) };
+    let (room_w, room_h) = area.room(gap);
+    // A side dock takes up width. Probe only the cards the final grid can show.
+    let grid = preview::grid(alive.len(), room_w);
     let cards: Vec<Card> = alive.iter().take(grid.shown).map(|&w| Card { win: w, title: winops::window_title(w.hwnd), minimized: winops::is_minimized(w.hwnd) }).collect();
     // The card's height follows the window's shape, so the shapes are asked BEFORE the window is sized: each source is registered to the
     // (hidden or shown) preview window for a moment, asked and given back (`probe_size`); the windows that get no card stay unknown.
@@ -395,33 +446,8 @@ fn show_now(key: String, started: Instant, cx: &mut App) {
     sources.resize(alive.len(), None);
     let unknown = sources.iter().take(cards.len()).filter(|s| s.is_none()).count();
     let probe_took = probe_started.elapsed();
-    // Never taller than the room beside the dock: a layout that would not fit has its boxes capped (the rows are not cut off).
-    use rf_win::dock::layout::DockEdge;
-    let edge = host::dock_edge(cx);
-    let dock = host::size_on(host::active(cx), cx);
-    let near = cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_preview_near);
-    // The near setting places the preview close to the glass (or clear of the grown icon under it) instead of the pop-up gap,
-    // on the bottom, the top or a side edge alike.
-    let near_gap = preview::preview_gap(info.reach, dock);
-    let gap = if near { near_gap } else { preview::icon_gap(dock) };
-    // (the room is measured along the way the preview stands off the dock; mirrored edges are measured as their twin)
-    let (full_w, full_h) = (work.width() as f32 / scale, work.height() as f32 / scale);
-    let room = |px: i32| ((px as f32 / scale) - gap).max(1.0);
-    let (room_w, room_h) = match edge {
-        DockEdge::Bottom => (full_w, room(glass.top - work.top)),
-        DockEdge::Top => (full_w, room(work.bottom - glass.bottom)),
-        DockEdge::Right => (room(glass.left - work.left), full_h),
-        DockEdge::Left => (room(work.right - glass.right), full_h),
-    };
     let layout = preview::layout_in(&sources, room_w, room_h);
-    let size = layout.size();
-    let at = info.anchor_x.round() as i32;
-    let rect = match edge {
-        DockEdge::Bottom => preview::above_icon_with_gap(at, glass.top, size, scale, gap, work),
-        DockEdge::Top => preview::below_icon_with_gap(at, glass.bottom, size, scale, gap, work),
-        DockEdge::Right => preview::beside_icon_with_gap(at, glass.left, size, scale, gap, work),
-        DockEdge::Left => preview::beside_icon_right_with_gap(at, glass.right, size, scale, gap, work),
-    };
+    let rect = area.place(info.anchor_x.round() as i32, layout.size(), gap);
     let dark = info.glass.borrow().dark();
     let (count, hidden, anchor) = (cards.len(), grid.hidden, info.anchor_x.round() as i32);
     let _ = handle.update(cx, |v, _, cx| v.set_cards(cards, layout, info.icon.clone(), info.icon_small.clone(), scale, cx));
@@ -429,7 +455,7 @@ fn show_now(key: String, started: Instant, cx: &mut App) {
         let host = host_g(cx);
         host.generation += 1;
         host.shown = true;
-        host.basis = Some((scale, work, glass.top));
+        host.basis = Some(area.basis());
         host.rect = rect;
         host.generation
     };
@@ -498,9 +524,9 @@ fn look_once(generation: u64, cx: &mut App) -> bool {
     let then = h.basis;
     let key = h.machine.shown().cloned();
     let rect = h.rect;
-    let now = popup_win::anchor_basis(cx).map(|(s, w, g)| (s, w, g.top));
+    let area = PreviewArea::current(cx);
     // (the setting switched off while it is open: the pointer's events are not followed any more, so it must not stay)
-    if host::is_fullscreen(cx) || now != then || !enabled(cx) {
+    if host::is_fullscreen(cx) || area.map(PreviewArea::basis) != then || !enabled(cx) {
         dismiss(cx);
         return false;
     }
@@ -508,10 +534,9 @@ fn look_once(generation: u64, cx: &mut App) -> bool {
     // The pointer. Windows tells a window that the pointer left it but sends no last move, so a pointer that goes from a card out of
     // the preview, or from an icon up out of the dock's window, is never reported by the toolkit's hover events. Read it here; the
     // machine ignores a repeat of what it already knows.
-    if let (Some(cursor), Some((scale, _, glass))) = (geo::cursor(), popup_win::anchor_basis(cx))
+    if let (Some(cursor), Some(PreviewArea { scale, glass, edge, .. })) = (geo::cursor(), area)
         && {
-            let edge = host::dock_edge(cx);
-            let axes = |r| rf_win::dock::layout::edge_axes(r, edge);
+            let axes = |r| edge_axes(r, edge);
             let pointer = host::logical_point(cursor, edge);
             // Every island glass counts as the dock here. A running app on the left island opens this same preview and
             // counting only the middle glass closed it while the pointer still rested on that icon (issue 5443).
@@ -1007,6 +1032,58 @@ impl Render for PreviewView {
 #[cfg(test)]
 mod tests {
     use super::with_alpha;
+
+    #[test]
+    fn previews_open_inward_on_each_secondary_dock_even_when_home_is_at_the_bottom() {
+        use super::{PreviewArea, Rect, edge_axes, preview};
+        use crate::settings::{DockPosition, Settings};
+        let mut settings = Settings { dock_position_per_display: true, ..Default::default() };
+        let work = Rect::new(-1440, -1121, 0, 1439);
+        for pos in [DockPosition::Top, DockPosition::Left, DockPosition::Right, DockPosition::Bottom] {
+            settings.dock_display_positions.insert("secondary".into(), pos);
+            let edge = settings.dock_position_for("secondary").edge();
+            assert_eq!(settings.dock_position_for("home"), DockPosition::Bottom);
+            let axes = edge_axes(work, edge);
+            let band = Rect::new(axes.left, axes.bottom - 76, axes.right, axes.bottom - 4);
+            let glass = rf_win::dock::layout::edge_axes_back(band, edge);
+            for scale in [1.0, 1.25, 1.5, 2.0] {
+                let area = PreviewArea { scale, work, glass, edge };
+                for gap in [preview::icon_gap(1.0), preview::preview_gap(0.0, 1.0)] {
+                    let (w, h) = area.room(gap);
+                    let size = (272.0, 182.0);
+                    assert!(w >= size.0 && h >= size.1);
+                    for at in [axes.left + 8, (axes.left + axes.right) / 2, axes.right - 8] {
+                        let rect = area.place(at, size, gap);
+                        assert!(work.covers(&rect), "{pos:?} {scale} {rect:?}");
+                        assert_eq!(rect.width(), (size.0 * scale).round() as i32);
+                        assert_eq!(rect.height(), (size.1 * scale).round() as i32);
+                        let placed = edge_axes(rect, edge);
+                        assert_eq!(placed.bottom, band.top - (gap * scale).round() as i32);
+                        assert!(placed.left <= at && at < placed.right);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn side_preview_grid_uses_only_the_width_beside_the_dock() {
+        use super::{DockEdge, PreviewArea, Rect, preview};
+        let work = Rect::new(3440, 195, 4520, 2115);
+        let glass = Rect::new(3444, 195, 3516, 1280);
+        let area = PreviewArea { work, glass, scale: 1.25, edge: DockEdge::Left };
+        let (w, h) = area.room(16.0);
+        assert_eq!((w, h), (984.0 / 1.25, 1920.0 / 1.25));
+        let layout = preview::layout_in(&[None; 24], w, h);
+        let rect = area.place(300, layout.size(), 16.0);
+        assert!(work.covers(&rect));
+        assert_eq!(rect.left, glass.right + 20);
+        assert_eq!(rect.width(), (layout.size().0 * area.scale).round() as i32);
+        let resized = Rect { right: glass.right + 10, ..glass };
+        assert_ne!(area.basis(), PreviewArea { glass: resized, ..area }.basis());
+        let longer = Rect { bottom: glass.bottom + 10, ..glass };
+        assert_eq!(area.basis(), PreviewArea { glass: longer, ..area }.basis());
+    }
 
     #[test]
     fn an_open_preview_tracks_taskbar_changes_without_reopening_a_closed_card() {

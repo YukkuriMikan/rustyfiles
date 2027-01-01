@@ -1324,7 +1324,7 @@ impl MiddleIsland {
                 (Some(DockItem::App(a)), Some(anchor_x)) if a.running() => {
                     let s = cx.global::<crate::settings::Settings>();
                     let reach = rf_win::dock::preview::icon_reach(s.dock_magnify.strength().peak(), BASELINE + if s.dock_labels { LABEL_H } else { 0.0 });
-                    Some(hover_preview::IconInfo { app: a.clone(), icon: self.icon_for(ix, 48.0, cx), icon_small: self.icon_for(ix, 16.0, cx), anchor_x, reach, glass: self.glass.clone() })
+                    Some(hover_preview::IconInfo { mon: self.mon, app: a.clone(), icon: self.icon_for(ix, 48.0, cx), icon_small: self.icon_for(ix, 16.0, cx), anchor_x, reach, glass: self.glass.clone() })
                 }
                 _ => None,
             };
