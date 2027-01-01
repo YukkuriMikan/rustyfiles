@@ -20,28 +20,30 @@ Everyone who takes part, here, on Discord and in the add-ons' repositories, foll
 You need [Rust](https://rustup.rs) (stable) and, on Windows, the Visual Studio Build Tools with the
 "Desktop development with C++" workload.
 
-```
-cargo run --release -p rf-app --bin rustyfiles   # run it
-cargo test -p rf-app -p rf-win -p rf-core        # the main test suites
-```
-
-If you build several worktrees or run AI agents at the same time, use the guard:
+On Windows, use the guard for local builds and tests, including portable releases.
 
 ```
-scripts\cargo-guard.cmd test -p rf-app -p rf-win -p rf-core   # Windows
-scripts/cargo-guard.sh test -p rf-app -p rf-win -p rf-core     # Linux and macOS
+scripts\cargo-guard.cmd build --release -p rf-app -p rf-dialog -p rf-shellguard -p rf-launcher -p rf-elevate
+scripts\cargo-guard.cmd test -p rf-app -p rf-win -p rf-core
 ```
 
-It runs one cargo build at a time, at most 4 compiler jobs, without incremental cache or
-dev/test debug info, at a lower priority, so parallel builds share the machine and disk instead
-of competing for them. With a shared Cargo `build.build-dir`, use `cargo clean -p <crate>`, not
+On Linux and macOS, use `scripts/cargo-guard.sh` when building several worktrees or
+running agents concurrently.
+
+The guard runs one Cargo command at a time with lower priority and defaults to four compiler
+jobs, no incremental cache and no dev/test debug info. On Windows, Cargo and all its children
+share a 50% CPU cap, even with an explicit `-j`. The guard stops before starting Cargo if
+Windows cannot apply the cap. Invoking Cargo directly bypasses the guard. Run
+`scripts\test-cargo-guard.ps1` to verify the Windows guard.
+
+With a shared Cargo `build.build-dir`, use `cargo clean -p <crate>`, not
 plain `cargo clean`, which empties the cache of every project using it.
 
 Try your change in a copy that does not touch your own settings:
 
 ```
 $env:RUSTYFILES_CONFIG_DIR = "$env:TEMP\rf-test"; $env:RUSTYFILES_MULTI_INSTANCE = "1"
-cargo run -p rf-app --bin rustyfiles -- C:\some\folder
+.\target\release\rustyfiles.exe C:\some\folder
 ```
 
 The macOS app (`macos/`, `crates/rf-mac`) is built on a Mac only; it is not part of the Windows

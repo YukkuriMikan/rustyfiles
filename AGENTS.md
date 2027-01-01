@@ -32,7 +32,8 @@ RustyFiles 公式（`gelenmedya/rustyfiles`）は更新の参照・取り込み�
 
 ## 検証と安全
 
-- 不具合は再現または計測で原因を特定し、修正後に同じ条件で確認する。壊れやすいロジックに回帰テストを加え、変更に関係するテストを実行する。主要なテストは `cargo test -p rf-app -p rf-win -p rf-core`。
+- Windows のローカルビルドはメイン PC で行う。通常作業・定期更新ともに、ポータブル版の隔離ビルドやテスト用に生成するスクリプトも含め、コンパイルを伴う Cargo コマンドは必ず `scripts\cargo-guard.cmd` 経由で実行する。ビルド全体の CPU 上限は 50%。設定に失敗したら原因を解消してから同じ経路で再実行する。
+- 不具合は再現または計測で原因を特定し、修正後に同じ条件で確認する。壊れやすいロジックに回帰テストを加え、変更に関係するテストを実行する。主要なテストは `scripts\cargo-guard.cmd test -p rf-app -p rf-win -p rf-core`。
 - RustyFiles と DirectLook の画面操作試験は Windows Sandbox 内で行う。ビルドと単体テストはホストでよい。試験用の本体・Dock を利用者のデスクトップで起動せず、Sandbox が利用できない場合は未検証として報告する。実機固有の試験が必要なら先に相談する。導入後のファイル照合・常駐確認はホストで行う。
 - `powershell.exe -NoProfile -File scripts/test-sandbox.ps1 -PortableDir <展開先>` でポータブル版を検証する。既定は起動とフォルダー移動の試験。個別の試験は `-TestScript <単独で動くps1>` で渡し、ゲストの `RF_TEST_EXE`、`RF_TEST_ROOT`、`RF_TEST_RESULTS` を使う。試験データと設定はゲスト内に作成し、結果と画像だけを `target/sandbox/<ID>/results` に保存する。専用の空の `RUSTYFILES_CONFIG_DIR` と `RUSTYFILES_MULTI_INSTANCE=1` を維持する。[起動例](CONTRIBUTING.md#building)を参照。
 - `wsb.exe` を使い、試験ごとに新しい ID の Sandbox を起動してその ID だけを終了する。他のチャットなどで使用中の Sandbox には接続せず、終了もさせない。`-PrepareOnly` は共有用ファイルと構成の準備だけを行うため、試験合格には数えない。

@@ -76,7 +76,7 @@ if ($zip) {
 } else {
     if (-not $NoBuild) {
         Push-Location $root
-        cargo build --release -p rf-app -p rf-dialog -p rf-shellguard -p rf-launcher -p rf-elevate
+        & (Join-Path $PSScriptRoot 'cargo-guard.cmd') build --release -p rf-app -p rf-dialog -p rf-shellguard -p rf-launcher -p rf-elevate
         if ($LASTEXITCODE -ne 0) { Pop-Location; throw "The build failed." }
         Pop-Location
     }
@@ -88,7 +88,7 @@ if ($zip) {
     # (the switch "Features that need administrator rights" sets this helper up: without it beside the app the switch stays off)
     $elevated = Join-Path $root "target\release\rustyfiles-elevated.exe"
 }
-foreach ($e in @($exe, $dlExe, $dll)) { if (-not (Test-Path $e)) { throw "Not found: $e (build with: cargo build --release -p rf-app -p rf-dialog -p rf-shellguard -p rf-launcher -p rf-elevate)" } }
+foreach ($e in @($exe, $dlExe, $dll)) { if (-not (Test-Path $e)) { throw "Not found: $e (build with: scripts\cargo-guard.cmd build --release -p rf-app -p rf-dialog -p rf-shellguard -p rf-launcher -p rf-elevate)" } }
 
 New-Item -ItemType Directory $dest -Force | Out-Null
 $running = @(Get-Process rustyfiles, directlook -ErrorAction SilentlyContinue)
