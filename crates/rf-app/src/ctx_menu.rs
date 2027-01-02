@@ -1007,14 +1007,12 @@ impl FolderView {
             v.push(Item::action(label, icon(L::Star), move |_, cx| crate::tags::set_favorite(&paths, add, cx)));
         }
         // in a single tag's view: take that tag off here, without going to the item's folder (issue 469)
-        if let rf_core::history::Location::Tag(id) = self.location().clone() && !self.multiple_tags() && self.saved_tag_name().is_none() {
+        if let rf_core::history::Location::Tag(id) = self.location().clone() && !self.multiple_tags() && self.saved_tag_name().is_none()
+            && let Some(label) = crate::tags::removal_label(&cx.global::<crate::tags::Tags>().0, id) {
             let paths = items.to_vec();
             let direct = paths.iter().any(|p| cx.global::<crate::tags::Tags>().0.has(p, id));
-            v.push(Item::action(t!("Etiketi kaldır"), icon(L::Tag), act(me, move |this, _, cx| {
-                crate::tags::update(cx, |t| {
-                    let on: Vec<PathBuf> = paths.iter().filter(|p| t.has(p, id)).cloned().collect();
-                    t.toggle(&on, id);
-                });
+            v.push(Item::action(label, icon(L::Tag), act(me, move |this, _, cx| {
+                crate::tags::remove_from_selection(&paths, id, cx);
                 this.refresh(cx);
             })).enabled(direct));
         }
@@ -1022,11 +1020,11 @@ impl FolderView {
             v.push(Item::sub(t!("Etiketler"), icon(L::Tag), crate::tags::menu_items(items, cx)));
             // outside a tag's view, where "Remove tag" already takes that one tag off (issue 4904)
             if !matches!(self.location(), rf_core::history::Location::Tag(_))
-                && cx.global::<crate::tags::Tags>().0.any_tagged(items)
+                && let Some(label) = crate::tags::clear_label(&cx.global::<crate::tags::Tags>().0, items)
             {
                 let paths = items.to_vec();
-                v.push(Item::action(t!("Tüm etiketleri kaldır"), icon(L::Tag), act(me, move |_, _, cx| {
-                    crate::tags::update(cx, |t| t.clear(&paths));
+                v.push(Item::action(label, icon(L::Tag), act(me, move |_, _, cx| {
+                    crate::tags::clear_selection(&paths, cx);
                     cx.notify();
                 })));
             }

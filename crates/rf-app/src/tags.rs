@@ -272,6 +272,53 @@ pub fn set_favorite(paths: &[PathBuf], add: bool, cx: &mut App) {
     edit(cx, t!("Favoriler"), |store| store.set_favorite(paths, add));
 }
 
+// One action removes a direct assignment, another clears the selection, and
+// the sidebar can delete a definition. Keep those scopes distinct (issues 469, 4904, 4932).
+fn menu_name(name: &str) -> String {
+    crate::i18n::td(name).replace(char::is_control, " ")
+}
+
+pub(crate) fn removal_label(store: &TagStore, id: u32) -> Option<String> {
+    let name = menu_name(&store.def(id)?.name);
+    Some(t!("“{name}” etiketini kaldır").replace("{name}", &name))
+}
+
+pub(crate) fn remove_from_selection(paths: &[PathBuf], id: u32, cx: &mut App) {
+    let Some(label) = removal_label(&cx.global::<Tags>().0, id) else { return };
+    edit(cx, &label, |store| {
+        let direct: Vec<_> = paths.iter().filter(|p| store.has(p, id)).cloned().collect();
+        store.toggle(&direct, id);
+    });
+}
+
+fn menu_names(store: &TagStore, ids: &[u32]) -> String {
+    let mut names = ids.iter().take(2).filter_map(|&id| store.def(id))
+        .map(|d| menu_name(&d.name)).collect::<Vec<_>>().join(", ");
+    if ids.len() > 2 { names.push('…'); }
+    names
+}
+
+pub(crate) fn clear_label(store: &TagStore, paths: &[PathBuf]) -> Option<String> {
+    // Stop at the first omitted name, even on a very large selection.
+    let mut ids = Vec::new();
+    for &id in paths.iter().flat_map(|p| store.tags_of(p)) {
+        if !ids.contains(&id) { ids.push(id); }
+        if ids.len() == 3 { break; }
+    }
+    if ids.is_empty() { return None; }
+    Some(t!("Tüm etiketleri kaldır ({names})").replace("{names}", &menu_names(store, &ids)))
+}
+
+pub(crate) fn clear_selection(paths: &[PathBuf], cx: &mut App) {
+    let Some(label) = clear_label(&cx.global::<Tags>().0, paths) else { return };
+    edit(cx, &label, |store| store.clear(paths));
+}
+
+pub(crate) fn native_label(label: &str) -> String {
+    // Win32 interprets a single ampersand as an access key.
+    label.replace('&', "&&")
+}
+
 /// Colored badge dot placed at the top-right corner of a `relative()` folder icon container.
 pub fn corner_dot(tag_color: Hsla, ring: Hsla) -> Div {
     div()
@@ -360,34 +407,12 @@ pub fn name_dialog(existing: Option<(u32, String)>, done: impl Fn(&mut App) + 's
     );
 }
 
-/// Asks before the tag goes: it leaves every item that has it.
-pub fn delete_dialog(id: u32, window: &mut Window, cx: &mut App) {
-    let store = &cx.global::<Tags>().0;
-    if store.smart.iter().any(|s| s.terms.iter().any(|t| t.1 == id)) {
-        return bulk::confirm(vec![id], None, window, cx);
-    }
-    if store.defs.iter().any(|d| store.parent(d.id) == Some(id)) {
-        return editor::delete(id, window, cx);
-    }
-    crate::prompt::show(
-        t!("Etiket silinsin mi?"),
-        Some(t!("Etiket tüm öğelerden kaldırılır. Dosyalar silinmez.").to_string()),
-        None,
-        vec![
-            crate::prompt::Button::new(t!("Sil"), crate::prompt::Kind::Danger, move |_, _, cx| {
-                update(cx, |t| t.remove(id));
-                Ok(())
-            }),
-            crate::prompt::Button::cancel(),
-        ],
-        window,
-        cx,
-    )
-}
-
 /// Asks before clearing a tag from every file that carries it.
 pub fn clear_dialog(id: u32, window: &mut Window, cx: &mut App) {
-    let n = cx.global::<Tags>().0.paths_with(id).len();
+    let store = &cx.global::<Tags>().0;
+    let Some(def) = store.def(id) else { return };
+    let name = menu_name(&def.name);
+    let n = store.paths_with(id).len();
     if n == 0 {
         return;
     }
@@ -397,7 +422,7 @@ pub fn clear_dialog(id: u32, window: &mut Window, cx: &mut App) {
     };
     crate::prompt::show(
         t!("Etiket tüm dosyalardan kaldırılsın mı?"),
-        Some(note),
+        Some(format!("“{name}”\n{note}")),
         None,
         vec![
             crate::prompt::Button::new(t!("Kaldır"), crate::prompt::Kind::Danger, move |_, _, cx| {
@@ -469,6 +494,7 @@ fn sidebar_menu_at(id: u32, store: &TagStore, here: Option<&Path>) -> Option<Vec
     let def = store.def(id)?;
     // (the name as the list shows it: a tag the app came with is kept under its Turkish name, issue 320)
     let (shown, now) = (crate::i18n::td(&def.name), def.color);
+    let name = menu_name(&def.name);
     let has_items = !store.paths_with(id).is_empty();
     Some(vec![
         Item::action(t!("Yeniden adlandır"), MenuIcon::Lucide(L::Pencil), move |window, cx| {
@@ -479,11 +505,11 @@ fn sidebar_menu_at(id: u32, store: &TagStore, here: Option<&Path>) -> Option<Vec
         Item::sub(t!("Üst etiket"), MenuIcon::Lucide(L::FolderTree), editor::parent_items(id, store)),
         Item::sub(t!("Gösterileceği klasörler"), MenuIcon::Lucide(L::Folder), editor::folder_items(id, store, here)),
         Item::Separator,
-        Item::action(t!("Tüm dosyalardan kaldır"), MenuIcon::Lucide(L::X), move |window, cx| {
+        Item::action(t!("Tüm öğelerden “{name}” etiketini kaldır…").replace("{name}", &name), MenuIcon::Lucide(L::X), move |window, cx| {
             clear_dialog(id, window, cx)
         })
         .enabled(has_items),
-        Item::action(t!("Sil"), MenuIcon::Lucide(L::Trash), move |window, cx| delete_dialog(id, window, cx)),
+        Item::action(t!("“{name}” etiketini sil…").replace("{name}", &name), MenuIcon::Lucide(L::Trash), move |window, cx| editor::delete(id, window, cx)),
     ])
 }
 
@@ -588,6 +614,34 @@ mod sidebar_tests {
     use super::{COLORS, sidebar_menu};
     use crate::fluent_menu::{Item, Sub};
     use rf_core::tags::TagStore;
+
+    #[test]
+    fn removal_labels_name_the_tag_and_distinguish_all_scopes() {
+        let mut store = TagStore::default();
+        let a = store.add("A&B", 1);
+        let b = store.add("旅行", 2);
+        let c = store.add("Third", 3);
+        let paths = [std::path::PathBuf::from("one"), std::path::PathBuf::from("two")];
+        assert!(super::clear_label(&store, &paths).is_none());
+        store.assign(&paths, a);
+        store.assign(&paths[1..], b);
+        let single = super::removal_label(&store, a).unwrap();
+        assert!(single.contains("A&B") && !single.contains("旅行"));
+        assert!(super::native_label(&single).contains("A&&B"));
+        let all = super::clear_label(&store, &paths).unwrap();
+        assert!(all.contains("旅行") && all.matches("A&B").count() == 1);
+        assert_ne!(super::clear_label(&store, &paths[..1]).unwrap(), single);
+        store.assign(&paths[1..], c);
+        assert!(super::clear_label(&store, &paths).unwrap().contains('…'));
+        let menu = sidebar_menu(a, &store).unwrap();
+        let [.., Item::Action { label: clear, .. }, Item::Action { label: delete, .. }] = &menu[..] else { panic!() };
+        assert!(clear.contains("A&B") && delete.contains("A&B"));
+        assert_ne!(clear, delete);
+        assert_ne!(single, clear.to_string());
+        assert_eq!(super::menu_name("A\tB\nC"), "A B C");
+        store.remove(a);
+        assert!(super::removal_label(&store, a).is_none());
+    }
 
     #[test]
     fn sidebar_parent_choices_exclude_the_tag_and_its_descendants() {

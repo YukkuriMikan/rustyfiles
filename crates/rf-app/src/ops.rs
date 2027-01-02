@@ -1889,11 +1889,17 @@ impl FolderView {
                 v.push(item(MENU_FAVORITE, label));
             }
             v.push(item(MENU_TAGS, t!("Etiketle…")));
-            if tag_view_id.is_some() {
+            let tags = &cx.global::<crate::tags::Tags>().0;
+            if let Some(id) = tag_view_id {
                 // A combination does not name a single assignment to remove.
-                if !self.multiple_tags() && self.saved_tag_name().is_none() { v.push(item(MENU_REMOVE_TAG, t!("Etiketi kaldır"))); }
-            } else if cx.global::<crate::tags::Tags>().0.any_tagged(&items) {
-                v.push(item(MENU_CLEAR_TAGS, t!("Tüm etiketleri kaldır")));
+                if !self.multiple_tags() && self.saved_tag_name().is_none()
+                    && let Some(label) = crate::tags::removal_label(tags, id) {
+                    let mut row = item(MENU_REMOVE_TAG, &crate::tags::native_label(&label));
+                    row.enabled = items.iter().any(|p| tags.has(p, id));
+                    v.push(row);
+                }
+            } else if let Some(label) = crate::tags::clear_label(tags, &items) {
+                v.push(item(MENU_CLEAR_TAGS, &crate::tags::native_label(&label)));
             }
             v.push(item(MENU_SHELF, t!("Rafa ekle\tCtrl+Shift+S")));
             // as in our own menu, where it is a submenu (issue 1074: "Send with Ferry" was missing with "Always the classic
@@ -2062,15 +2068,11 @@ impl FolderView {
                 }
                 MenuOutcome::Custom(MENU_REMOVE_TAG) => {
                     if let Some(id) = tag_view_id {
-                        crate::tags::update(cx, |t| {
-                            let on: Vec<PathBuf> =
-                                tag_items.iter().filter(|p| t.has(p, id)).cloned().collect();
-                            t.toggle(&on, id);
-                        });
+                        crate::tags::remove_from_selection(&tag_items, id, cx);
                     }
                 }
                 MenuOutcome::Custom(MENU_CLEAR_TAGS) => {
-                    crate::tags::update(cx, |t| t.clear(&tag_items));
+                    crate::tags::clear_selection(&tag_items, cx);
                     cx.notify();
                 }
                 MenuOutcome::Custom(MENU_FERRY) => v.ferry_menu(tag_items.clone(), cx),

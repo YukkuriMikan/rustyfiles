@@ -142,7 +142,9 @@ pub fn menu(ids: &[u32], here: Option<&Path>, pos: Point<Pixels>, window: &mut W
         let ids = all.clone();
         picker::show(blocked.clone(), Default::default(), move |into, w, cx| confirm(ids.clone(), Some(into), w, cx), w,cx);
     }));
-    rows.push(Item::action(t!("Etiketleri sil"), MenuIcon::Lucide(L::Trash), move |w,cx| confirm(remove.clone(), None, w,cx)));
+    let label = t!("{n} etiketi sil ({names})…").replace("{n}", &ids.len().to_string())
+        .replace("{names}", &super::menu_names(store, ids));
+    rows.push(Item::action(label, MenuIcon::Lucide(L::Trash), move |w,cx| confirm(remove.clone(), None, w,cx)));
     fluent_menu::show_context(Menu { quick: Vec::new(), items: rows }, pos, window, cx);
 }
 

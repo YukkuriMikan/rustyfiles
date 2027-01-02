@@ -413,6 +413,11 @@ fn localized(i: u16, id: u32) -> Option<&'static str> {
             translations.entry(key_id("Dosya yollarını denetle")).or_insert("ファイルの参照先を確認");
             translations.entry(key_id("Doğrulanamayan yollar")).or_insert("確認できなかったパス");
             translations.entry(key_id("Etiket araçları")).or_insert("タグの操作");
+            translations.entry(key_id("“{name}” etiketini kaldır")).or_insert("タグ「{name}」を外す");
+            translations.entry(key_id("Tüm etiketleri kaldır ({names})")).or_insert("全タグを外す（{names}）");
+            translations.entry(key_id("Tüm öğelerden “{name}” etiketini kaldır…")).or_insert("全項目から「{name}」を外す…");
+            translations.entry(key_id("“{name}” etiketini sil…")).or_insert("タグ「{name}」を削除…");
+            translations.entry(key_id("{n} etiketi sil ({names})…")).or_insert("タグを{n}件削除（{names}）…");
             translations.entry(key_id("Etiket ara")).or_insert("タグを検索");
             translations.entry(key_id("Etiket bakımı")).or_insert("タグの整理");
             translations.entry(key_id("Etiket ekle")).or_insert("タグを追加");

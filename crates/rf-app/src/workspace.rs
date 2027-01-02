@@ -8994,10 +8994,10 @@ impl Workspace {
         if !root && cx.global::<crate::settings::Settings>().menu.tags {
             items.push(Item::sub(t!("Etiketler"), MenuIcon::Lucide(L::Tag), crate::tags::menu_items(std::slice::from_ref(&path), cx)));
             // one-click clear for a tagged sidebar folder, matching the folder list's right-click menu (issue 4904)
-            if cx.global::<crate::tags::Tags>().0.any_tagged(std::slice::from_ref(&path)) {
+            if let Some(label) = crate::tags::clear_label(&cx.global::<crate::tags::Tags>().0, std::slice::from_ref(&path)) {
                 let p = path.clone();
-                items.push(Item::action(t!("Tüm etiketleri kaldır"), MenuIcon::Lucide(L::Tag), move |_, cx| {
-                    crate::tags::update(cx, |t| t.clear(std::slice::from_ref(&p)));
+                items.push(Item::action(label, MenuIcon::Lucide(L::Tag), move |_, cx| {
+                    crate::tags::clear_selection(std::slice::from_ref(&p), cx);
                 }));
             }
         }
