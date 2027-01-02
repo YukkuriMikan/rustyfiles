@@ -47,7 +47,8 @@ foreach ($relative in $files) {
 if ([IO.Path]::GetExtension($TestScript) -ne '.ps1') { throw 'Specify a standalone PowerShell test.' }
 [IO.File]::Copy((Get-Item -LiteralPath $TestScript).FullName, "$inputDir\test.ps1")
 [IO.File]::Copy("$PSScriptRoot\sandbox\guest.ps1", "$inputDir\guest.ps1")
-@{ id=$id; hostName=$env:COMPUTERNAME; files=$hashes } | ConvertTo-Json | Set-Content -LiteralPath "$inputDir\build.json" -Encoding UTF8
+@{ id=$id; hostName=$env:COMPUTERNAME; files=$hashes; testHash=(Get-FileHash -LiteralPath "$inputDir\test.ps1").Hash } |
+    ConvertTo-Json | Set-Content -LiteralPath "$inputDir\build.json" -Encoding UTF8
 $config = @"
 <Configuration>
   <Networking>Disable</Networking>

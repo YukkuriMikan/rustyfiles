@@ -22,42 +22,11 @@ $CargoArgs = @($args)
 
 # Cargo's -j counts jobs, not threads inside rustc, LLVM or the linker.
 # Join the job before launching Cargo so all descendants share one CPU budget.
-Add-Type -ErrorAction Stop -TypeDefinition @'
-using System;
-using System.ComponentModel;
-using System.Diagnostics;
-using System.Runtime.InteropServices;
-using Microsoft.Win32.SafeHandles;
-
-public static class CargoBuildJob {
-    [StructLayout(LayoutKind.Sequential)]
-    struct CpuRateInfo { public uint Flags, Rate; }
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    static extern SafeFileHandle CreateJobObjectW(IntPtr attributes, string name);
-    [DllImport("kernel32.dll", SetLastError = true)]
-    static extern bool SetInformationJobObject(SafeFileHandle job, int type, ref CpuRateInfo info, int size);
-    [DllImport("kernel32.dll", SetLastError = true)]
-    static extern bool AssignProcessToJobObject(SafeFileHandle job, IntPtr process);
-
-    public static void LimitCpu(uint percent) {
-        const int JobObjectCpuRateControlInformation = 15;
-        const uint Enable = 1, HardCap = 4;
-        var rate = new CpuRateInfo { Flags = Enable | HardCap, Rate = percent * 100 };
-        using (var process = Process.GetCurrentProcess())
-        using (var job = CreateJobObjectW(IntPtr.Zero, null)) {
-            if (job.IsInvalid ||
-                !SetInformationJobObject(job, JobObjectCpuRateControlInformation, ref rate, Marshal.SizeOf(rate)) ||
-                !AssignProcessToJobObject(job, process.Handle))
-                throw new Win32Exception(Marshal.GetLastWin32Error());
-            // The job survives closing this handle until the last member exits.
-        }
-    }
-}
-'@
+Add-Type -ErrorAction Stop -Path (Join-Path $PSScriptRoot 'CargoBuildJob.cs')
 
 $mutex = New-Object System.Threading.Mutex($false, 'Local\rustyfiles-cargo-guard')
 $locked = $false
+$job = $null
 $code = 0
 try {
     # (a build that was killed leaves the mutex "abandoned": the wait throws, but it is ours then)
@@ -69,7 +38,7 @@ try {
     } catch [System.Threading.AbandonedMutexException] {}
     $locked = $true
     try {
-        [CargoBuildJob]::LimitCpu(50)
+        $job = [CargoBuildJob]::new()
     } catch {
         throw "cargo-guard: cannot enforce the CPU limit, build cancelled. $($_.Exception.GetBaseException().Message)"
     }
@@ -80,6 +49,10 @@ try {
     }
     $code = $LASTEXITCODE
 } finally {
+    if ($null -ne $job) {
+        $job.Dispose()
+        if ($job.Failed -and $code -eq 0) { $code = 1 }
+    }
     if ($locked) { try { $mutex.ReleaseMutex() } catch {} }
     $mutex.Dispose()
 }

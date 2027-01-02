@@ -32,19 +32,26 @@ running agents concurrently.
 
 The guard runs one Cargo command at a time with lower priority and defaults to four compiler
 jobs, no incremental cache and no dev/test debug info. On Windows, Cargo and all its children
-share a 50% CPU cap, even with an explicit `-j`. The guard stops before starting Cargo if
+share an adaptive CPU cap of 10–80%, even with an explicit `-j`. Every two seconds the guard
+subtracts build CPU time from system use and targets 80% total CPU. It lowers the cap immediately
+and raises it by up to ten percentage points per sample. Other apps are never capped.
+The guard stops before starting Cargo if
 Windows cannot apply the cap. Invoking Cargo directly bypasses the guard. Run
 `scripts\test-cargo-guard.ps1` to verify the Windows guard.
 
 With a shared Cargo `build.build-dir`, use `cargo clean -p <crate>`, not
 plain `cargo clean`, which empties the cache of every project using it.
 
-Try your change in a copy that does not touch your own settings:
+Run Windows UI tests in a fresh Windows Sandbox with a staged portable build:
 
 ```
-$env:RUSTYFILES_CONFIG_DIR = "$env:TEMP\rf-test"; $env:RUSTYFILES_MULTI_INSTANCE = "1"
-.\target\release\rustyfiles.exe C:\some\folder
+powershell.exe -NoProfile -File scripts/test-sandbox.ps1 -PortableDir target/rustyfiles-portable
 ```
+
+Use only trusted builds and test scripts. The runner disables networking and clipboard sharing.
+After checking the input hashes, the disposable guest turns off Smart App Control for local builds.
+It records the previous and current states in `target/sandbox/<id>/results/result.json`.
+The guest is discarded after the test. Host settings and other sandboxes are unchanged.
 
 The macOS app (`macos/`, `crates/rf-mac`) is built on a Mac only; it is not part of the Windows
 workspace.

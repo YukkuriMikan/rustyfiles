@@ -2,7 +2,9 @@
 $ErrorActionPreference = 'Stop'
 if ($PSScriptRoot -ne 'C:\RfInput') { throw 'Run scripts/test-sandbox.ps1 on the host.' }
 $build = Get-Content -LiteralPath "$PSScriptRoot\build.json" -Raw -Encoding UTF8 | ConvertFrom-Json
-if ($build.hostName -eq $env:COMPUTERNAME) { throw 'Refusing to run guest code on the host.' }
+if (!$build.hostName -or $build.hostName -eq $env:COMPUTERNAME -or
+    $env:USERNAME -ne 'WDAGUtilityAccount' -or $build.id -notmatch '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' -or
+    !(Test-Path -LiteralPath 'C:\RfResults' -PathType Container)) { throw 'Expected a fresh RustyFiles sandbox.' }
 $result = @{ id=$build.id; status='failed'; guest=$env:COMPUTERNAME }
 $env:RF_TEST_RESULTS = 'C:\RfResults'
 try {
@@ -23,6 +25,25 @@ try {
     $result.exeHash = (Get-FileHash -LiteralPath $env:RF_TEST_EXE).Hash
     $result.version = (Get-Item -LiteralPath $env:RF_TEST_EXE).VersionInfo.ProductVersion
     Copy-Item -LiteralPath "$PSScriptRoot\test.ps1" -Destination "$dir\test.ps1"
+    if ($result.exeHash -ne $build.files.'current\rustyfiles.exe' -or
+        (Get-FileHash -LiteralPath "$dir\test.ps1").Hash -ne $build.testHash) { throw 'Unexpected test input.' }
+
+    # Offline disposable guest only. Smart App Control cannot establish a
+    # reputation for local builds. Leave Defender and managed policies alone.
+    $policy = 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy'
+    $setting = 'VerifiedAndReputablePolicyState'
+    $state = Get-ItemPropertyValue -LiteralPath $policy -Name $setting -ErrorAction SilentlyContinue
+    $result.smartAppControlBefore = $state
+    if ($state -in 1,2) {
+        $tool = Join-Path $env:SystemRoot 'System32\CiTool.exe'
+        if (!(Test-Path -LiteralPath $tool -PathType Leaf)) { throw 'Guest does not support Smart App Control refresh.' }
+        Set-ItemProperty -LiteralPath $policy -Name $setting -Value 0 -Type DWord
+        & $tool -r *> "$env:RF_TEST_RESULTS\refresh.log"
+        if ($LASTEXITCODE -ne 0) { throw "Guest policy refresh failed ($LASTEXITCODE)." }
+        $state = Get-ItemPropertyValue -LiteralPath $policy -Name $setting
+        if ($state -ne 0) { throw 'Guest Smart App Control is still active.' }
+    }
+    $result.smartAppControlAfter = $state
     Set-Location -LiteralPath $dir
     & "$PSHOME\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$dir\test.ps1" *> "$env:RF_TEST_RESULTS\test.log"
     if ($LASTEXITCODE -ne 0) { throw "Test exit $LASTEXITCODE" }
