@@ -25,6 +25,8 @@ use crate::theme::{self, Palette};
 // the sidebar's folder tree (setting `sidebar_tree`): the view and the window's hooks for it
 #[path = "sidebar_tree.rs"]
 pub(crate) mod sidebar_tree;
+#[path = "tag_tools.rs"]
+mod tag_tools;
 #[path = "release_paths.rs"]
 mod release_paths;
 pub(crate) use release_paths::release_paths;
@@ -96,7 +98,7 @@ impl Render for PinDrag {
 // Tag drags stay internal. In particular they must never become file drops.
 #[derive(Clone)]
 struct TagDrag {
-    id: u32,
+    ids: Vec<u32>,
     title: SharedString,
     target: std::cell::Cell<Option<TagDrop>>,
 }
@@ -115,7 +117,7 @@ impl TagDrag {
         let store = &cx.global::<crate::tags::Tags>().0;
         let mut ancestor = Some(id);
         while let Some(tag) = ancestor {
-            if self.id == tag { return self.target.set(None); }
+            if self.ids.contains(&tag) { return self.target.set(None); }
             ancestor = store.parent(tag);
         }
         let y = pos.y - bounds.origin.y;
@@ -1079,6 +1081,8 @@ pub struct Workspace {
     // Enter targets the arrow-selected result rather than the first result in this filter session.
     filter_arrow_used: bool,
     filter_input: Entity<InputState>,
+    tag_search: Entity<InputState>,
+    tag_rows: crate::tags::tree::SidebarCache,
     /// The open project's name being typed in the sidebar.
     project_naming: Option<projects_view::ProjectNaming>,
     parent_backspace: ParentBackspace,
@@ -2900,6 +2904,24 @@ fn route_ipc_step(msg: String, cx: &mut App) -> RouteStep {
             crate::look::ipc::send(crate::look::ipc::Msg::Stepped(id, next), false);
             return RouteStep::Done(true);
         }
+        Some(crate::look::ipc::ToApp::Favorite(shown)) => {
+            // Only the exact path in a live tag view can be starred. A late
+            // message must never toggle the new selection after an arrow key.
+            let followed = LOOK_FOLLOWED.lock().unwrap().clone();
+            let current = crate::folder_view::QUICK_LOOK_OPEN.load(std::sync::atomic::Ordering::Relaxed)
+                && followed.as_ref() == Some(&shown)
+                && look_owner(Some(&shown), cx).is_some_and(|(_,view)| {
+                    let v = view.read(cx);
+                    matches!(v.location(), Location::Tag(_)) && !v.loading && v.renaming.is_none()
+                        && v.deleting_preview.upgrade().is_none() && v.preview_target().is_some_and(|(p,_)| p == shown)
+                });
+            if current && !cx.global::<crate::tags::Tags>().0.tags_of(&shown).is_empty() {
+                let on = !cx.global::<crate::tags::Tags>().0.is_favorite(&shown);
+                crate::tags::set_favorite(std::slice::from_ref(&shown), on, cx);
+                crate::look::ipc::send(crate::look::ipc::Msg::FavoriteState(shown, on), false);
+            }
+            return RouteStep::Done(true);
+        }
         Some(crate::look::ipc::ToApp::Delete(shown, permanently)) => {
             delete_from_quick_look(shown, permanently, cx);
             return RouteStep::Done(true);
@@ -3466,6 +3488,7 @@ impl Workspace {
         let address = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Yol girin")));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Ada ya da *.pdf gibi bir kalıba göre arayın; Enter alt klasörlere de bakar")));
         let filter_input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Dosya adı")));
+        let tag_search = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Etiket ara")));
 
         let mut subs = Vec::new();
         // Intercept before GPUI dispatches BackspaceBack or the input's delete action.
@@ -3603,6 +3626,9 @@ impl Workspace {
                 }
             }
             _ => {}
+        }));
+        subs.push(cx.subscribe_in(&tag_search, window, |_: &mut Self, _, ev: &InputEvent, _, cx| {
+            if let InputEvent::Change = ev { cx.notify(); }
         }));
         subs.push(cx.subscribe_in(&filter_input, window, |this, input, ev: &InputEvent, window, cx| match ev {
             InputEvent::Change => {
@@ -3867,6 +3893,8 @@ impl Workspace {
             filter_bar: false,
             filter_arrow_used: false,
             filter_input,
+            tag_search,
+            tag_rows: Default::default(),
             project_naming: None,
             parent_backspace: ParentBackspace::default(),
             list_delete_down: false,
@@ -9201,7 +9229,7 @@ impl Workspace {
                                 if !remote {
                                     crate::undo::push(crate::undo::UndoOp::Renamed { from: from.clone(), to: to.clone() });
                                 }
-                                crate::tags::update(cx, |t| t.moved(&from, &to));
+                                crate::tags::sync_paths(cx, |t| t.moved(&from, &to));
                                 let _ = me.update(cx, |ws, cx| ws.place_renamed(&from, &to, cx));
                             });
                         }
@@ -9905,6 +9933,8 @@ impl Workspace {
         let sort_label = (windows_theme && self.viewport_w >= 1200.).then(|| crate::i18n::tx("Sırala", "Sort"));
         let view_label = (windows_theme && self.viewport_w >= 1200.).then(|| crate::i18n::tx("Görünüm", "View"));
         let filter_on = self.filter_bar;
+        let tag_view = matches!(tab.location(), Location::Tag(_));
+        let favorites_only = tab.favorites_only();
         let can_filter = filter_button_enabled(filter_on, tab.location());
         let cloud = tab.location().cloud_address().is_some() && !tab.loading && tab.error.is_none();
         // the shares of a server are not renamed, cut or deleted (`status_center::has_root`), and nothing is made or pasted beside them
@@ -10380,6 +10410,13 @@ impl Workspace {
                 let mut els: Vec<AnyElement> = Vec::new();
                 for key in order {
                     let el: Option<AnyElement> = match key.as_str() {
+                        "favorites" => (tag_view && on("favorites")).then(|| {
+                            toggle("cb-favorites", L::Star, t!("Yalnızca favorileri göster"), "", favorites_only, true, look("favorites"), cx,
+                                |this, _, cx| {
+                                    this.with_tab(cx, |v, cx| v.toggle_favorites(cx));
+                                    cx.notify();
+                                }).into_any_element()
+                        }),
                         "filter" => on("filter").then(|| {
                             toggle("cb-filter", L::ListFilter, t!("Filtrele"), "", filter_on, can_filter, crate::toolbar_layout::Look::Icon, cx, Self::toggle_filter_bar)
                                 .into_any_element()
@@ -11245,8 +11282,23 @@ impl Workspace {
                         .child(Icon::new(L::Eject).size(icon::SM).text_color(p.text_tertiary)),
                 )
             })
-            // Ctrl: in a new tab, as in Explorer, the folder tree and the bookmarks bar (issue 5400); a plain click too with the setting
+            // Tags combine within the active pane. Other places keep Ctrl to open a new tab (issue 5400).
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                if let Location::Tag(id) = &target
+                    && (ev.modifiers().shift || ev.modifiers().control)
+                {
+                    if ev.click_count() == 1 {
+                        let join = match (ev.modifiers().control, ev.modifiers().shift) {
+                            (true, true) => crate::tags::Join::Not,
+                            (true, false) => crate::tags::Join::And,
+                            _ => crate::tags::Join::Or,
+                        };
+                        this.with_tab(cx, |v, cx| v.combine_tag(*id, join, cx));
+                        this.focus_active(window, cx);
+                        cx.notify();
+                    }
+                    return;
+                }
                 let on = cx.global::<crate::settings::Settings>().sidebar_in_new_tab;
                 if !ev.modifiers().control && !this.click_opens_tab(on, &target, cx) {
                     this.navigate(target.clone(), window, cx);
@@ -11299,9 +11351,10 @@ impl Workspace {
             })
             .when_some(if let Location::Tag(id) = target3 { Some(id) } else { None }, |d, id| {
                 let here = self.active_tab().read(cx).location().path().map(Path::to_path_buf);
+                let ids = self.active_tab().read(cx).selected_tag_ids(id);
                 d.on_mouse_down(MouseButton::Right, move |_: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    crate::tags::editor::menu(id, here.as_deref(), window.mouse_position(), window, cx);
+                    crate::tags::bulk::menu(&ids, here.as_deref(), window.mouse_position(), window, cx);
                 })
             })
             .when(matches!(target3, Location::RecycleBin), |d| {
@@ -12171,29 +12224,42 @@ impl Workspace {
                     .drag_over::<TagDrag>(move |s, _, _, _| s.bg(drop_bg).border_b_2().border_color(drop_border))
                     .on_drop(|drag: &TagDrag, _, cx| {
                         cx.stop_propagation();
-                        editor::move_tag(drag.id, TagDrop::Root, cx);
+                        crate::tags::bulk::move_group(&drag.ids, TagDrop::Root, cx);
                     })
                     .when(!rail, |d| d.child(div().flex_1().min_w_0().child(heading)))
+                    .when(!rail, |d| d.child(div().id("sb-tag-tools").size(px(24.)).flex().items_center().justify_center()
+                        .rounded(theme::RADIUS_SM).cursor_pointer().hover(|s| s.bg(p.hover))
+                        .tooltip(|_, cx| rf_ui::tooltip::label(t!("Etiket araçları"), cx))
+                        .child(Icon::new(L::Ellipsis).size(icon::SM).text_color(p.text_secondary))
+                        .on_click(cx.listener(|this, _, w, cx| this.tag_tools(w, cx)))))
                     .when(rail, |d| d.justify_center())
                     .child(add),
             );
             if !folded("tags") {
-                let mut hidden_below = None;
+                use crate::tags::tree::List;
+                if !rail {
+                    col = col.child(div().px_2().py_1().flex_shrink_0()
+                        .child(crate::text_menu::input(&self.tag_search).form(p.hover)
+                            .h(rf_ui::tokens::input::TOOLBAR_HEIGHT).clear_button(t!("Temizle"))));
+                    col = col.children(self.smart_rows(p, cx));
+                }
                 // Opening a tag should not make that group disappear under the pointer.
                 let folder = if matches!(cur, Location::Tag(_)) {
                     self.active_tab().read(cx).history.back_entries().find(|l| !matches!(l, Location::Tag(_))).and_then(Location::path)
                 } else { cur.path() };
-                let rows: Vec<_> = cx.global::<crate::tags::Tags>().0.sidebar_tree(folder).into_iter().filter_map(|(d, depth, branch)| {
-                    if hidden_below.is_some_and(|n| depth > n) { return None; }
-                    let closed = branch && folded(&editor::fold_key(d.id));
-                    hidden_below = closed.then_some(depth);
-                    Some((d.clone(), depth, branch, closed))
-                }).collect();
-                for (d, depth, branch, closed) in rows {
+                let store = &cx.global::<crate::tags::Tags>().0;
+                let search = self.tag_search.read(cx).value();
+                let search = if rail { "" } else { search.trim() };
+                let rows = self.tag_rows.rows(store, folder, search, cx);
+                if !search.is_empty() && rows.is_empty() {
+                    col = col.child(div().px_3().py_1().text_xs().text_color(p.text_secondary).child(t!("Eşleşen öğe yok")));
+                }
+                for &(ref d, node, open) in rows.iter() {
                     let id = d.id;
+                    let ids = self.active_tab().read(cx).selected_tag_ids(id);
                     let here = cur.path().map(Path::to_path_buf);
                     let loc = Location::Tag(id);
-                    let active = cur == loc;
+                    let active = self.active_tab().read(cx).tag_selected(id);
                     let label = crate::i18n::td(&d.name);
                     let row = self.sidebar_item(
                         ("sb-tag", id as usize).into(), L::Tag, crate::tags::color(d.color), label.clone(),
@@ -12201,7 +12267,7 @@ impl Workspace {
                     );
                     col = col.child(
                         h_flex().id(("sb-tag-zone", id as usize)).flex_shrink_0().items_center().rounded(theme::RADIUS_SM)
-                            .on_drag(TagDrag { id, title: label.clone().into(), target: Default::default() }, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                            .on_drag(TagDrag { ids: ids.clone(), title: if ids.len() > 1 { format!("{} ({})", label, ids.len()).into() } else { label.clone().into() }, target: Default::default() }, |drag, _, _, cx| cx.new(|_| drag.clone()))
                             .on_drag_move::<TagDrag>(move |ev, _, cx| ev.drag(cx).over(id, ev.bounds, ev.event.position, cx))
                             .drag_over::<TagDrag>(move |s, drag, _, _| match drag.target_for(id) {
                                 Some(TagDrop::Before(_)) => s.border_t_2().border_color(drop_border),
@@ -12212,25 +12278,16 @@ impl Workspace {
                             .on_drop(move |drag: &TagDrag, _, cx| {
                                 cx.stop_propagation();
                                 if let Some(target) = drag.target_for(id) {
-                                    editor::move_tag(drag.id, target, cx);
+                                    crate::tags::bulk::move_group(&drag.ids, target, cx);
                                 }
                             })
                             .when(!rail, |d| {
-                                d.pl(px(14. * depth.min(6) as f32)).child(
-                                    div().id(("sb-tag-fold", id as usize)).size(px(18.)).flex_shrink_0()
-                                        .flex().items_center().justify_center()
-                                        .when(branch, |d| {
-                                            d.role(Role::Button).aria_label(label).aria_expanded(!closed)
-                                                .rounded(theme::RADIUS_SM).hover(|s| s.bg(p.hover)).cursor_pointer()
-                                                .child(Icon::new(if closed { L::ChevronRight } else { L::ChevronDown }).size(icon::XS).text_color(p.text_secondary))
-                                                .on_click(move |_, _, cx| crate::settings::update(cx, |s| s.toggle_sidebar_section(&editor::fold_key(id))))
-                                        }),
-                                )
+                                d.pl(px(14. * node.depth.min(6) as f32)).child(List::Sidebar.arrow(node, open, label, p))
                             })
                             .child(div().flex_1().min_w_0().child(row))
                             .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
                                 cx.stop_propagation();
-                                editor::menu(id, here.as_deref(), ev.position, window, cx);
+                                crate::tags::bulk::menu(&ids, here.as_deref(), ev.position, window, cx);
                             })
                             .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_bg).border_1().border_color(drop_border))
                             .on_drag_move::<ExternalPaths>(|ev, _, _| {

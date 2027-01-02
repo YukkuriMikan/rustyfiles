@@ -61,18 +61,22 @@ pub fn setting_for(mb: u32) -> Option<u32> {
 /// go until the total is down to 90 % of the budget (a batch, so that the cache does not sort
 /// again on every frame it is a little over).
 pub fn eviction_victims(items: &[(u64, u64, usize)], total: usize, budget: usize) -> Vec<u64> {
+    oldest_first(items.iter().copied(), total, budget)
+}
+
+/// Heapify one buffer, then visit only the oldest entries needed to reach
+/// the target. Most of the cache stays in place when scrolling.
+pub fn oldest_first(items: impl Iterator<Item = (u64, u64, usize)>, total: usize, budget: usize) -> Vec<u64> {
+    use std::{cmp::Reverse, collections::BinaryHeap};
     if total <= budget {
         return Vec::new();
     }
     let target = budget / 10 * 9;
-    let mut order: Vec<(u64, u64, usize)> = items.to_vec();
-    order.sort_unstable_by_key(|&(_, tick, _)| tick);
+    let mut order: BinaryHeap<_> = items.map(|(key, tick, bytes)| Reverse((tick, key, bytes))).collect();
     let mut left = total;
     let mut out = Vec::new();
-    for (key, _, bytes) in order {
-        if left <= target {
-            break;
-        }
+    while left > target {
+        let Some(Reverse((_, key, bytes))) = order.pop() else { break };
         left -= charge(bytes).min(left);
         out.push(key);
     }
@@ -128,6 +132,24 @@ mod tests {
         assert!(eviction_victims(&items, 1000, 1000).is_empty());
         assert!(eviction_victims(&items, 10, 1000).is_empty());
         assert!(eviction_victims(&[], 5000, 1000).is_empty());
+    }
+
+    #[test]
+    fn mixed_thumbnails_match_the_full_sort_at_every_budget() {
+        let items: Vec<_> = (0..4096u64).map(|k| (k, (k * 1337) % 4096, (k as usize * 19) % 70000)).collect();
+        let mut sorted = items.clone();
+        sorted.sort_unstable_by_key(|x| x.1);
+        let total = items.iter().map(|v| charge(v.2)).sum::<usize>();
+        for budget in [0, 100, total / 2, total - 1, total, total + 1] {
+            let mut left = total;
+            let mut expected = Vec::new();
+            for &(k,_,b) in &sorted {
+                if total <= budget || left <= budget / 10 * 9 { break; }
+                expected.push(k);
+                left -= charge(b);
+            }
+            assert_eq!(eviction_victims(&items, total, budget), expected);
+        }
     }
 
     #[test]

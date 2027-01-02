@@ -44,6 +44,7 @@ impl Choices {
 }
 
 fn open(me: WeakEntity<Workspace>, pos: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    crate::tags::tree::List::Filter.reset(cx);
     let body: crate::flyout::Body = Rc::new(move |p, _, cx| {
         let Some(ws) = me.upgrade() else { return div().into_any_element() };
         render(&ws, p, cx)
@@ -112,7 +113,8 @@ fn render(ws: &Entity<Workspace>, p: &Palette, cx: &mut App) -> AnyElement {
         let tab = ws.read(cx).active_tab().read(cx);
         (tab.choices.clone(), extensions_of(&tab.entries, &tab.choices.exts))
     };
-    let tags = cx.global::<crate::tags::Tags>().0.defs.clone();
+    use crate::tags::tree::List;
+    let tags = List::Filter.rows(cx.global::<crate::tags::Tags>().0.tree(), cx);
 
     let types = FileType::ALL.into_iter().enumerate().map(|(i, kind)| {
         let (sign, name) = kind.look();
@@ -137,10 +139,13 @@ fn render(ws: &Entity<Workspace>, p: &Palette, cx: &mut App) -> AnyElement {
         .into_iter()
         .enumerate()
         .map(|(i, size)| pick(("fp-size", i).into(), None, size.label(), now.sizes.contains(&size), p, act(&me, move |c| toggle(&mut c.sizes, size))));
-    let tag_chips = tags.iter().map(|tag| {
+    let tag_chips = tags.into_iter().map(|(tag, node, open)| {
         let id = tag.id;
+        let label = crate::i18n::td(&tag.name);
         let dot = div().size(px(10.)).rounded_full().bg(crate::tags::color(tag.color)).into_any_element();
-        pick(("fp-tag", id as usize).into(), Some(dot), crate::i18n::td(&tag.name), now.tags.contains(&id), p, act(&me, move |c| c.choose_tag(id)))
+        h_flex().flex_shrink_0().items_center().pl(px(node.depth.min(8) as f32 * 14.))
+            .child(List::Filter.arrow(node, open, label.clone(), p))
+            .child(pick(("fp-tag", id as usize).into(), Some(dot), label, now.tags.contains(&id), p, act(&me, move |c| c.choose_tag(id))))
     });
     let untagged = pick("fp-untagged".into(), None, t!("Etiketsiz"), now.untagged, p, act(&me, Choices::choose_untagged));
 
@@ -161,7 +166,8 @@ fn render(ws: &Entity<Workspace>, p: &Palette, cx: &mut App) -> AnyElement {
         .child(title(p, t!("Boyut")))
         .child(chips("fp-sizes").children(sizes))
         .child(title(p, t!("Etiketler")))
-        .child(chips("fp-tags").children(tag_chips).child(untagged))
+        .child(v_flex().id("fp-tags").px_4().gap_1().max_h(px(CHIPS_HIGH)).overflow_y_scroll()
+            .items_start().children(tag_chips).child(untagged))
         .child(switch_row("fp-all-tags", t!("Seçilen etiketlerin tümü bulunsun"), now.all_tags, p, act(&me, |c| c.all_tags = !c.all_tags)))
         .child(switch_row("fp-folders", t!("Klasörleri gizle"), now.hide_folders, p, act(&me, |c| c.hide_folders = !c.hide_folders)))
         .into_any_element()

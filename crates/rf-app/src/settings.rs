@@ -360,6 +360,7 @@ pub fn update(cx: &mut App, f: impl FnOnce(&mut Settings)) {
         cx.update_global::<Settings, _>(|s, _| s.hyperdrive_enabled = true);
     }
     let s = cx.global::<Settings>().clone();
+    if s.tag_expand_depth != old.tag_expand_depth { crate::tags::tree::reset(cx); }
     let window_changed = window_theme_changed(&old, &s);
     let directlook_reload = window_changed
         || s.run_in_background != old.run_in_background
@@ -1002,6 +1003,16 @@ mod tests {
 show_hidden = true").unwrap();
         assert_eq!(odd.preview_position, PreviewPos::Right);
         assert!(odd.show_hidden);
+    }
+
+    #[test]
+    fn tag_depth_defaults_to_children_and_round_trips_zero() {
+        let mut s: Settings = toml::from_str("").unwrap();
+        assert_eq!(s.tag_expand_depth, 1);
+        for depth in [0, 1, 5] {
+            s.tag_expand_depth = depth;
+            assert_eq!(toml::from_str::<Settings>(&toml::to_string(&s).unwrap()).unwrap().tag_expand_depth, depth);
+        }
     }
 
     /// A click on a sidebar section's heading folds it, a second click opens it; the other sections stay as they were, and the

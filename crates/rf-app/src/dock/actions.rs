@@ -179,21 +179,39 @@ fn addon_launch(path: std::path::PathBuf, lang: &str, theme: crate::settings::Th
     Launch::Exe { path, args: format!("--lang {lang} --theme {}", theme.code()) }
 }
 
-/// A click on an app: start, bring forward or minimise, as `rf_win::dock::model::click_action` decides.
-pub fn click_app(app: &DockApp, foreground: isize) {
-    let action = rf_win::dock::model::click_action(&rf_win::switcher::mru::last_used_first(&app.windows), foreground, rf_win::window::is_minimized(foreground));
-    let cursor = rf_win::window::cursor_pos().unwrap_or((0, 0));
-    if action == ClickAction::Start {
-        rf_win::look::win::allow_any_foreground();
+// Activating a window moves it to the front of the MRU list. Always picking
+// the second entry would bounce between two windows and never reach a third.
+#[derive(Default)]
+struct WindowCycle(Vec<isize>);
+impl gpui::Global for WindowCycle {}
+
+impl WindowCycle {
+    fn click(&mut self, enabled: bool, windows: &[isize], foreground: isize, minimized: bool) -> ClickAction {
+        let normal = rf_win::dock::model::click_action(windows, foreground, minimized);
+        if !enabled || windows.len() < 2 || !matches!(normal, ClickAction::Minimize(_)) {
+            self.0.clear();
+            return normal;
+        }
+        self.0.retain(|hwnd| windows.contains(hwnd));
+        for &hwnd in windows {
+            if !self.0.contains(&hwnd) { self.0.push(hwnd); }
+        }
+        let Some(index) = self.0.iter().position(|&h| h == foreground) else { return normal };
+        ClickAction::Raise(self.0[(index + 1) % self.0.len()])
     }
-    perform(action, app.launch.clone(), None, cursor, true, |_| {});
 }
 
-/// [`click_app`] that says how it went: `done` is called from the worker thread when the action is over, with `None` when it worked and
+pub fn app_action(app: &DockApp, cx: &mut gpui::App) -> ClickAction {
+    let foreground = rf_win::dock::foreground_root();
+    let enabled = cx.global::<crate::settings::Settings>().dock_cycle_windows;
+    let windows = rf_win::switcher::mru::last_used_first(&app.windows);
+    cx.default_global::<WindowCycle>().click(enabled, &windows, foreground, rf_win::window::is_minimized(foreground))
+}
+
+/// Use the same decision as the icon animation. `done` runs on the worker thread, with `None` when it worked and
 /// with the sentence for the user (`shellless::start_failure_text`, the one the Start panel shows) when it failed. The dock's icon shakes
 /// on it. `here` is the clicked dock's screen when a started app's window is to open there (`open_here::wish`).
-pub fn click_app_reporting(app: &DockApp, foreground: isize, here: Option<super::open_here::Wish>, done: impl FnOnce(Option<String>) + Send + 'static) {
-    let action = rf_win::dock::model::click_action(&rf_win::switcher::mru::last_used_first(&app.windows), foreground, rf_win::window::is_minimized(foreground));
+pub fn click_app_reporting(app: &DockApp, action: ClickAction, here: Option<super::open_here::Wish>, done: impl FnOnce(Option<String>) + Send + 'static) {
     let cursor = rf_win::window::cursor_pos().unwrap_or((0, 0));
     if action == ClickAction::Start {
         rf_win::look::win::allow_any_foreground();
@@ -347,6 +365,25 @@ fn ensure_chat_window_front(hwnd: isize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grouped_clicks_survive_mru_reordering_and_window_changes() {
+        use ClickAction::*;
+        let mut cycle = WindowCycle::default();
+        assert_eq!(cycle.click(true, &[1, 2, 3], 9, false), Raise(1));
+        assert_eq!(cycle.click(true, &[1, 2, 3], 1, false), Raise(2));
+        assert_eq!(cycle.click(true, &[2, 1, 3], 2, false), Raise(3));
+        assert_eq!(cycle.click(true, &[3, 2, 1], 3, false), Raise(1));
+        assert_eq!(cycle.click(true, &[1, 3, 4], 1, false), Raise(3));
+        assert_eq!(cycle.click(true, &[3, 1, 4], 3, false), Raise(4));
+        assert_eq!(cycle.click(true, &[5, 6], 5, false), Raise(6));
+        assert_eq!(cycle.click(true, &[6, 5], 6, false), Raise(5));
+        assert_eq!(cycle.click(false, &[6, 5], 6, false), Minimize(6));
+        assert_eq!(cycle.click(true, &[6, 5], 6, true), Raise(6));
+        assert_eq!(cycle.click(true, &[6], 6, false), Minimize(6));
+        assert_eq!(cycle.click(true, &[6], 6, true), Raise(6));
+        assert_eq!(cycle.click(true, &[], 6, false), Start);
+    }
 
     #[test]
     fn the_search_field_opens_the_quick_search_the_way_the_launch_argument_does() {

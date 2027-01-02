@@ -1,4 +1,4 @@
 interface:
-  display_name: "RustyFiles タグ整理"
-  short_description: "RustyFilesのタグでファイルを移動せずに分類・整理する"
-  default_prompt: "$rustyfiles-tags を使って、指定したファイルの既存タグを確認し、分類案をプレビューしてください。"
+  display_name: "RustyFiles タグとお気に入り"
+  short_description: "ファイルを移動せずにRustyFilesのタグとお気に入りを整理する"
+  default_prompt: "$rustyfiles-tags を使って、指定したファイルのタグとお気に入りを確認し、変更案をプレビューしてください。"

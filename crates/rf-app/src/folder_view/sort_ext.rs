@@ -410,7 +410,7 @@ mod tests {
         s.defs.push(TagDef { id: 7, name: "Mavi".into(), color: 1 });
         s.defs.push(TagDef { id: 3, name: "Kırmızı".into(), color: 2 });
         let mut add = |path: &str, tags: &[u32]| {
-            s.items.insert(path.to_lowercase(), Tagged { path: path.into(), tags: tags.to_vec() });
+            s.items.insert(path.to_lowercase(), Tagged { path: path.into(), tags: tags.to_vec(), favorite: false });
         };
         add(r"C:\Docs\Report.txt", &[3]);
         add(r"C:\Docs\both.txt", &[3, 7]);
@@ -472,7 +472,7 @@ mod tests {
     fn the_table_of_a_plain_folder_holds_only_the_tagged_items_directly_in_it() {
         let mut s = store();
         let mut add = |path: &str| {
-            s.items.insert(path.to_lowercase(), Tagged { path: path.into(), tags: vec![3] });
+            s.items.insert(path.to_lowercase(), Tagged { path: path.into(), tags: vec![3], favorite: false });
         };
         add(r"C:\Docs\Sub\deep.txt"); // a subfolder's item
         add(r"C:\DocsX\near.txt"); // a folder whose name starts the same
@@ -488,7 +488,7 @@ mod tests {
         assert_eq!(tag_table_in(&s, Path::new(r"C:\Docs\")), t);
         assert_eq!(tag_table_in(&s, Path::new(r"C:\")).len(), 0);
         let mut root = store();
-        root.items.insert(r"c:\top.txt".into(), Tagged { path: r"C:\top.txt".into(), tags: vec![7] });
+        root.items.insert(r"c:\top.txt".into(), Tagged { path: r"C:\top.txt".into(), tags: vec![7], favorite: false });
         assert_eq!(tag_table_in(&root, Path::new(r"C:\")).keys().collect::<Vec<_>>(), vec![r"c:\top.txt"]);
         // the plain folder's table and the whole table agree on every item in the folder
         for (k, v) in &t {
@@ -512,7 +512,7 @@ mod tests {
         let mut s = store();
         s.items.clear();
         for (p, tag) in [("/home/me/Docs/Report.txt", 3), ("/home/me/Docs/sub/deep.txt", 3), ("/top.txt", 7)] {
-            s.items.insert(rf_core::navtree::norm(Path::new(p)), Tagged { path: p.into(), tags: vec![tag] });
+            s.items.insert(rf_core::navtree::norm(Path::new(p)), Tagged { path: p.into(), tags: vec![tag], favorite: false });
         }
         let docs = PathBuf::from("/home/me/Docs");
         let t = tag_table_in(&s, &docs);
@@ -548,7 +548,7 @@ mod tests {
         let mut s = store();
         for i in 0..1000 {
             let p = format!(r"C:\Big\file{i:06}.txt");
-            s.items.insert(p.to_lowercase(), Tagged { path: p.into(), tags: vec![3] });
+            s.items.insert(p.to_lowercase(), Tagged { path: p.into(), tags: vec![3], favorite: false });
         }
         let t0 = std::time::Instant::now();
         let table = tag_table(&s);

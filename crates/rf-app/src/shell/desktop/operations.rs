@@ -652,7 +652,7 @@ impl DesktopView {
                 Ok(true) => {
                     crate::undo::push(crate::undo::UndoOp::Renamed { from: from.clone(), to: to.clone() });
                     cx.update(|cx| {
-                        crate::tags::update(cx, |t| t.moved(&from, &to));
+                        crate::tags::sync_paths(cx, |t| t.moved(&from, &to));
                         crate::places::pins_follow(cx, &from, Some(&to));
                     });
                     // the cell goes with the item; the folder watcher shows the new name a moment later

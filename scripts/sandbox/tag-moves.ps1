@@ -79,13 +79,48 @@ try {
     Test-Assignment "$dir\renamed\one.txt" '2'
     [IO.File]::Copy("$dir\renamed\one.txt","$dir\copy.txt")
     Test-Assignment "$dir\copy.txt" ''
+    # A PowerShell pipeline may pass the sole path as a JSON string.
+    $one = @{op='assign';id=2;paths="$dir\copy.txt"}
+    if ((Invoke-TagRequest $one).applied) { throw 'Single path dry run wrote tags' }
+    Test-Assignment "$dir\copy.txt" ''
+    if ((Invoke-TagRequest $one -Apply).data.affected -ne 1) { throw 'Single path assign failed' }
+    $scalar = Invoke-TagRequest @{op='get';paths="$dir\copy.txt"}
+    if ($scalar.data.items.Count -ne 1 -or ($scalar.data.items[0].ids -join ',') -ne '2') { throw 'Single path get failed' }
+    $one.op = 'unassign'
+    if ((Invoke-TagRequest $one -Apply).data.affected -ne 1) { throw 'Single path unassign failed' }
+    Test-Assignment "$dir\copy.txt" ''
     $change = @{op='assign';id=1;paths=@("$dir\renamed\one.txt")}
     if ((Invoke-TagRequest $change).applied) { throw 'Dry run wrote tags' }
     Test-Assignment "$dir\renamed\one.txt" '2'
     if (!(Invoke-TagRequest $change -Apply).applied) { throw 'Assign failed' }
+    $star = @{op='favorite';paths="$dir\renamed\one.txt"}
+    if ((Invoke-TagRequest $star).applied -or (Invoke-TagRequest @{op='favorites'}).data.total -ne 0) { throw 'Favorite dry run wrote tags' }
+    if (!(Invoke-TagRequest $star -Apply).applied) { throw 'Favorite failed' }
+    $new = (Invoke-TagRequest @{op='create';name='temp-merge'} -Apply).data.id
+    $empty = (Invoke-TagRequest @{op='create';name='temp-empty'} -Apply).data.id
+    $audit = Invoke-TagRequest @{op='maintenance'}
+    if ($audit.applied -or $audit.changed -or !($audit.data.items | Where-Object { $_.kind -eq 'empty' -and $_.id -eq $empty })) {
+        throw 'Read-only maintenance did not report unused tag'
+    }
+    $batch = @{op='batch';commands=@(@{op='edit';id=$empty;name='renamed-temp'},@{op='move';id=$empty;target=@{into=1}})}
+    $plan = Invoke-TagRequest $batch
+    if (!$plan.changed -or $plan.applied -or $plan.data.results.Count -ne 2) { throw 'Batch preview failed' }
+    if (!(Invoke-TagRequest $batch -Apply).applied) { throw 'Batch apply failed' }
+    $updated = (Invoke-TagRequest @{op='list'}).data.items | Where-Object { $_.id -eq $empty }
+    if ($updated.name -ne 'renamed-temp' -or $updated.parent -ne 1) { throw 'Batch readback failed' }
+    if (!(Invoke-TagRequest @{op='assign';id=$new;paths=$star.paths} -Apply).applied) { throw 'Extra assignment failed' }
+    $merge = @{op='merge';id=$new;into=2}
+    if ((Invoke-TagRequest $merge).data.duplicates -ne 1) { throw 'Incorrect merge preview' }
+    Test-Assignment $star.paths "2,1,$new"
+    if (!(Invoke-TagRequest $merge -Apply).applied) { throw 'Merge failed' }
+    if (!(Invoke-TagRequest @{op='delete';id=$empty} -Apply).applied) { throw 'Empty tag deletion failed' }
     Stop-Manager
     [IO.File]::Move("$dir\renamed\one.txt","$dir\offline.txt")
     Start-Manager
+    Test-Assignment "$dir\offline.txt" '2,1'
+    $found = Invoke-TagRequest @{op='favorites';id=1}
+    if ($found.data.total -ne 1 -or $found.data.items[0].path -ne "$dir\offline.txt") { throw 'Favorite did not follow the file' }
+    if (!(Invoke-TagRequest @{op='unfavorite';paths="$dir\offline.txt"} -Apply).applied) { throw 'Unfavorite failed' }
     Test-Assignment "$dir\offline.txt" '2,1'
     Test-Assignment "$dir\renamed\one.txt" ''
     Test-Assignment "$dir\old\one.txt" ''

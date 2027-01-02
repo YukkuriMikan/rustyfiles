@@ -63,8 +63,8 @@ pub fn order(saved: &[String], explorer: bool) -> Vec<String> {
 }
 
 /// The right group's buttons in the ordinary look and in the Windows File Explorer look (there Sort and View stand in the left group).
-const RIGHT: [&str; 4] = ["filter", "sort", "view", "preview"];
-const RIGHT_EXPLORER: [&str; 2] = ["filter", "preview"];
+const RIGHT: [&str; 5] = ["favorites", "filter", "sort", "view", "preview"];
+const RIGHT_EXPLORER: [&str; 3] = ["favorites", "filter", "preview"];
 
 /// The right group's order (issue 405: "allow users to arrange the order of the items on the right side"): the saved names this look
 /// has, each once, then the ones the saved list does not name in their default order.
@@ -225,10 +225,10 @@ mod right_order_tests {
     #[test]
     fn the_right_group_keeps_its_saved_order_and_gets_the_missing_buttons() {
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        assert_eq!(right_order(&[], false), s(&["filter", "sort", "view", "preview"]));
-        assert_eq!(right_order(&s(&["preview", "filter"]), false), s(&["preview", "filter", "sort", "view"]));
+        assert_eq!(right_order(&[], false), s(&["favorites", "filter", "sort", "view", "preview"]));
+        assert_eq!(right_order(&s(&["preview", "filter"]), false), s(&["preview", "filter", "favorites", "sort", "view"]));
         // a name the look has not is left out (Sort stands in the left group of the Explorer look)
-        assert_eq!(right_order(&s(&["sort", "preview"]), true), s(&["preview", "filter"]));
+        assert_eq!(right_order(&s(&["sort", "preview"]), true), s(&["preview", "favorites", "filter"]));
     }
 }
 

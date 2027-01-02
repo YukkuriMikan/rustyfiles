@@ -2180,6 +2180,9 @@ impl Preview {
             }
         }
 
+        if self.pair.is_none() {
+            col = col.children(crate::tags::picker::preview(&path, &p, cx));
+        }
         let mut props = v_flex().w_full().gap_1p5();
         for (k, v) in self.property_rows(&path, &e, cx) {
             props = props.child(prop_row(&p, k, v));

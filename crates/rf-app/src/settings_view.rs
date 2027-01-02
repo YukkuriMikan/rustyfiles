@@ -817,7 +817,7 @@ fn build_page(page: Page, p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyEle
         Page::Files => files(p, s, cx),
         Page::FileTypes => crate::open_rules_page::page(p, s),
         Page::Actions => actions(p, s, cx),
-        Page::Tags => tags(p, cx),
+        Page::Tags => tags(p, s, cx),
         Page::Look => look(p, s, cx),
         Page::Ferry => crate::ferry::page(p, s, cx),
         Page::Search => quick_search_cards(p, s, cx),
@@ -1922,6 +1922,7 @@ fn toolbar_icon_of(key: &str) -> L {
         "viewcolumns" => L::Columns3,
         "more" => L::Ellipsis,
         "filter" => L::ListFilter,
+        "favorites" => L::Star,
         "sort" => L::ArrowUpDown,
         "view" => L::LayoutGrid,
         "preview" => L::PanelRight,
@@ -5837,7 +5838,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         move || {
             use crate::toolbar_layout::{Look, SEP};
             // (key, id, label, off unless asked for)
-            const BUTTONS: [(&str, &str, &str, bool); 40] = [
+            const BUTTONS: [(&str, &str, &str, bool); 41] = [
                 ("new", "tb-new", "Yeni", false),
                 ("newfolder", "tb-newfolder", "Yeni klasör", true),
                 ("cut", "tb-cut", "Kes", false),
@@ -5873,6 +5874,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 ("viewphotos", "tb-viewphotos", "Fotoğraf görünümü", true),
                 ("viewcolumns", "tb-viewcolumns", "Sütun görünümü", true),
                 ("more", "tb-more", "Diğer", false),
+                ("favorites", "tb-favorites", "Yalnızca favorileri göster", false),
                 ("filter", "tb-filter", "Filtrele", false),
                 ("sort", "tb-sort", "Sırala ve gruplandır", false),
                 ("view", "tb-view", "Görünüm", false),
@@ -7907,19 +7909,24 @@ fn shell_keys_left(p: &Palette, s: &Settings) -> Vec<AnyElement> {
     }
 }
 
-fn tags(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
-    use crate::tags::editor;
+fn tags(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
+    use crate::tags::{editor, tree::List};
     let store = &cx.global::<crate::tags::Tags>().0;
+    let tree = store.tree();
+    let max = tree.iter().map(|(_, level, _)| *level).max().unwrap_or(0).max(5);
+    let mut levels: Vec<_> = (0..=max).map(|level| (level, level.to_string())).collect();
+    if s.tag_expand_depth > max { levels.push((s.tag_expand_depth, s.tag_expand_depth.to_string())); }
     let mut list = v_flex().py_1();
-    for (d, depth, _) in store.tree() {
+    for (d, node, open) in List::Settings.rows(tree, cx) {
         let (id, color) = (d.id, d.color);
         list = list.child(
             h_flex()
                 .min_h(px(48.))
-                .pl(px(32. + depth.min(6) as f32 * 16.))
+                .pl(px(12. + node.depth.min(6) as f32 * 16.))
                 .pr_4()
                 .gap_2()
                 .items_center()
+                .child(List::Settings.arrow(node, open, crate::i18n::td(&d.name), p))
                 .child(
                     div()
                         .id(("tag-color", id as usize))
@@ -7947,6 +7954,9 @@ fn tags(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
         );
     }
     vec![
+        card(p, L::FolderTree, t!("Etiketlerin ilk açılma derinliği"),
+            Some(t!("0 yalnızca kök etiketleri, 1 onların alt etiketlerini de gösterir.")),
+            dropdown("tag-expand-depth", p, s.tag_expand_depth, levels, |s, value| s.tag_expand_depth = value)),
         shell(p)
             .child(card_body(
                 p,

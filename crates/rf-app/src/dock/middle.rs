@@ -1563,8 +1563,7 @@ impl MiddleIsland {
 
     /// A click on an app: what it does is `model::click_action`'s, how the icon answers is `feedback::answer`'s.
     fn click_app(&mut self, ix: usize, app: rf_win::dock::DockApp, cx: &mut Context<Self>) {
-        let foreground = rf_win::dock::foreground_root();
-        let action = model::click_action(&rf_win::switcher::mru::last_used_first(&app.windows), foreground, rf_win::window::is_minimized(foreground));
+        let action = super::actions::app_action(&app, cx);
         // (an app that is not running and cannot be started: nothing to do, as before)
         if action == rf_win::dock::ClickAction::Start && app.launch.is_none() {
             return;
@@ -1578,7 +1577,7 @@ impl MiddleIsland {
                 // the start tells how it went from its own thread; a failure shakes the icon
                 let (tx, rx) = futures::channel::oneshot::channel::<Option<String>>();
                 let here = super::open_here::wish_with(self.mon, &app, || self.pin_of(&app), cx);
-                super::actions::click_app_reporting(&app, foreground, here, move |result| {
+                super::actions::click_app_reporting(&app, action, here, move |result| {
                     let _ = tx.send(result);
                 });
                 let failed = key.clone();
@@ -1598,7 +1597,7 @@ impl MiddleIsland {
                 }
             }
             feedback::Answer::StillStarting => {}
-            feedback::Answer::Raise | feedback::Answer::Minimize => super::actions::click_app(&app, foreground),
+            feedback::Answer::Raise | feedback::Answer::Minimize => super::actions::click_app_reporting(&app, action, None, |_| {}),
         }
         cx.notify();
     }

@@ -294,14 +294,19 @@ impl Workspace {
         row = row.child(
             menu_chip("filter-size", L::HardDrive, t!("Boyut"), size_chosen, p, cx).on_click(cx.listener(|this, _, window, cx| this.size_menu(window, cx))),
         );
-        let tags: Vec<_> = cx.global::<crate::tags::Tags>().0.defs.iter().take(TAGS_SHOWN).cloned().collect();
+        use crate::tags::tree::List;
+        let tags: Vec<_> = List::Strip.rows(cx.global::<crate::tags::Tags>().0.tree(), cx)
+            .into_iter().take(TAGS_SHOWN).map(|(tag, node, open)| (tag.clone(), node, open)).collect();
         if !tags.is_empty() {
             row = row.child(divider(p));
         }
-        for tag in tags {
+        for (tag, node, open) in tags {
             let on = now.tags.contains(&tag.id);
             let dot = div().size(px(12.)).rounded_full().bg(crate::tags::color(tag.color));
             let id = tag.id;
+            if node.branch {
+                row = row.child(List::Strip.arrow(node, open, crate::i18n::td(&tag.name), p));
+            }
             row = row.child(
                 chip(("filter-tag", id as usize).into(), crate::i18n::td(&tag.name), on, p, cx)
                     .child(dot)

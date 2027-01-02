@@ -8,21 +8,15 @@ use super::{Tags, color, update};
 use crate::fluent_menu::{self, Item, Menu, MenuIcon};
 use crate::{prompt, t};
 
-pub fn fold_key(id: u32) -> String {
-    format!("tag-{id}")
-}
-
 // Make the new row reachable even when the target group was folded.
-fn reveal(parent: Option<u32>, cx: &mut App) {
-    let store = &cx.global::<Tags>().0;
-    let mut keys = vec!["tags".to_string()];
+pub(super) fn reveal(parent: Option<u32>, cx: &mut App) {
     let mut ancestor = parent;
     while let Some(id) = ancestor {
-        keys.push(fold_key(id));
-        ancestor = store.parent(id);
+        super::tree::List::Sidebar.set(id, true, cx);
+        ancestor = cx.global::<Tags>().0.parent(id);
     }
-    if cx.global::<crate::settings::Settings>().sidebar_folded.iter().any(|k| keys.contains(k)) {
-        crate::settings::update(cx, |s| s.sidebar_folded.retain(|k| !keys.contains(k)));
+    if cx.global::<crate::settings::Settings>().sidebar_section_folded("tags") {
+        crate::settings::update(cx, |s| s.toggle_sidebar_section("tags"));
     }
 }
 
@@ -85,6 +79,9 @@ fn name_dialog(existing: Option<(u32, String)>, parent: Option<u32>, paths: Vec<
 
 pub fn delete(id: u32, window: &mut Window, cx: &mut App) {
     let store = &cx.global::<Tags>().0;
+    if store.smart.iter().any(|s| s.terms.iter().any(|t| t.1 == id)) {
+        return super::bulk::confirm(vec![id], None, window, cx);
+    }
     let Some(d) = store.def(id) else { return };
     let mut message = format!("「{}」\n{}", crate::i18n::td(&d.name), t!("Etiket tüm öğelerden kaldırılır. Dosyalar silinmez."));
     if store.defs.iter().any(|d| store.parent(d.id) == Some(id)) {
@@ -96,10 +93,6 @@ pub fn delete(id: u32, window: &mut Window, cx: &mut App) {
         vec![
             prompt::Button::new(t!("Sil"), prompt::Kind::Danger, move |_, _, cx| {
                 update(cx, |store| store.remove(id));
-                let key = fold_key(id);
-                if cx.global::<crate::settings::Settings>().sidebar_section_folded(&key) {
-                    crate::settings::update(cx, |s| s.toggle_sidebar_section(&key));
-                }
                 Ok(())
             }),
             prompt::Button::cancel(),
@@ -109,14 +102,20 @@ pub fn delete(id: u32, window: &mut Window, cx: &mut App) {
 }
 
 fn pick(id: u32, window: &mut Window, cx: &mut App) {
+    pick_many(vec![id], window, cx);
+}
+
+pub(super) fn pick_many(ids: Vec<u32>, window: &mut Window, cx: &mut App) {
     let store = &cx.global::<Tags>().0;
-    let Some(current) = store.def(id).map(|d| d.color) else { return };
-    let palette: Vec<_> = store.defs.iter().filter(|d| d.id != id).map(|d| d.color).take(16).collect();
+    let Some(current) = ids.first().and_then(|id| store.def(*id)).map(|d| d.color) else { return };
+    let palette: Vec<_> = store.defs.iter().filter(|d| !ids.contains(&d.id)).map(|d| d.color).take(16).collect();
     let owner = crate::look::window::hwnd_of(window);
     cx.spawn(async move |cx| {
         let chosen = cx.background_executor().spawn(async move { rf_win::accent::choose_color(owner, current, &palette) }).await;
         if let Some(c) = chosen {
-            let _ = cx.update(|cx| update(cx, |store| store.recolor(id, c)));
+            let _ = cx.update(|cx| super::edit(cx, t!("Renk"), |store| {
+                for &id in &ids { store.recolor(id, c); }
+            }));
         }
     }).detach();
 }
@@ -134,18 +133,32 @@ pub fn parents(id: u32, cx: &App) -> Vec<Item> {
     parent_items(id, &cx.global::<Tags>().0)
 }
 
+fn choose_parent(id: u32, parent: Option<u32>, cx: &mut App) {
+    if cx.global::<Tags>().0.parent(id) == parent { return; }
+    super::tree::List::Sidebar.remember_group(id, cx);
+    update(cx, |store| { store.set_parent(id, parent); });
+}
+
 pub(super) fn parent_items(id: u32, store: &rf_core::tags::TagStore) -> Vec<Item> {
     let current = store.parent(id);
     let excluded = store.group_ids(id);
     let mut items = vec![Item::action(t!("Üst etiket yok"), MenuIcon::None, move |_, cx| {
-        update(cx, |store| { store.set_parent(id, None); });
+        choose_parent(id, None, cx);
     }).checked(current.is_none())];
-    for (d, depth, _) in store.tree() {
+    let mut candidates = store.tree();
+    candidates.retain(|(d, _, _)| !excluded.contains(&d.id));
+    if !candidates.is_empty() {
+        items.push(Item::action(t!("Etiket ara"), MenuIcon::Lucide(rf_ui::IconName::Search), move |w, cx| {
+            super::picker::show(excluded.clone(), current.into_iter().collect(),
+                move |parent, _, cx| choose_parent(id, Some(parent), cx), w, cx);
+        }));
+    }
+    for (i, &(d, depth, _)) in candidates.iter().enumerate() {
         let parent = d.id;
-        if excluded.contains(&parent) { continue; }
-        items.push(Item::action(super::row_label(d, depth), MenuIcon::Dot(color(d.color)), move |_, cx| {
-            update(cx, |store| { store.set_parent(id, Some(parent)); });
-            reveal(Some(parent), cx);
+        let branch = candidates.get(i + 1).is_some_and(|(_, next, _)| *next > depth);
+        let node = super::tree::Node { id: parent, depth, branch };
+        items.push(Item::action(crate::i18n::td(&d.name), MenuIcon::Tag(color(d.color), node), move |_, cx| {
+            choose_parent(id, Some(parent), cx);
         }).checked(current == Some(parent)));
     }
     items

@@ -81,6 +81,7 @@ pub struct LookWindow {
     /// The lower edge of the "More" menu as last laid out.
     more_bottom: std::rc::Rc<std::cell::Cell<Pixels>>,
     keys: Keys,
+    favorite: Option<bool>,
     delete_focus: Option<bool>,
     pub(crate) busy: bool,
     /// Gövdeden sürükleme dosyayı dışarı sürükler (kendi sürüklemesi olmayan içerikte).
@@ -349,6 +350,7 @@ impl LookWindow {
             more_open: false,
             more_bottom: Default::default(),
             keys: Keys::default(),
+            favorite: None,
             delete_focus: None,
             busy: false,
             drag_by_body: true,
@@ -703,7 +705,15 @@ impl LookWindow {
         self.advance_to(path, window, cx);
     }
 
+    pub(super) fn favorite_state(&mut self, path: &std::path::Path, on: bool, cx: &mut Context<Self>) {
+        if self.path == path && self.other.is_none() {
+            self.favorite = Some(on);
+            cx.notify();
+        }
+    }
+
     fn advance_to(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.favorite = None;
         self.focus_loss = FocusLoss::default();
         self.path = path;
         self.other = None;
@@ -717,6 +727,7 @@ impl LookWindow {
 
     /// Shows two files side by side; the next `set_path` goes back to one.
     pub(crate) fn set_pair(&mut self, left: PathBuf, right: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.favorite = None;
         self.keys = Keys::default();
         self.restore_after_delete(window);
         self.focus_loss = FocusLoss::default();
@@ -1074,6 +1085,15 @@ impl Render for LookWindow {
                     return;
                 }
                 match k {
+                    "f" if !ev.is_held && !v.more_open && v.other.is_none() && !v.keys.waiting()
+                        && v.keys.step.is_none() && v.delete_focus.is_none() && window.is_window_active()
+                        && super::system::from_app(cx) && !crate::prompt::is_open(cx) => {
+                        cx.stop_propagation();
+                        let msg = super::ipc::ToApp::Favorite(v.path.clone()).encode();
+                        cx.background_spawn(async move {
+                            let _ = rf_win::single_instance::send_to(&rf_win::single_instance::instance_name(), &msg);
+                        }).detach();
+                    }
                     "delete" => {
                         cx.stop_propagation();
                         if v.viewer.on_key(k, m, window, cx) {
@@ -1137,6 +1157,9 @@ impl Render for LookWindow {
                     )
                 }
             })
+            .when_some(self.favorite, |d, on| d.child(div().absolute().bottom(px(16.)).left(px(16.))
+                .rounded(px(6.)).px_2().py_1().bg(p.card_bg).text_color(p.text)
+                .child(if on { "★" } else { "☆" })))
             .when_some(more, |d, m| d.child(m))
             // (a question asked over this window, such as whether a document's link to a program should open)
             .children(crate::prompt::current(window, cx))

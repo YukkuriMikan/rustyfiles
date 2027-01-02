@@ -138,7 +138,6 @@ const MENU_TERMINAL: u32 = 4;
 const MENU_NEW_FOLDER: u32 = 5;
 const MENU_NEW_TEXT: u32 = 6;
 const MENU_PASTE: u32 = 7;
-const MENU_TAG_BASE: u32 = 100;
 const MENU_EXTRACT_HERE: u32 = 10;
 const MENU_EXTRACT_TO: u32 = 11;
 const MENU_ZIP: u32 = 12;
@@ -160,6 +159,7 @@ const MENU_COPY_STEM: u32 = 27;
 const MENU_REMOVE_TAG: u32 = 28;
 const MENU_REFRESH: u32 = 29;
 const MENU_CLEAR_TAGS: u32 = 30;
+const MENU_FAVORITE: u32 = 31;
 /// The rows of the classic menu's second menu for Ferry: a device nearby each, then the settings.
 const MENU_FERRY_BASE: u32 = 10_000;
 
@@ -175,7 +175,7 @@ pub(crate) fn classic_extra_shown(id: u32, background: bool, mp: &crate::setting
         MENU_COPY_NAME | MENU_COPY_STEM => mp.copy_name && (background || mp.copy_path),
         MENU_TERMINAL | MENU_TERMINAL_ADMIN => mp.terminal,
         MENU_EXTRACT_HERE | MENU_EXTRACT_SMART | MENU_EXTRACT_TO | MENU_EXTRACT_PICK | MENU_ZIP | MENU_7Z => mp.compress,
-        MENU_TAGS | MENU_REMOVE_TAG | MENU_CLEAR_TAGS => mp.tags,
+        MENU_TAGS | MENU_REMOVE_TAG | MENU_CLEAR_TAGS | MENU_FAVORITE => mp.tags,
         MENU_SHELF => mp.shelf,
         MENU_REFRESH => mp.refresh,
         _ => true,
@@ -1791,7 +1791,7 @@ impl FolderView {
                         Ok(Ok(true)) => {
                             crate::undo::push(crate::undo::UndoOp::Renamed { from: from.clone(), to: to.clone() });
                             let _ = cx.update(|cx| {
-                                crate::tags::update(cx, |t| t.moved(&from, &to));
+                                crate::tags::sync_paths(cx, |t| t.moved(&from, &to));
                                 // a pinned folder renamed in the list: its pin follows it
                                 crate::places::pins_follow(cx, &from, Some(&to));
                             });
@@ -1830,6 +1830,7 @@ impl FolderView {
         } else {
             None
         };
+        let favorite = tag_view_id.filter(|_| !background).map(|_| crate::tags::favorite_action(&items, cx));
         let item = |id: u32, label: &str| ExtraItem { id, label: label.to_string(), enabled: true };
         let shares = self.lists_shares();
         let extra: Vec<ExtraItem> = if background {
@@ -1884,9 +1885,13 @@ impl FolderView {
             }
             v.push(item(MENU_ZIP, t!("ZIP olarak sıkıştır")));
             v.push(item(MENU_7Z, t!("7z olarak sıkıştır")));
+            if let Some((label, _)) = favorite {
+                v.push(item(MENU_FAVORITE, label));
+            }
             v.push(item(MENU_TAGS, t!("Etiketle…")));
             if tag_view_id.is_some() {
-                v.push(item(MENU_REMOVE_TAG, t!("Etiketi kaldır")));
+                // A combination does not name a single assignment to remove.
+                if !self.multiple_tags() && self.saved_tag_name().is_none() { v.push(item(MENU_REMOVE_TAG, t!("Etiketi kaldır"))); }
             } else if cx.global::<crate::tags::Tags>().0.any_tagged(&items) {
                 v.push(item(MENU_CLEAR_TAGS, t!("Tüm etiketleri kaldır")));
             }
@@ -1976,6 +1981,16 @@ impl FolderView {
                     }
                 });
             }
+            // Keep the native first menu. Its tag picker needs independent
+            // expand and select targets, just like the Fluent submenu.
+            if matches!(outcome, MenuOutcome::Custom(MENU_TAGS)) {
+                let _ = handle.update(cx, |_, window, cx| {
+                    if !window.is_window_active() { window.activate_window(); }
+                    let items = crate::tags::menu_items(&tag_items, cx);
+                    crate::fluent_menu::show_context(crate::fluent_menu::Menu { quick: Vec::new(), items }, window.mouse_position(), window, cx);
+                });
+                return;
+            }
             let _ = this.update(cx, |v, cx| match outcome {
                 MenuOutcome::Custom(MENU_PASTE) => {
                     if let Some((paths, kind)) = clip {
@@ -2040,7 +2055,11 @@ impl FolderView {
                         crate::status_center::compress(cx, tag_items.clone(), dest, format);
                     }
                 }
-                MenuOutcome::Custom(MENU_TAGS) => v.tag_menu(tag_items.clone(), cx),
+                MenuOutcome::Custom(MENU_FAVORITE) => {
+                    if let Some((_, add)) = favorite {
+                        crate::tags::set_favorite(&tag_items, add, cx);
+                    }
+                }
                 MenuOutcome::Custom(MENU_REMOVE_TAG) => {
                     if let Some(id) = tag_view_id {
                         crate::tags::update(cx, |t| {
@@ -2385,42 +2404,6 @@ pub(crate) fn drag_paths_out(items: Vec<PathBuf>) {
 }
 
 impl FolderView {
-    /// Second popup listing tags (● = every selected item has it); picking toggles the tag.
-    pub fn tag_menu(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let store = &cx.global::<crate::tags::Tags>().0;
-        let items: Vec<ExtraItem> = store
-            .defs
-            .iter()
-            .map(|d| {
-                let all = paths.iter().all(|p| store.has(p, d.id));
-                ExtraItem { id: MENU_TAG_BASE + d.id, label: format!("{}  {}", if all { "●" } else { "○" }, crate::i18n::td(&d.name)), enabled: true }
-            })
-            .collect();
-        let (tx, rx) = oneshot::channel::<Option<u32>>();
-        rf_win::sta::run(move |owner| {
-            #[cfg(windows)]
-            let pos = {
-                let mut pt = POINT::default();
-                unsafe {
-                    let _ = GetCursorPos(&mut pt);
-                }
-                (pt.x, pt.y)
-            };
-            #[cfg(not(windows))]
-            let pos = (0, 0);
-            let _ = tx.send(rf_win::ctxmenu::show_simple(owner, pos, &items));
-        });
-        cx.spawn(async move |this, cx| {
-            if let Ok(Some(id)) = rx.await {
-                let _ = this.update(cx, |_, cx| {
-                    crate::tags::update(cx, |t| t.toggle(&paths, id - MENU_TAG_BASE));
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-    }
-
     /// Second popup of the classic menu's "Send with Ferry": the devices nearby, and Ferry's settings (issue 1074).
     pub fn ferry_menu(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let peers = crate::ferry::peers(cx);
@@ -2796,7 +2779,7 @@ mod tests {
     use super::{
         MENU_7Z, MENU_BULK_RENAME, MENU_CLEAR_TAGS, MENU_COPY_NAME, MENU_COPY_PATH, MENU_COPY_STEM, MENU_EXTRACT_HERE, MENU_EXTRACT_PICK, MENU_EXTRACT_SMART, MENU_EXTRACT_TO,
         MENU_NEW_FOLDER, MENU_NEW_TAB, MENU_NEW_TEXT, MENU_OPEN_LOCATION, MENU_OTHER_COPY, MENU_OTHER_MOVE, MENU_OTHER_OPEN, MENU_PASTE,
-        MENU_PIN, MENU_REFRESH, MENU_SHELF, MENU_TAGS, MENU_TERMINAL, MENU_TERMINAL_ADMIN, MENU_ZIP, classic_extra_shown, classic_outcome_opens_rename,
+        MENU_PIN, MENU_REFRESH, MENU_SHELF, MENU_TAGS, MENU_FAVORITE, MENU_TERMINAL, MENU_TERMINAL_ADMIN, MENU_ZIP, classic_extra_shown, classic_outcome_opens_rename,
     };
     use crate::settings::MenuPrefs;
     use std::sync::Arc;
@@ -2884,6 +2867,8 @@ mod tests {
         assert!(!classic_extra_shown(MENU_REFRESH, true, &MenuPrefs { refresh: false, ..MenuPrefs::default() }));
         // "Remove all tags" (issue 4904) follows the Tags switch just like Tag…
         assert!(classic_extra_shown(MENU_CLEAR_TAGS, false, &on));
+        assert!(classic_extra_shown(MENU_FAVORITE, false, &on));
+        assert!(!classic_extra_shown(MENU_FAVORITE, false, &off));
         assert!(!classic_extra_shown(MENU_CLEAR_TAGS, false, &MenuPrefs { tags: false, ..MenuPrefs::default() }));
         // switches the classic menu has no row for change nothing
         assert!(one(|m| m.open_in_new_window = false).is_empty());

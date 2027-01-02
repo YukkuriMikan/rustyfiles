@@ -352,6 +352,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("pinned_names", Some(AppearanceSidebar), State),
     p("recycle_pin_position", Some(AppearanceSidebar), State),
     p("sidebar_folded", Some(AppearanceSidebar), State),
+    p("tag_expand_depth", Some(FilesTags), Top),
     // 1.2 appearance/home
     p("home_hidden", Some(AppearanceHome), Top),
     p("home_split_drives", Some(AppearanceHome), Child),
@@ -459,6 +460,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("dock_preview_near", Some(DockApps), Child),
     p("dock_preview_controls", Some(DockApps), Child),
     p("dock_preview_middle_close", Some(DockApps), Child),
+    p("dock_cycle_windows", Some(DockApps), Top),
     p("dock_middle_click_end_task", Some(DockApps), Top),
     p("dock_app_menu", Some(DockApps), Top),
     p("dock_app_menu_hidden", Some(DockApps), Child),
@@ -1397,6 +1399,7 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("sound_waves", "Seslerin dalga biçimi", Shown::Name),
     ("sound_hover_play", "Seslerin dalga biçimi", Shown::Name),
     ("tile_name_lines", "Izgarada ad satırları", Shown::Name),
+    ("tag_expand_depth", "Etiketlerin ilk açılma derinliği", Shown::Name),
     ("tile_size_line", "Izgarada adın altında boyut", Shown::Switch),
     ("grid_fill_width", "Döşemeler satırı doldurur", Shown::Switch),
     ("grid_center", "Döşemeleri ortala", Shown::Switch),

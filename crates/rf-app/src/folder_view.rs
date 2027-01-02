@@ -49,6 +49,7 @@ mod swipe;
 pub(crate) use sel_duration::SelectionDuration;
 /// Sorting by tag, by path and by sync state.
 pub(crate) mod sort_ext;
+mod tag_view;
 /// The sync status of a cloud folder's items.
 mod sync_ext;
 /// The overlays of lately changed items, asked again until they stay the same.
@@ -1169,6 +1170,8 @@ const AGE_COL: usize = 11;
 const DURATION_COL: usize = 12;
 /// The Name column's index for the column drag (the other columns are 0..13, see `col_widths`).
 const NAME_COL: usize = 13;
+// The 8 px tag dot and its gap share a fixed slot so every file icon lines up.
+const DETAILS_TAG_SLOT: f32 = 14.;
 /// The Location column's index for the column drag: in search results it stands where the Type column stands in a folder, but it
 /// keeps a width of its own (`ColumnPrefs::location_width`, issue 2417).
 const LOCATION_COL: usize = 14;
@@ -1572,13 +1575,18 @@ fn compute_view(entries: &[Entry], filter: &Filter, sort: SortSpec, then: SortTh
 /// `sort_ext`). Without the ranks the view is sorted by name and says so in its `spec` (it is
 /// then not taken for the view of the wanted sort).
 fn compute_view_ranked(entries: &[Entry], filter: &Filter, sort: SortSpec, then: SortThen, group: GroupBy, extra: Extra, ranks: Option<&[u32]>) -> View {
+    let (sorted, sort) = sorted_indices(entries, sort, then, ranks);
+    view_from_sorted(entries, sorted, filter, sort, then, group, extra)
+}
+
+fn sorted_indices(entries: &[Entry], sort: SortSpec, then: SortThen, ranks: Option<&[u32]>) -> (Arc<Vec<u32>>, SortSpec) {
     let mut all: Vec<u32> = (0..entries.len() as u32).collect();
     let sort = if sort.key.needs_ranks() && ranks.is_none() { SortSpec { key: SortKey::Name, ..sort } } else { sort };
     match ranks {
         Some(r) => sort.sort_indices_ranked(entries, r, &mut all),
         None => sort.sort_indices_then(&then, entries, &mut all),
     }
-    view_from_sorted(entries, Arc::new(all), filter, sort, then, group, extra)
+    (Arc::new(all), sort)
 }
 
 /// A folder's entries after the watcher's changes (see `apply_patch`).
@@ -2293,6 +2301,7 @@ pub struct FolderView {
     parents: Vec<Arc<std::path::Path>>,
     /// Tag view only: the paths the open tag listing was made from, so a tag change elsewhere reloads it (tail of PR #470).
     tag_paths: Vec<PathBuf>,
+    tag_view: tag_view::TagView,
     /// Shell folders only: what the shell knows about each entry (aligned with `entries`).
     pub(crate) shell_items: Vec<rf_win::shellfolder::ShellChild>,
     /// Parsing names of the items shown from a kept list that the listing now running has not found again (Msg::ShellKept).
@@ -2819,13 +2828,29 @@ impl FolderView {
             if let Location::Tag(id) = this.location().clone() {
                 let tags = &cx.global::<crate::tags::Tags>().0;
                 // (a tag deleted while its page is open: `load` takes the tab Home)
-                if tags.def(id).is_none() || tags.paths_in_group(id) != this.tag_paths {
+                if let Some(name) = this.saved_tag_name()
+                    && let Some(updated) = tags.smart.iter().find(|f| f.name == name)
+                    && (tags.def(id).is_none() || !this.tag_view.saved_matches(updated))
+                {
+                    // A merge rewrites the saved query, including its first tag.
+                    // Keep this tab on the saved folder instead of sending it Home.
+                    let updated = updated.clone();
+                    if !tags.defs.is_empty() {
+                        this.show_smart(updated, true, cx);
+                        return;
+                    }
+                }
+                let saved = this.saved_tag_name().is_some();
+                this.tag_view.enter(Some(id), tags);
+                if tags.def(id).is_none() || (saved && this.saved_tag_name().is_none()) || this.tag_view.paths(tags) != this.tag_paths {
                     this.load(cx);
                     return;
                 }
             }
             if this.group == GroupBy::Tag {
                 this.refresh_tag_snap(cx);
+            }
+            if this.group == GroupBy::Tag || this.favorites_only() {
                 this.rebuild_visible();
             }
             cx.notify();
@@ -2965,6 +2990,7 @@ impl FolderView {
             cloud_cache: Default::default(),
             parents: Vec::new(),
             tag_paths: Vec::new(),
+            tag_view: Default::default(),
             shell_items: Vec::new(),
             shell_kept: std::collections::HashSet::new(),
             shell_kept_ix: HashMap::new(),
@@ -3185,6 +3211,10 @@ impl FolderView {
 
     pub fn title(&self, cx: &App) -> String {
         if let Location::Tag(id) = self.location() {
+            if let Some(name) = self.saved_tag_name() { return name.to_string(); }
+            if self.multiple_tags() {
+                return format!("{} {}", crate::t!("Etiket:"), self.tag_view.title(&cx.global::<crate::tags::Tags>().0));
+            }
             if let Some(d) = cx.global::<crate::tags::Tags>().0.def(*id) {
                 return format!("{} {}", crate::t!("Etiket:"), crate::i18n::td(&d.name));
             }
@@ -3359,6 +3389,8 @@ impl FolderView {
             self.col_start.opened();
         }
         self.arm_nav_anim(anim_kind);
+        // A plain click also clears a combination when its first tag is clicked again.
+        self.tag_view = Default::default();
         self.history.navigate(to);
         self.filter.query.clear();
         self.load(cx);
@@ -4505,6 +4537,12 @@ impl FolderView {
         {
             self.history.replace_current(Location::Home);
         }
+        if let Location::Tag(id) = self.location().clone() {
+            self.tag_view.enter(Some(id), &cx.global::<crate::tags::Tags>().0);
+            self.tag_view.refresh_date();
+        } else {
+            self.tag_view = Default::default();
+        }
         // The Downloads page is let go when the tab leaves it: it asks the add-on every 600 ms for
         // as long as it exists. Coming back makes it again and asks at once, as the Recycle Bin
         // page already does. The disk usage page stays: going from the analysis into a folder and
@@ -5167,11 +5205,12 @@ impl FolderView {
             cx.notify();
             return;
         }
-        if let Location::Tag(id) = self.location().clone() {
-            let paths = cx.global::<crate::tags::Tags>().0.paths_in_group(id);
+        if matches!(self.location(), Location::Tag(_)) {
+            let paths = self.tag_view.paths(&cx.global::<crate::tags::Tags>().0);
             #[cfg(windows)]
             let resolved = crate::tags::db::refresh(cx);
             self.tag_paths = paths.clone();
+            let cancel = self.cancel.clone();
             self.loading = true;
             self.load_started = Instant::now();
             let generation = self.generation;
@@ -5182,6 +5221,9 @@ impl FolderView {
                 let mut es = Vec::new();
                 let mut ps: Vec<Arc<std::path::Path>> = Vec::new();
                 for p in paths {
+                    // A later selection supersedes this scan. In particular,
+                    // do not issue more metadata calls to an offline share.
+                    if cancel.load(Ordering::Relaxed) || tx.is_closed() { return; }
                     let Ok(lmeta) = std::fs::symlink_metadata(&p) else { continue };
                     let is_link = lmeta.file_type().is_symlink();
                     #[cfg(not(windows))]
@@ -6157,23 +6199,34 @@ impl FolderView {
                 }
             };
             let extra: Extra = if group.needs_extra() { Some(&key) } else { None };
-            let view = match &self.sorted_cache {
+            // Build rows once. Building an unfiltered view first duplicated
+            // name filtering, group labels and all row buffers on every edit.
+            let (sorted, sort) = match &self.sorted_cache {
                 // the same entries in the same order: only the filter or grouping changed
                 Some((sort, generation, sorted)) if *sort == self.sort && *generation == self.entries_gen && sorted.len() == self.entries.len() => {
-                    view_from_sorted(&self.entries, sorted.clone(), &self.filter, self.sort, self.sort_then, self.group, extra)
+                    (sorted.clone(), *sort)
                 }
                 _ => {
                     // (ranks for a sort by tag or path; None for every other key)
                     let ranks = self.sortx_ranks();
-                    compute_view_ranked(&self.entries, &self.filter, self.sort, self.sort_then, self.group, extra, ranks.as_deref().map(|r| r.as_slice()))
+                    sorted_indices(&self.entries, self.sort, self.sort_then, ranks.as_deref().map(|r| r.as_slice()))
                 }
             };
-            match self.filter.picks.tagged_paths() {
-                Some(paths) => {
-                    let tagged = |i: u32| self.entries[i as usize].is_dir() || self.path_of(i).is_some_and(|p| paths.contains(&rf_core::navtree::norm(&p)) != self.filter.picks.without_tagged);
-                    view_of_kept(&self.entries, view.sorted, Some(&tagged), &self.filter, self.sort, self.sort_then, self.group, extra)
-                }
-                None => view,
+            let paths = self.filter.picks.tagged_paths();
+            if paths.is_some() || self.needs_tag_filter() {
+                let keep = |i: u32| {
+                    if !self.tag_view.recent(self.entries[i as usize].modified_ms) { return false; }
+                    if paths.is_none() && !self.favorites_only() { return true; }
+                    let dir = self.entries[i as usize].is_dir();
+                    if dir && !self.favorites_only() { return true; }
+                    self.path_of(i).is_some_and(|p| {
+                        let key = rf_core::navtree::norm(&p);
+                        self.tag_view.includes(&key) && (dir || paths.is_none_or(|set| set.contains(&key) != self.filter.picks.without_tagged))
+                    })
+                };
+                view_of_kept(&self.entries, sorted, Some(&keep), &self.filter, sort, self.sort_then, self.group, extra)
+            } else {
+                view_from_sorted(&self.entries, sorted, &self.filter, sort, self.sort_then, self.group, extra)
             }
         };
         self.install_view(view);
@@ -6225,9 +6278,12 @@ impl FolderView {
     fn refresh_tag_snap(&mut self, cx: &App) {
         let store = &cx.global::<crate::tags::Tags>().0;
         let mut map = std::collections::HashMap::new();
-        for (order, d) in store.defs.iter().enumerate() {
-            for p in store.paths_with(d.id) {
-                map.entry(p).or_insert((order as u32, d.name.clone()));
+        // Star edits also notify tag observers. Keep the original definition
+        // order for grouping without walking every file once per definition.
+        let order: HashMap<_, _> = store.defs.iter().enumerate().map(|(i, d)| (d.id, i)).collect();
+        for item in store.items.values() {
+            if let Some(&i) = item.tags.iter().filter_map(|id| order.get(id)).min() {
+                map.insert(item.path.clone(), (i as u32, store.defs[i].name.clone()));
             }
         }
         self.tag_snap = Arc::new(map);
@@ -6327,7 +6383,7 @@ impl FolderView {
                 if v.len == self.entries.len()
                     && v.spec == (self.filter.clone(), self.sort, self.group, self.sort_then)
                     && !self.group.needs_extra()
-                    && self.filter.picks.tagged_paths().is_none() =>
+                    && self.filter.picks.tagged_paths().is_none() && !self.needs_tag_filter() =>
             {
                 self.install_view(v);
                 true
@@ -8826,6 +8882,10 @@ impl FolderView {
     fn finish_cell(&self, base: Div, vi: usize, ei: u32, part: Option<usize>, g: &GridCellCtx, corner_check: Option<Stateful<Div>>, mark_in_corner: bool, renaming_here: bool, a11y: (String, Option<String>), cx: &mut Context<Self>) -> Stateful<Div> {
         let GridCellCtx { hover_select, p, tile_w, row_h, hover, .. } = *g;
         let tile = self.grid_style == GridStyle::Tiles && !renaming_here;
+        let star = (!renaming_here && matches!(self.location(), Location::Tag(_))
+            && matches!(g.style, GridStyle::Tiles | GridStyle::Photos)).then(|| self.favorite_button(ei, &p, true, cx)).flatten();
+        let star_left = if mark_in_corner { px(3.) } else { ((tile_w - g.visual_px) * 0.5).max(px(3.)) };
+        let checkbox_left = if star.is_some() && star_left < px(24.) { star_left + px(24.) } else { px(5.) };
         let e = &self.entries[ei as usize];
         let selected = self.selected.contains(&ei);
         let is_cursor = self.cursor == Some(vi);
@@ -8844,7 +8904,8 @@ impl FolderView {
             .when(hand_cursor(cx.global::<crate::settings::Settings>().single_click, e.is_dir()), |d| d.cursor_pointer())
             .w(tile_w)
             .h(row_h - px(4.))
-            .when_some(corner_check, |d, c| d.relative().child(div().absolute().top(px(5.)).left(px(5.)).child(c)))
+            .when_some(star, |d, star| d.relative().child(div().absolute().top(px(3.)).left(star_left).child(star)))
+            .when_some(corner_check, |d, c| d.relative().child(div().absolute().top(px(5.)).left(checkbox_left).child(c)))
             .when_some(compare_mark, |d, m| d.relative().child(div().absolute().top(px(5.)).right(px(5.)).child(m)))
             .rounded(theme::RADIUS)
             // tiles: quiet fill + a thin accent outline (a pill would read as a crop)
@@ -11753,7 +11814,7 @@ impl FolderView {
     fn details_rename_grow(&self, typed: &str, icon: f32, window: &Window, cx: &App) -> f32 {
         let s = cx.global::<crate::settings::Settings>();
         // the cell's padding, the icon and the gap after it, as the row sets them
-        let mut chrome = icon + if s.windows_file_explorer_theme { 22. + 8. + 6. } else { 16. + 8. };
+        let mut chrome = self.favorite_width() + icon + DETAILS_TAG_SLOT + 16. + if s.windows_file_explorer_theme { 6. } else { 8. };
         if s.show_checkboxes {
             chrome += 16. + 8.;
         }
@@ -12039,6 +12100,7 @@ impl FolderView {
     }
 
     fn render_header(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let star_w = self.favorite_width();
         let drawn = self.drawn_widths(cx);
         let (w, cut) = (drawn.cols, drawn.cut);
         let search = self.is_search();
@@ -12165,9 +12227,14 @@ impl FolderView {
             }))
             .on_drag_move(cx.listener(|this, e: &DragMoveEvent<prop_cols::PropResize>, _, cx| this.props_drag_move(e, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &MouseDownEvent, window, cx| this.show_header_menu(ev.position, window, cx)))
+            .when(star_w > 0., |d| d.child(
+                div().id("h-star").w(px(star_w)).h_full().flex_shrink_0().flex().items_center().justify_center()
+                    .border_r_1().border_color(p.divider).text_color(p.text_secondary)
+                    .tooltip(|_, cx| rf_ui::tooltip::label(t!("Favoriler"), cx))
+                    .child(Icon::new(L::Star).size(icon::SM))))
             .child(
-                col("h-name", t!("Ad"), SortKey::Name, self.name_fixed(cx).map(px), false, cx)
-                    .when(self.name_fixed(cx).is_none(), |d| d.min_w(px(180.)))
+                col("h-name", t!("Ad"), SortKey::Name, self.name_fixed(cx).map(|w| px(w - star_w)), false, cx)
+                    .when(self.name_fixed(cx).is_none(), |d| d.min_w(px(180. - star_w)))
                     .when(cx.global::<crate::settings::Settings>().windows_file_explorer_theme, |d| d.pl(px(38.)))
                     .relative()
                     // (nothing to drag where the Name column takes what the others leave: only the line, issue 5977)
@@ -12358,7 +12425,7 @@ impl FolderView {
             .fold(0., f32::max);
         let checkbox = if cx.global::<crate::settings::Settings>().show_checkboxes { 24. } else { 0. };
         // the icon + gap 8 + the cell's padding 16, and a little air
-        let want = (widest + f32::from(icons::row_icon_side(self.row_h())) + 8. + 16. + checkbox + 12.).round();
+        let want = (widest + self.favorite_width() + DETAILS_TAG_SLOT + f32::from(icons::row_icon_side(self.row_h())) + 8. + 16. + checkbox + 12.).round();
         let most = f32::from(self.content_width) - 20. - self.gutter() - 60.;
         let w = want.clamp(120., most.max(120.));
         self.name_live = None;
@@ -12588,6 +12655,7 @@ impl FolderView {
         let age_badge_text = px(f32::from(list_text).min(age_badge_h - 4.));
         let age_badge_w = px((f32::from(age_badge_text) * 4.2).max(56.));
         let (col_tags, col_git, col_sync) = (vis.tags, vis.git, vis.sync);
+        let star_w = self.favorite_width();
         // columns for Windows properties: None (and nothing else below runs) when the user has added none
         let prop_ctx = self.props_row_ctx(cx);
         // the marks of a compared split tab (Shift+F2)
@@ -12719,32 +12787,22 @@ impl FolderView {
                     (ColKey::commit(i), cell)
                 })
                 .collect();
+            // Reuse assignment order and stop at the first existing tag, just
+            // like the grid. The optional Tags column still shows every name.
+            let store = &cx.global::<crate::tags::Tags>().0;
+            let ids = self.path_of(ei).map(|path| store.tags_of(&path)).unwrap_or_default();
+            let tag_dot = ids.iter().find_map(|&id| store.def(id)).map(|d| crate::tags::color(d.color));
             let tag_cell = col_tags.then(|| {
-                let store = &cx.global::<crate::tags::Tags>().0;
-                let ids: Vec<u32> = self.path_of(ei).map(|path| store.tags_of(&path).to_vec()).unwrap_or_default();
                 let mut cell = h_flex().w(px(cw[4])).flex_shrink_0().px_2().gap_1().items_center().overflow_hidden().text_color(p.text_secondary);
                 // every tag with its name: only the first one's was written and the others were bare dots (issue 5034); what does not
                 // fit the column is cut by the cell
-                for id in &ids {
+                for id in ids {
                     if let Some(d) = store.def(*id) {
                         cell = cell.child(div().size(px(8.)).flex_shrink_0().rounded_full().bg(crate::tags::color(d.color)));
                         cell = cell.child(Self::held_text(crate::i18n::td(&d.name), cx));
                     }
                 }
                 cell
-            });
-            let tag_dots = (!col_tags).then_some(()).and(self.path_of(ei)).and_then(|path| {
-                let store = &cx.global::<crate::tags::Tags>().0;
-                let ids = store.tags_of(&path);
-                (!ids.is_empty()).then(|| {
-                    let mut row = h_flex().gap_0p5().flex_shrink_0();
-                    for id in ids {
-                        if let Some(d) = store.def(*id) {
-                            row = row.child(div().size(px(8.)).rounded_full().bg(crate::tags::color(d.color)));
-                        }
-                    }
-                    row
-                })
             });
             // OneDrive & co.: icons only, as in Explorer's Status column, their text in the tooltip. A plain local item beside a sync
             // folder has no sync state and the cell stays blank (issue 2613).
@@ -12899,22 +12957,30 @@ impl FolderView {
                         this.middle_open(vi, ev.modifiers.shift, ev.position, cx);
                     }
                 }))
+                .when(star_w > 0., |d| d.child(
+                    div().w(px(star_w)).h_full().flex_shrink_0().flex().items_center().justify_center()
+                        .when(grid_lines.columns(), |d| d.border_r_1().border_color(p.divider))
+                        .children(self.favorite_button(ei, &p, false, cx))))
                 .child(
                     h_flex()
                         .h_full()
                         .map(|d| match name_w {
-                            _ if grow > 0. => d.w(px(self.name_now(cx) + grow)).flex_shrink_0(),
-                            Some(w) => d.w(px(w)).flex_shrink_0(),
-                            None => d.flex_1().min_w(px(180.)),
+                            _ if grow > 0. => d.w(px(self.name_now(cx) + grow - star_w)).flex_shrink_0(),
+                            Some(w) => d.w(px(w - star_w)).flex_shrink_0(),
+                            None => d.flex_1().min_w(px(180. - star_w)),
                         })
-                        .when(cx.global::<crate::settings::Settings>().windows_file_explorer_theme, |d| d.pl(px(22.)).pr_2().gap_1p5())
+                        .when(cx.global::<crate::settings::Settings>().windows_file_explorer_theme, |d| d.px_2().gap_1p5())
                         .when(!cx.global::<crate::settings::Settings>().windows_file_explorer_theme, |d| d.px_2().gap_2())
                         .items_center()
                         .overflow_hidden()
                         .when(grid_lines.columns(), |d| d.relative().child(column_line(&p)))
                         // Settings → "Show checkboxes when selecting items"
                         .when(checkboxes, |d| d.child(self.selection_check(vi, selected, "rowgrp", &p, cx)))
-                        .child(div().flex_shrink_0().on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.icon_hit = true)).child(download_marked(link_marked(
+                        .child(h_flex().flex_shrink_0().items_center()
+                            .when(tag_dot.is_none(), |d| d.ml(px(DETAILS_TAG_SLOT)))
+                            .when_some(tag_dot, |d, color| d.child(div().w(px(DETAILS_TAG_SLOT)).flex_shrink_0()
+                                .child(div().size(px(8.)).rounded_full().bg(color))))
+                            .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.icon_hit = true)).child(download_marked(link_marked(
                             faded(picture, dim, row_icons.side),
                             row_icons.side,
                             e.link,
@@ -12926,7 +12992,6 @@ impl FolderView {
                         // (the badges leave their room to a rename box that has outgrown the column)
                         // encrypted: an archive member that needs a password, or an EFS file
                         .children((grow == 0. && e.attrs & rf_core::attrs::ENCRYPTED != 0).then(|| Icon::new(L::Lock).size(icon::XS).text_color(p.text_secondary)))
-                        .children(tag_dots.filter(|_| grow == 0.))
                         .children(git_badge.filter(|_| grow == 0.))
                         .children(compare_marks.as_ref().filter(|_| grow == 0.).and_then(|m| self.compare_mark_of(m, ei)).map(|m| compare::badge(m, vi)))
                         // (not while the rename box is there: it took half the column with the box, which then showed only part
@@ -13168,7 +13233,7 @@ impl FolderView {
             empty_state(p, L::LoaderCircle, text, "").into_any_element()
         } else if shown == 0 && !self.loading {
             // (a search that found nothing is no empty folder)
-            let msg = if self.filter.query.is_empty() && self.filter.picks.is_empty() && !matches!(self.location(), Location::Search { .. }) { t!("Bu klasör boş") } else { t!("Eşleşen öğe yok") };
+            let msg = if !self.favorites_only() && self.filter.query.is_empty() && self.filter.picks.is_empty() && !matches!(self.location(), Location::Search { .. }) { t!("Bu klasör boş") } else { t!("Eşleşen öğe yok") };
             empty_state(p, L::FolderOpen, msg.to_string(), "").into_any_element()
         } else if self.view_mode == ViewMode::Columns {
             self.render_columns(p, cx)
@@ -13838,10 +13903,14 @@ impl FolderView {
             .collect();
         let recent_off = places.recent_off;
         // every tag with how many items carry it
-        let tags: Vec<(u32, String, u32, usize)> = {
+        use crate::tags::tree::List as TagList;
+        let tags: Vec<_> = if shown("tags") {
             let store = &cx.global::<crate::tags::Tags>().0;
-            store.tree().into_iter().map(|(d, _, _)| (d.id, d.name.clone(), d.color, store.paths_in_group(d.id).len())).collect()
-        };
+            let counts = crate::tags::tree::counts(store);
+            TagList::Home.rows(store.tree(), cx).into_iter().map(|(d, node, open)| {
+                (node, open, crate::i18n::td(&d.name), d.color, counts.get(&d.id).copied().unwrap_or(0))
+            }).collect()
+        } else { Vec::new() };
         let home_selected = self.home_selected.clone();
         let home_probe_view = cx.entity();
         // a tile that a click selected (`home_tile_click`)
@@ -14244,15 +14313,17 @@ impl FolderView {
 
         let mut tag_grid = div().grid().grid_cols(tile_cols(avail, 140., 220., 12.)).gap_3();
         let has_tags = !tags.is_empty() && shown("tags");
-        for (id, name, color, count) in tags {
+        for (node, open, name, color, count) in tags {
+            let id = node.id;
             tag_grid = tag_grid.child(
                 card(("home-tag", id as usize).into())
                     .child(
                         h_flex()
                             .gap_2()
                             .items_center()
+                            .when(node.branch, |row| row.child(TagList::Home.arrow(node, open, name.clone(), p)))
                             .child(div().size(px(10.)).flex_shrink_0().rounded_full().bg(crate::tags::color(color)))
-                            .child(div().flex_1().min_w_0().text_sm().overflow_hidden().text_ellipsis().whitespace_nowrap().when(crate::i18n::active().is_rtl(), |d| d.flex()).child(crate::i18n::td(&name))),
+                            .child(div().flex_1().min_w_0().text_sm().overflow_hidden().text_ellipsis().whitespace_nowrap().when(crate::i18n::active().is_rtl(), |d| d.flex()).child(name)),
                     )
                     .child(div().text_xs().text_color(p.text_secondary).when(crate::i18n::active().is_rtl(), |d| d.flex()).child(crate::i18n::items(count)))
                     .on_click(cx.listener(move |this, _, _, cx| this.navigate(Location::Tag(id), cx)))
@@ -20057,6 +20128,49 @@ mod view_cost_tests {
         let r = f();
         println!("{what}: {:?}", t.elapsed());
         r
+    }
+
+    #[test]
+    fn filtering_before_grouping_only_visits_kept_rows() {
+        let es = big(4096);
+        let filter = Filter { query: "img".into(), ..Default::default() };
+        let sort = SortSpec::default();
+        let (sorted, actual) = super::sorted_indices(&es, sort, SortThen::NONE, None);
+        let calls = std::cell::Cell::new(0);
+        let label = |i: u32| {
+            calls.set(calls.get() + 1);
+            (i % 3, (i % 3).to_string())
+        };
+        let v = super::view_of_kept(&es, sorted.clone(), Some(&|i| i % 2 == 0), &filter, actual,
+            SortThen::NONE, GroupBy::Tag, Some(&label));
+        assert!(!v.visible.is_empty());
+        assert_eq!(calls.get(), v.visible.len());
+        assert!(v.visible.iter().all(|&i| i % 2 == 0));
+        let prefiltered = sorted.iter().copied().filter(|i| i % 2 == 0).collect();
+        let expected = view_from_sorted(&es, std::sync::Arc::new(prefiltered), &filter, actual,
+            SortThen::NONE, GroupBy::Tag, Some(&label));
+        assert_eq!(fingerprint(&v), fingerprint(&expected));
+    }
+
+    #[test]
+    #[ignore]
+    fn view_cost_tag_filter_with_cached_order() {
+        let es = big(100_000);
+        let filter = Filter::default();
+        let sort = SortSpec::default();
+        let then = SortThen::NONE;
+        let group = GroupBy::Tag;
+        let (sorted, actual) = super::sorted_indices(&es, sort, then, None);
+        let keep = |i: u32| i % 10 == 1;
+        let label = |i: u32| (i % 37, (i % 37).to_string());
+        let run = |indices| super::view_of_kept(&es, indices, Some(&keep), &filter, actual, then, group, Some(&label));
+        let old = time("100k tag filter, two passes", || {
+            let first = view_from_sorted(&es, sorted.clone(), &filter, actual, then, group, Some(&label));
+            run(first.sorted)
+        });
+        let new = time("100k tag filter, single pass", || run(sorted));
+        assert_eq!(fingerprint(&old), fingerprint(&new));
+        assert_eq!(new.visible.len(), 10_000);
     }
 
     #[test]

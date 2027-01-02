@@ -432,7 +432,10 @@ impl ImageCache {
                         for r in batch {
                             crate::preview_trace::pool_answer(r.urgent, r.dropped, r.image.is_some(), r.waited, r.took);
                             if r.dropped {
+                                if !matches!(c.map.get(&r.key), Some(Slot::Pending)) { continue; }
                                 c.map.remove(&r.key);
+                                c.device_keys.remove(&r.key);
+                                c.retried.remove(&r.key);
                                 // (and what was charged for it: a dropped pane picture is not asked for again once the
                                 // user has moved on, so nothing else would ever take its entry away)
                                 forget_pending(&mut c.thumb_use, &mut c.thumb_cost, r.key);
@@ -547,6 +550,7 @@ impl ImageCache {
         self.folder_empty.clear();
         let mut bytes = 0usize;
         for k in dropped_keys {
+            self.device_keys.remove(&k);
             if let Some((_, b)) = self.thumb_use.remove(&k) {
                 bytes += b;
                 self.thumb_cost -= cost(b).min(self.thumb_cost);
@@ -632,8 +636,10 @@ impl ImageCache {
     fn evict_over_budget(&mut self) {
         if self.thumb_cost > self.budget {
             // (which ones go is `rf_core::thumbcache::eviction_victims`, tested on its own)
-            let items: Vec<(u64, u64, usize)> = self.thumb_use.iter().map(|(k, (t, b))| (*k, *t, *b)).collect();
-            for key in rf_core::thumbcache::eviction_victims(&items, self.thumb_cost, self.budget) {
+            let items = self.thumb_use.iter().map(|(k, (t, b))| (*k, *t, *b));
+            for key in rf_core::thumbcache::oldest_first(items, self.thumb_cost, self.budget) {
+                self.retried.remove(&key);
+                self.device_keys.remove(&key);
                 if let Some((_, bytes)) = self.thumb_use.remove(&key) {
                     self.thumb_cost -= cost(bytes).min(self.thumb_cost);
                 }
@@ -737,9 +743,11 @@ impl ImageCache {
         // extensionless file's icon, and theirs its (issue 1884). It gets a picture of its own.
         let printer = !e.is_dir() && rf_win::network::server_root(dir).is_some();
         let unique = (shell_own_picture(e) || printer) && !remote;
-        let path = picture_path(dir, e, remote, unique);
+        // The key is sufficient on a hit. Avoid allocating a path per
+        // visible row whenever scrolling or hovering repaints the window.
+        let path = || picture_path(dir, e, remote, unique);
         if !unique && !e.is_dir() {
-            let r = self.type_icon("ext", ext, size, |key| Request::new(key, path, size, Kind::Icon));
+            let r = self.type_icon("ext", ext, size, |key| Request::new(key, path(), size, Kind::Icon));
             self.release_evicted(cx);
             return r;
         }
@@ -756,7 +764,7 @@ impl ImageCache {
             key_of(&[&"path", &dir, &&*e.name, &e.modified_ms, &size, &generation])
         };
         // Per-file icons (exe/lnk/…) are unbounded in number: keep them in the LRU too.
-        let r = self.lookup(key, || Request::new(key, path, size, Kind::Icon), unique);
+        let r = self.lookup(key, || Request::new(key, path(), size, Kind::Icon), unique);
         self.evict_over_budget();
         self.release_evicted(cx);
         r
@@ -1169,8 +1177,7 @@ impl ImageCache {
         let key = device_thumb_key(parsing, size, modified_ms, px);
         self.device_keys.insert(key);
         let asked = !self.map.contains_key(&key);
-        let path = std::path::PathBuf::from(parsing);
-        let r = self.lookup(key, || Request::new(key, path, px, Kind::Thumbnail), true);
+        let r = self.lookup(key, || Request::new(key, parsing.into(), px, Kind::Thumbnail), true);
         if asked && matches!(self.map.get(&key), Some(Slot::Pending)) {
             let n = DEVICE_THUMB_REQUESTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             log::debug!("device thumb: asked the shell for {parsing} at {px} px ({n} so far)");
@@ -1184,10 +1191,17 @@ impl ImageCache {
     /// (a picture that failed while the phone was busy stayed an icon for good). The ones that were made are kept. The limits of
     /// `rf_win::thumb_limit` still apply to the new asks. How many were let go.
     pub fn retry_failed_device_thumbs(&mut self) -> usize {
-        let before = self.map.len();
-        let keys = &self.device_keys;
-        self.map.retain(|k, s| !(keys.contains(k) && matches!(s, Slot::Failed | Slot::FailedAt(_))));
-        before - self.map.len()
+        let mut removed = 0;
+        self.device_keys.retain(|k| {
+            if !matches!(self.map.get(k), Some(Slot::Failed | Slot::FailedAt(_))) { return true; }
+            self.map.remove(k);
+            self.retried.remove(k);
+            forget_pending(&mut self.thumb_use, &mut self.thumb_cost, *k);
+            removed += 1;
+            false
+        });
+        if removed > 0 { self.publish(); }
+        removed
     }
 
     /// [`shell_icon`](Self::shell_icon) for a place whose picture depends on a state the shell keeps (the Recycle Bin: full or empty).
@@ -1270,10 +1284,9 @@ impl ImageCache {
         // the ordinary thumbnail path can download the whole original, and a missing cache entry must fall back to the icon.
         #[cfg(windows)]
         if crate::icons::has_cached_thumbnail(e) && !rf_win::ftp::is_remote(dir) {
-            let path = dir.join(&*e.name);
             let key = cached_thumbnail_key(urgent, dir, e, key_size);
             let found = self.lookup(key, || {
-                let mut req = Request::new(key, path, size, Kind::CachedThumbnail);
+                let mut req = Request::new(key, dir.join(&*e.name), size, Kind::CachedThumbnail);
                 req.fit = fit;
                 req.urgent = urgent;
                 req
@@ -1290,11 +1303,10 @@ impl ImageCache {
         // (not on an FTP server: every file would be downloaded to look for a picture in it)
         if crate::icons::may_have_thumbnail(e) && !rf_win::ftp::is_remote(dir) {
             let key = file_picture_key(urgent, dir, &e.name, &(e.modified_ms, e.created_ms), e.size, key_size);
-            let path = dir.join(&*e.name);
             let own = self.lookup(
                 key,
                 || {
-                    let mut req = Request::new(key, path, size, Kind::ThumbnailOnly);
+                    let mut req = Request::new(key, dir.join(&*e.name), size, Kind::ThumbnailOnly);
                     req.urgent = urgent;
                     req.fit = fit;
                     req
@@ -1339,10 +1351,10 @@ impl ImageCache {
             && !crate::nav_touch::may_hold_archive(dir);
         let wants_thumb = (sure_thumb && !sftp) || folder_preview;
         let per_file = wants_thumb || own;
-        let path = picture_path(dir, e, sftp, per_file);
+        let path = || picture_path(dir, e, sftp, per_file);
         if !per_file && !e.is_dir() {
             let r = self.type_icon("extL", ext, key_size, |key| {
-                let mut req = Request::new(key, path, size, Kind::Icon);
+                let mut req = Request::new(key, path(), size, Kind::Icon);
                 req.fit = fit;
                 req
             });
@@ -1375,7 +1387,7 @@ impl ImageCache {
                 {
                     b.insert(key, box_px);
                 }
-                let mut req = Request::new(key, path, size, kind);
+                let mut req = Request::new(key, path(), size, kind);
                 req.urgent = urgent && wants_thumb;
                 req.fit = fit;
                 // a shortcut's, a program's own icon: kept in our thumbnail files (see rf-win's `make_or_read`)
@@ -1397,9 +1409,9 @@ impl ImageCache {
         // (an SFTP item: its type's, from a local stand-in, as in `native_icon`)
         let sftp = rf_win::sftp::is_sftp(dir);
         let own = shell_own_picture(e) && !sftp;
-        let path = picture_path(dir, e, sftp, own);
+        let path = || picture_path(dir, e, sftp, own);
         if !own && !e.is_dir() {
-            let r = self.type_icon("winIconExt", crate::icons::icon_ext(e), key_size, |key| Request::new(key, path, size, Kind::Icon));
+            let r = self.type_icon("winIconExt", crate::icons::icon_ext(e), key_size, |key| Request::new(key, path(), size, Kind::Icon));
             self.release_evicted(cx);
             return r;
         }
@@ -1408,7 +1420,7 @@ impl ImageCache {
         } else {
             key_of(&[&"winIconDir", &key_size])
         };
-        let r = self.lookup(key, || Request::new(key, path, size, Kind::Icon), own);
+        let r = self.lookup(key, || Request::new(key, path(), size, Kind::Icon), own);
         if own {
             self.evict_over_budget();
             self.release_evicted(cx);
@@ -1424,6 +1436,8 @@ impl ImageCache {
         self.thumb_use.retain(|k, (_, b)| {
             let keep = map.contains_key(k);
             if !keep {
+                self.retried.remove(k);
+                self.device_keys.remove(k);
                 freed += cost(*b);
             }
             keep
@@ -1573,6 +1587,10 @@ fn can_probe_folder_empty(dir: &Path, e: &Entry) -> bool {
 /// True only when `path` can be read as a directory and contains no entries. Unreadable or missing folders return
 /// `false` so they fall back to the regular folder icon instead of appearing empty.
 fn is_dir_empty(path: &Path) -> bool {
+    // UNC paths were excluded before scheduling. A mapped drive (including
+    // a disconnected mapping) must not pay a directory listing per icon.
+    #[cfg(windows)]
+    if rf_win::localized::is_network(path) { return false; }
     std::fs::read_dir(path).map(|mut it| it.next().is_none()).unwrap_or(false)
 }
 

@@ -1001,8 +1001,13 @@ impl FolderView {
             v.push(extract_item(items, cx));
         }
         raise(&mut v, extract_from, &mut type_at);
-        // in a tag's view: take that tag off here, without going to the item's folder (issue 469)
-        if let rf_core::history::Location::Tag(id) = self.location().clone() {
+        if matches!(self.location(), rf_core::history::Location::Tag(_)) && mp.tags && !items.is_empty() {
+            let (label, add) = crate::tags::favorite_action(items, cx);
+            let paths = items.to_vec();
+            v.push(Item::action(label, icon(L::Star), move |_, cx| crate::tags::set_favorite(&paths, add, cx)));
+        }
+        // in a single tag's view: take that tag off here, without going to the item's folder (issue 469)
+        if let rf_core::history::Location::Tag(id) = self.location().clone() && !self.multiple_tags() && self.saved_tag_name().is_none() {
             let paths = items.to_vec();
             let direct = paths.iter().any(|p| cx.global::<crate::tags::Tags>().0.has(p, id));
             v.push(Item::action(t!("Etiketi kaldır"), icon(L::Tag), act(me, move |this, _, cx| {

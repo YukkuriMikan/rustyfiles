@@ -160,6 +160,7 @@ impl Preview {
                     .child(full_name.clone())
                     .when(cut, |d| d.tooltip(move |_, cx| rf_ui::tooltip::text(&full_name, cx))),
             )
+            .when(self.pair.is_none(), |c| c.children(crate::tags::picker::preview(&path, &p, cx)))
             .child(h_flex().gap(px(pp::PROP_COL_GAP)).items_start().children(columns))
             .children(hash_under);
 

@@ -18,6 +18,9 @@ pub struct Tagged {
     /// Original-case path (keys are lower-cased for case-insensitive lookup).
     pub path: PathBuf,
     pub tags: Vec<u32>,
+    /// One star per tagged item, shared by every tag and its ancestor views.
+    #[serde(default)]
+    pub favorite: bool,
 }
 
 /// Stable IDs let a drop survive changes to the visible (possibly folded) tree.
@@ -29,10 +32,24 @@ pub enum TagDrop {
     Root,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Join { And, Or, Not }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SmartFolder {
+    pub name: String,
+    pub terms: Vec<(Join, u32)>,
+    pub favorites: bool,
+    pub days: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TagStore {
     pub defs: Vec<TagDef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub smart: Vec<SmartFolder>,
     /// Key: lower-cased absolute path.
     pub items: BTreeMap<String, Tagged>,
     pub next_id: u32,
@@ -65,6 +82,7 @@ impl Default for TagStore {
                 .map(|(i, (n, c))| TagDef { id: i as u32 + 1, name: n.to_string(), color: *c })
                 .collect(),
             items: BTreeMap::new(),
+            smart: Vec::new(),
             parents: BTreeMap::new(),
             folders: BTreeMap::new(),
             next_id: defaults.len() as u32 + 1,
@@ -279,6 +297,8 @@ impl TagStore {
 
     /// Deletes a tag and takes it off every item.
     pub fn remove(&mut self, id: u32) {
+        // Never silently broaden a saved AND/NOT query by dropping a term.
+        self.smart.retain(|s| !s.terms.iter().any(|t| t.1 == id));
         self.folders.remove(&id);
         // Promote children one level. They keep their IDs and all file links.
         let parent = self.parents.remove(&id);
@@ -314,6 +334,19 @@ impl TagStore {
         self.tags_of(p).contains(&id)
     }
 
+    pub fn is_favorite(&self, path: &Path) -> bool {
+        self.items.get(&key(path)).is_some_and(|item| item.favorite)
+    }
+
+    // A stale context menu must never recreate an item which lost its last tag.
+    pub fn set_favorite(&mut self, paths: &[PathBuf], favorite: bool) {
+        for path in paths {
+            if let Some(item) = self.items.get_mut(&key(path)) {
+                item.favorite = favorite;
+            }
+        }
+    }
+
     /// Whether at least one path in `paths` carries a tag.
     pub fn any_tagged(&self, paths: &[PathBuf]) -> bool {
         !self.items.is_empty() && paths.iter().any(|p| !self.tags_of(p).is_empty())
@@ -339,7 +372,7 @@ impl TagStore {
         let all = !paths.is_empty() && paths.iter().all(|p| self.has(p, id));
         for p in paths {
             let k = key(p);
-            let v = self.items.entry(k.clone()).or_insert_with(|| Tagged { path: p.clone(), tags: Vec::new() });
+            let v = self.items.entry(k.clone()).or_insert_with(|| Tagged { path: p.clone(), tags: Vec::new(), favorite: false });
             if all {
                 v.tags.retain(|t| *t != id);
             } else if !v.tags.contains(&id) {
@@ -404,7 +437,8 @@ impl TagStore {
     fn rekey(&mut self) {
         let old = std::mem::take(&mut self.items);
         for v in old.into_values() {
-            let e = self.items.entry(key(&v.path)).or_insert_with(|| Tagged { path: v.path.clone(), tags: Vec::new() });
+            let e = self.items.entry(key(&v.path)).or_insert_with(|| Tagged { path: v.path.clone(), tags: Vec::new(), favorite: false });
+            e.favorite |= v.favorite;
             for t in v.tags {
                 if !e.tags.contains(&t) {
                     e.tags.push(t);
@@ -440,7 +474,8 @@ impl TagStore {
                 to.join(inside.iter().collect::<PathBuf>())
             };
             // a stale item already at the new place keeps its tags too, as in `rekey`
-            let e = self.items.entry(key(&v.path)).or_insert_with(|| Tagged { path: v.path.clone(), tags: Vec::new() });
+            let e = self.items.entry(key(&v.path)).or_insert_with(|| Tagged { path: v.path.clone(), tags: Vec::new(), favorite: false });
+            e.favorite |= v.favorite;
             e.path = v.path;
             for t in v.tags {
                 if !e.tags.contains(&t) {
@@ -834,6 +869,28 @@ mod tests {
         // and back
         s.moved_together(&pairs(&[("2", "1"), ("3", "2"), ("4", "3"), ("b", "a"), ("a", "b")]));
         assert_eq!(["1", "2", "3", "a"].map(|n| tags(&s, n)), [vec![1], vec![2], vec![], vec![1]]);
+    }
+
+    #[test]
+    fn a_favorite_follows_the_tagged_file_across_tags_and_moves() {
+        let mut store = TagStore::default();
+        let a = PathBuf::from(r"C:\a.txt");
+        let b = PathBuf::from(r"C:\b.txt");
+        let unknown = PathBuf::from(r"C:\other.txt");
+        store.assign(std::slice::from_ref(&a), 1);
+        store.assign(std::slice::from_ref(&a), 2);
+        store.set_favorite(&[a.clone(), unknown.clone()], true);
+        assert!(store.is_favorite(Path::new(r"c:\A.TXT")));
+        assert!(!store.holds(&unknown));
+        assert_eq!(store.tags_of(&a), [1, 2]);
+        store.toggle(std::slice::from_ref(&a), 1);
+        store.moved(&a, &b);
+        assert!(!store.is_favorite(&a));
+        assert!(store.is_favorite(&b));
+        assert_eq!(store.tags_of(&b), [2]);
+        store.set_favorite(std::slice::from_ref(&b), false);
+        assert!(!store.is_favorite(&b));
+        assert_eq!(store.tags_of(&b), [2]);
     }
 
     #[test]

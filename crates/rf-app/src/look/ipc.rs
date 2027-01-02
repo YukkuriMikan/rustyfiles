@@ -37,6 +37,7 @@ pub enum Msg {
     SeekVideo(PathBuf, i8),
     /// The file list owns this deletion. Only release the viewer and yield to its confirmation.
     PrepareDelete(PathBuf),
+    FavoriteState(PathBuf, bool),
     /// Complete only the outstanding deletion of this path. No replacement means cancellation or failure.
     AfterDelete(PathBuf, Option<PathBuf>),
     /// Close the last preview without closing a newer one.
@@ -74,6 +75,7 @@ impl Msg {
             // (U+001F, which no Windows path holds, parts the two)
             Msg::Compare(a, b) => format!("{PREFIX}compare|{}{PAIR}{}", a.display(), b.display()),
             Msg::PrepareDelete(p) => format!("{PREFIX}prepare-delete|{}", p.display()),
+            Msg::FavoriteState(p, on) => format!("{PREFIX}starred|{}|{}", u8::from(*on), p.display()),
             Msg::AfterDelete(p, next) => format!("{PREFIX}after-delete|{}{PAIR}{}", p.display(), next.as_deref().map(|p| p.to_string_lossy()).unwrap_or_default()),
             Msg::CloseIfShowing(p) => format!("{PREFIX}close-if|{}", p.display()),
             Msg::Close => format!("{PREFIX}close"),
@@ -124,6 +126,11 @@ impl Msg {
                 Msg::Compare(PathBuf::from(a), PathBuf::from(b))
             }
             "prepare-delete" if !arg.is_empty() => Msg::PrepareDelete(PathBuf::from(arg)),
+            "starred" => {
+                let (state, path) = arg.split_once('|')?;
+                if path.is_empty() || !matches!(state, "0" | "1") { return None; }
+                Msg::FavoriteState(path.into(), state == "1")
+            }
             "after-delete" => {
                 let (old, next) = arg.split_once(PAIR)?;
                 if old.is_empty() || next.contains(PAIR) { return None; }
@@ -175,6 +182,7 @@ pub enum ToApp {
     /// Delete in DirectLook (Shift+Delete: `true`, for good): the shown file is deleted from the list it was opened from, the way
     /// Delete deletes it there (the same question, the Recycle Bin), and DirectLook goes on to the next file (`Msg::AfterDelete`).
     Delete(PathBuf, bool),
+    Favorite(PathBuf),
 }
 
 impl ToApp {
@@ -191,6 +199,7 @@ impl ToApp {
             ToApp::Step(Arrow::Up) => format!("{TO_APP_PREFIX}up"),
             ToApp::Step(Arrow::Down) => format!("{TO_APP_PREFIX}down"),
             ToApp::Delete(p, false) => format!("{TO_APP_PREFIX}delete|{}", p.display()),
+            ToApp::Favorite(p) => format!("{TO_APP_PREFIX}favorite|{}", p.display()),
             ToApp::Delete(p, true) => format!("{TO_APP_PREFIX}delete-permanently|{}", p.display()),
         }
     }
@@ -208,6 +217,7 @@ impl ToApp {
                     Some(ToApp::StepFrom(id.parse().ok()?, Arrow::from_key(key)?, from.into()))
                 }
                 "delete" => Some(ToApp::Delete(PathBuf::from(path), false)),
+                "favorite" => Some(ToApp::Favorite(path.into())),
                 "delete-permanently" => Some(ToApp::Delete(PathBuf::from(path), true)),
                 _ => None,
             };
@@ -307,6 +317,8 @@ mod tests {
             Msg::SeekVideo(p.clone(), -60),
             Msg::SeekVideo(p.clone(), 1),
             Msg::PrepareDelete(p.clone()),
+            Msg::FavoriteState(p.clone(), true),
+            Msg::FavoriteState(p.clone(), false),
             Msg::AfterDelete(p.clone(), None),
             Msg::AfterDelete(p.clone(), Some(PathBuf::from(r"Z:\次の写真.png"))),
             Msg::CloseIfShowing(p.clone()),
@@ -354,7 +366,7 @@ mod tests {
     #[test]
     fn messages_to_rustyfiles() {
         let p = PathBuf::from(r"C:\a b\ş|x.jpg");
-        for m in [ToApp::LookClosed, ToApp::OpenSettings, ToApp::Step(Arrow::Right), ToApp::Step(Arrow::Left), ToApp::Delete(p.clone(), false), ToApp::Delete(p, true)] {
+        for m in [ToApp::LookClosed, ToApp::OpenSettings, ToApp::Step(Arrow::Right), ToApp::Step(Arrow::Left), ToApp::Favorite(p.clone()), ToApp::Delete(p.clone(), false), ToApp::Delete(p, true)] {
             assert_eq!(ToApp::decode(&m.encode()), Some(m.clone()));
         }
         assert_eq!(ToApp::decode(r"C:\Windows"), None);
@@ -370,7 +382,7 @@ mod tests {
         assert!(Msg::AfterDelete(p.clone(), Some("next.png".into())).grants_foreground());
         assert!(Msg::AfterDelete(p.clone(), None).grants_foreground());
         for m in [
-            Msg::PrepareDelete(p.clone()), Msg::CloseIfShowing(p.clone()), Msg::Stepped(1, Some(p.clone())),
+            Msg::FavoriteState(p.clone(), true), Msg::PrepareDelete(p.clone()), Msg::CloseIfShowing(p.clone()), Msg::Stepped(1, Some(p.clone())),
             Msg::Follow(p), Msg::Close, Msg::Reload, Msg::Quit, Msg::Wake, Msg::TrayAgain, Msg::ParentGone,
         ] {
             assert!(!m.grants_foreground(), "{m:?} must not grant foreground");

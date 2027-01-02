@@ -1253,7 +1253,8 @@ impl Render for LeftIsland {
                                 }
                                 // (the app comes forward: its preview goes, as on the middle island)
                                 super::hover_preview::clicked(cx);
-                                super::actions::click_app_reporting(&for_click, rf_win::dock::foreground_root(), super::open_here::wish(me.mon, &for_click, cx), |_| {})
+                                let action = super::actions::app_action(&for_click, cx);
+                                super::actions::click_app_reporting(&for_click, action, super::open_here::wish(me.mon, &for_click, cx), |_| {})
                             }))
                             .on_mouse_up(MouseButton::Right, move |ev: &MouseUpEvent, window, cx| {
                                 if ev.modifiers.shift {

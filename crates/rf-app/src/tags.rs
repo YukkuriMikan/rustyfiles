@@ -6,13 +6,18 @@ use gpui::*;
 use rf_core::tags::TagStore;
 
 pub mod editor;
+pub(crate) mod tree;
+pub(crate) mod history;
+pub(crate) mod maintenance;
+pub(crate) mod picker;
+pub(crate) mod bulk;
 #[cfg(windows)]
 pub mod cli;
 #[cfg(windows)]
 pub(crate) mod db;
 use crate::t;
 
-pub struct Tags(pub TagStore);
+pub struct Tags(pub std::sync::Arc<TagStore>);
 impl Global for Tags {}
 
 fn path() -> Option<PathBuf> {
@@ -21,7 +26,7 @@ fn path() -> Option<PathBuf> {
 
 #[cfg(not(windows))]
 pub fn load() -> Tags {
-    Tags(path().map(|p| TagStore::load(&p)).unwrap_or_default())
+    Tags(std::sync::Arc::new(path().map(|p| TagStore::load(&p)).unwrap_or_default()))
 }
 
 /// The tagged paths at or under `roots`: what a move of them has to carry along (asked before the move starts).
@@ -36,29 +41,47 @@ pub fn follow(cx: &mut App, moves: &[(PathBuf, PathBuf)]) {
     if !moves.is_empty() {
         let mut moves: Vec<&(PathBuf, PathBuf)> = moves.iter().collect();
         moves.sort_by_key(|(from, _)| std::cmp::Reverse(from.components().count()));
-        update(cx, |t| moves.iter().for_each(|(from, to)| t.moved(from, to)));
+        sync_paths(cx, |t| moves.iter().for_each(|(from, to)| t.moved(from, to)));
     }
 }
 
 /// Tags follow the items of a rename, one or a whole batch; nothing is written when none of them has a tag.
 pub fn renamed(cx: &mut App, pairs: &[(PathBuf, PathBuf)]) {
     if cx.try_global::<Tags>().is_some_and(|t| pairs.iter().any(|(from, _)| t.0.holds(from))) {
-        update(cx, |t| t.moved_together(pairs));
+        sync_paths(cx, |t| t.moved_together(pairs));
     }
 }
 
 pub fn update(cx: &mut App, f: impl FnOnce(&mut TagStore)) {
-    update_then(cx, f, |_| {});
+    edit(cx, t!("Etiketler"), f);
 }
 
-// The CLI must acknowledge the same serialized write as edits from the sidebar (issue 1633).
-fn update_then(cx: &mut App, f: impl FnOnce(&mut TagStore), done: impl FnOnce(Result<(), String>) + Send + 'static) {
-    cx.update_global::<Tags, _>(|t, _| f(&mut t.0));
-    let snapshot = cx.global::<Tags>().0.clone();
+pub fn edit(cx: &mut App, label: &str, f: impl FnOnce(&mut TagStore)) {
+    let mut next = (*cx.global::<Tags>().0).clone();
+    f(&mut next);
+    commit(cx, next, Some(label), |_| {});
+}
+
+pub fn sync_paths(cx: &mut App, f: impl FnOnce(&mut TagStore)) {
+    let mut next = (*cx.global::<Tags>().0).clone();
+    f(&mut next);
+    commit(cx, next, None, |_| {});
+}
+
+fn commit(cx: &mut App, next: TagStore, label: Option<&str>, done: impl FnOnce(Result<(), String>) + Send + 'static) {
+    let before = cx.global::<Tags>().0.clone();
+    if *before == next { return done(Ok(())); }
+    history::record(cx, label, before, &next);
+    publish(cx, next.into(), done);
+}
+
+// The CLI acknowledges the same serialized write as the sidebar (issue 1633).
+fn publish(cx: &mut App, snapshot: std::sync::Arc<TagStore>, done: impl FnOnce(Result<(), String>) + Send + 'static) {
+    cx.update_global::<Tags, _>(|t, _| t.0 = snapshot.clone());
     #[cfg(windows)]
     db::save(cx, snapshot, Box::new(done));
     #[cfg(not(windows))]
-    save_json(snapshot, done);
+    save_json((*snapshot).clone(), done);
     cx.refresh_windows();
 }
 
@@ -102,7 +125,7 @@ pub fn forget_deleted(cx: &mut App, paths: Vec<PathBuf>) {
         let gone: Vec<PathBuf> =
             cx.background_spawn(async move { tagged.into_iter().filter(|p| missing(p) && root_of(p).exists()).collect() }).await;
         if !gone.is_empty() {
-            let _ = cx.update(|cx| update(cx, |t| t.forget(&gone)));
+            let _ = cx.update(|cx| sync_paths(cx, |t| t.forget(&gone)));
         }
     })
     .detach();
@@ -126,7 +149,7 @@ pub fn prune_gone(cx: &mut App) {
             .await;
         if !gone.is_empty() {
             log::info!("tags: {} tagged item(s) no longer on the disk were forgotten", gone.len());
-            let _ = cx.update(|cx| update(cx, |t| t.forget(&gone)));
+            let _ = cx.update(|cx| sync_paths(cx, |t| t.forget(&gone)));
         }
     })
     .detach();
@@ -237,6 +260,18 @@ pub fn first_color(path: &std::path::Path, cx: &App) -> Option<Hsla> {
     cx.global::<Tags>().0.first_color(path).map(color)
 }
 
+// As with a tag, a mixed selection is added in full. The menu captures
+// the requested operation, so it still matches its label after a refresh.
+pub fn favorite_action(paths: &[PathBuf], cx: &App) -> (&'static str, bool) {
+    let store = &cx.global::<Tags>().0;
+    let add = !paths.iter().all(|p| store.is_favorite(p));
+    (if add { crate::t!("Favorilere ekle") } else { crate::t!("Favorilerden kaldır") }, add)
+}
+
+pub fn set_favorite(paths: &[PathBuf], add: bool, cx: &mut App) {
+    edit(cx, t!("Favoriler"), |store| store.set_favorite(paths, add));
+}
+
 /// Colored badge dot placed at the top-right corner of a `relative()` folder icon container.
 pub fn corner_dot(tag_color: Hsla, ring: Hsla) -> Div {
     div()
@@ -250,11 +285,6 @@ pub fn corner_dot(tag_color: Hsla, ring: Hsla) -> Div {
         .border_color(ring)
 }
 
-fn row_label(d: &rf_core::tags::TagDef, depth: usize) -> String {
-    let name = crate::i18n::td(&d.name);
-    if depth == 0 { name } else { format!("{}└ {}", "　".repeat(depth.saturating_sub(1).min(8)), name) }
-}
-
 /// The same tree order in file, desktop and sidebar-folder menus. Checkmarks
 /// indicate actual labels, not membership inherited through a group.
 pub fn menu_items(paths: &[PathBuf], cx: &App) -> Vec<crate::fluent_menu::Item> {
@@ -262,10 +292,16 @@ pub fn menu_items(paths: &[PathBuf], cx: &App) -> Vec<crate::fluent_menu::Item> 
     let store = &cx.global::<Tags>().0;
     let paths: std::rc::Rc<[PathBuf]> = paths.into();
     let mut items = Vec::new();
-    for (d, depth, _) in store.tree() {
-        let all = !paths.is_empty() && paths.iter().all(|p| store.has(p, d.id));
+    let search = paths.clone();
+    items.push(Item::action(t!("Etiket ara"), MenuIcon::Lucide(rf_ui::IconName::Search), move |w, cx| {
+        picker::files(search.to_vec(), w, cx);
+    }));
+    let common = picker::common(store, &paths);
+    for (d, depth, branch) in store.tree() {
+        let all = common.contains(&d.id);
         let (paths, id) = (paths.clone(), d.id);
-        items.push(Item::action(row_label(d, depth), MenuIcon::Dot(color(d.color)), move |_, cx| {
+        let node = tree::Node { id, depth, branch };
+        items.push(Item::action(crate::i18n::td(&d.name), MenuIcon::Tag(color(d.color), node), move |_, cx| {
             if cx.global::<Tags>().0.def(id).is_some() {
                 update(cx, |t| t.toggle(&paths, id));
             }
@@ -327,6 +363,9 @@ pub fn name_dialog(existing: Option<(u32, String)>, done: impl Fn(&mut App) + 's
 /// Asks before the tag goes: it leaves every item that has it.
 pub fn delete_dialog(id: u32, window: &mut Window, cx: &mut App) {
     let store = &cx.global::<Tags>().0;
+    if store.smart.iter().any(|s| s.terms.iter().any(|t| t.1 == id)) {
+        return bulk::confirm(vec![id], None, window, cx);
+    }
     if store.defs.iter().any(|d| store.parent(d.id) == Some(id)) {
         return editor::delete(id, window, cx);
     }
@@ -448,16 +487,7 @@ fn sidebar_menu_at(id: u32, store: &TagStore, here: Option<&Path>) -> Option<Vec
     ])
 }
 
-/// How a tag joins the result of a tag query.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Join {
-    /// Items that have this tag too.
-    And,
-    /// Also the items that have this tag.
-    Or,
-    /// Without the items that have this tag.
-    Not,
-}
+pub use rf_core::tags::Join;
 
 /// The tags of a query like `kırmızı AND iş`, `kırmızı OR mavi NOT bitti` (after `tag:`), in
 /// order. Operators are AND / OR / NOT, VE / VEYA / DEĞİL (any case) or `&`, `|`, `!`; a tag
@@ -571,7 +601,9 @@ mod sidebar_tests {
         assert!(matches!(&parents[..], [Item::Action { checked: true, .. }]));
         let menu = sidebar_menu(child, &store).unwrap();
         let Item::Sub { items: Sub::Items(parents), .. } = &menu[3] else { panic!("missing parent choices") };
-        assert!(matches!(&parents[..], [Item::Action { checked: false, .. }, Item::Action { checked: true, .. }]));
+        assert!(matches!(&parents[..], [Item::Action { checked: false, .. }, Item::Action { checked: false, .. }, Item::Action { checked: true, .. }]));
+        // Its only child was excluded, so the current parent is a selectable leaf.
+        assert!(matches!(&parents[2], Item::Action { icon: crate::fluent_menu::MenuIcon::Tag(_, n), .. } if !n.branch));
     }
 
     /// Issue 4932: a tag's row in the sidebar offers a new name, a colour (its own one ticked) and deleting; a tag that is gone has

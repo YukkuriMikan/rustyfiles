@@ -1304,6 +1304,8 @@ pub struct Settings {
     /// sidebar, kept across starts like its width.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sidebar_folded: Vec<String>,
+    /// Deepest tag level visible on opening a list. Roots are level zero.
+    pub tag_expand_depth: usize,
     /// The sidebar's text size, percent of the usual like `text_percent` (87, 93, 100, 112 or 125); 0 = the same as the window's
     /// (issue 266: the sidebar denser without the rest of the window changing).
     #[serde(skip_serializing_if = "is_zero_u16")]
@@ -2659,6 +2661,8 @@ pub struct Settings {
     pub dock_preview_controls: bool,
     /// A middle click on a window's card in the hover preview asks that window to close, as on Windows' taskbar (off).
     pub dock_preview_middle_close: bool,
+    /// Cycle through a running app's grouped windows on successive left clicks.
+    pub dock_cycle_windows: bool,
     /// A middle click on a running app's icon in the middle island ends the app's task, as the app menu's "End task" row does,
     /// instead of opening another instance (off; issue 4209). A pinned app that is not running still opens another instance.
     pub dock_middle_click_end_task: bool,
@@ -2996,6 +3000,7 @@ impl Default for Settings {
             sidebar_hidden: Vec::new(),
             sidebar_devices_split: false,
             sidebar_folded: Vec::new(),
+            tag_expand_depth: 1,
             drive_places: Vec::new(),
             sidebar_groups: Vec::new(),
             sidebar_groups_on: false,
@@ -3515,6 +3520,7 @@ impl Default for Settings {
             dock_hyperisland_hide_music_fullscreen: false,
             dock_preview_controls: false,
             dock_preview_middle_close: false,
+            dock_cycle_windows: false,
             dock_middle_click_end_task: false,
             dock_middle_click_close: false,
             dock_app_menu: true,

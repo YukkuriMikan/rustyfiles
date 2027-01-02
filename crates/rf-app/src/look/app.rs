@@ -158,6 +158,9 @@ fn handle(msg: Msg, cx: &mut App) {
                 }
             });
         }
+        Msg::FavoriteState(path, on) => {
+            LookManager::with_active(cx, |v, _, cx| v.favorite_state(&path, on, cx));
+        }
         Msg::PrepareDelete(path) => {
             LookManager::with_active(cx, |v, _, _| v.prepare_delete(&path, false));
         }

@@ -10,8 +10,8 @@ $ErrorActionPreference = 'Stop'
 if (!$Exe) { $Exe = 'D:\Tools\System\RustyFiles\current\rustyfiles.exe' }
 if (![IO.Path]::IsPathRooted($Exe) -or [IO.Path]::GetFileName($Exe) -ne 'rustyfiles.exe' -or
     !(Test-Path -LiteralPath $Exe -PathType Leaf)) { throw "Provide the full path to this fork's current\rustyfiles.exe." }
-if ($Apply -and $Request.op -cnotin 'create','edit','move','assign','unassign') {
-    throw 'Use -Apply only with a tag edit.'
+if ($Apply -and $Request.op -cnotin 'create','edit','move','assign','unassign','favorite','unfavorite','merge','delete','batch') {
+    throw 'Use -Apply only with a tag or favorite edit.'
 }
 $body = ConvertTo-Json -InputObject $Request -Depth 12 -Compress
 $utf8 = [Text.UTF8Encoding]::new($false)

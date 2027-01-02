@@ -4,7 +4,7 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 
-use gpui::App;
+use gpui::{App, AppContext as _};
 use rf_core::tags::{TagDrop, TagStore};
 use rf_win::single_instance;
 use serde::Deserialize;
@@ -13,19 +13,40 @@ use serde_json::{Value, json};
 const LIMIT: usize = 60 * 1024;
 const USAGE: &str = "rustyfiles --tags [--json [--apply]]\n\
 Lists tags from the running copy. --json reads one UTF-8 object from stdin.\n\
-Operations: list, files, get, create, edit, move, assign, unassign. Edits are dry runs unless --apply is present.";
+The paths field accepts one absolute path string or an array of absolute paths.\n\
+Read: list, files, get, favorites, maintenance. Edit: create, edit, move, assign, unassign, favorite, unfavorite, merge, delete, batch.\n\
+Edits are dry runs unless --apply is present. Use merge with id and into. Delete requires an empty tag by default.";
 
 #[derive(Deserialize, Debug)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Command {
+    Maintenance { #[serde(default)] check_paths: bool, #[serde(default)] offset: usize, limit: Option<usize> },
+    Batch { commands: Vec<Command> },
     List { #[serde(default)] offset: usize, limit: Option<usize> },
     Files { id: u32, #[serde(default)] direct: bool, #[serde(default)] offset: usize, limit: Option<usize> },
-    Get { paths: Vec<PathBuf> },
+    Favorites { id: Option<u32>, #[serde(default)] direct: bool, #[serde(default)] offset: usize, limit: Option<usize> },
+    Get { #[serde(deserialize_with = "one_or_many_paths")] paths: Vec<PathBuf> },
     Create { name: String, parent: Option<u32>, color: Option<String> },
     Edit { id: u32, name: Option<String>, color: Option<String> },
     Move { id: u32, target: Destination },
-    Assign { id: u32, paths: Vec<PathBuf> },
-    Unassign { id: u32, paths: Vec<PathBuf> },
+    Merge { id: u32, into: u32 },
+    Delete { id: u32, #[serde(default)] allow_nonempty: bool },
+    Favorite { #[serde(deserialize_with = "one_or_many_paths")] paths: Vec<PathBuf> },
+    Unfavorite { #[serde(deserialize_with = "one_or_many_paths")] paths: Vec<PathBuf> },
+    Assign { id: u32, #[serde(deserialize_with = "one_or_many_paths")] paths: Vec<PathBuf> },
+    Unassign { id: u32, #[serde(deserialize_with = "one_or_many_paths")] paths: Vec<PathBuf> },
+}
+
+// PowerShell pipelines can unwrap a one-element array. Normalize on both
+// sides of the pipe, before the same size and path checks as a batch.
+fn one_or_many_paths<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<PathBuf>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Paths { One(String), Many(Vec<PathBuf>) }
+    Ok(match Paths::deserialize(input)? {
+        Paths::One(path) => vec![path.into()],
+        Paths::Many(paths) => paths,
+    })
 }
 
 #[derive(Deserialize, Debug)]
@@ -72,11 +93,36 @@ fn page<T>(items: &[T], offset: usize, limit: Option<usize>, entry: impl Fn(&T) 
 }
 
 impl Command {
+    fn needs_refresh(&self) -> bool {
+        match self {
+            Self::List { .. } | Self::Create { .. } | Self::Edit { .. } | Self::Move { .. } | Self::Maintenance { .. } => false,
+            Self::Batch { commands } => commands.iter().any(Self::needs_refresh),
+            _ => true,
+        }
+    }
+
     // Only the manager sees its desktop's mapped drives. Validate file
     // existence on its pipe worker after authenticating the caller.
     fn validate(&self, check_files: bool) -> Result<(), String> {
+        if let Self::Batch { commands } = self {
+            if !(1..=200).contains(&commands.len()) { return Err("Supply 1..200 edits".into()); }
+            let mut count = 0;
+            for cmd in commands {
+                match cmd {
+                    Self::Batch { .. } | Self::List { .. } | Self::Files { .. } | Self::Get { .. }
+                    | Self::Favorites { .. } | Self::Maintenance { .. } => return Err("Only non-nested edits in batch".into()),
+                    Self::Favorite { paths } | Self::Unfavorite { paths } |
+                    Self::Assign { paths, .. } | Self::Unassign { paths, .. } => count += paths.len(),
+                    _ => {}
+                }
+                if count > 200 { return Err("Batch exceeds 200 paths".into()); }
+                cmd.validate(check_files)?;
+            }
+            return Ok(());
+        }
         let paths = match self {
-            Self::Get { paths } | Self::Assign { paths, .. } | Self::Unassign { paths, .. } => paths,
+            Self::Get { paths } | Self::Assign { paths, .. } | Self::Unassign { paths, .. }
+            | Self::Favorite { paths } | Self::Unfavorite { paths } => paths,
             _ => return Ok(()),
         };
         if !(1..=200).contains(&paths.len()) { return Err("Supply 1..200 paths".into()); }
@@ -94,6 +140,7 @@ impl Command {
     }
 
     fn query(&self, t: &TagStore) -> Result<(Value, Option<TagStore>), String> {
+        let describe = |p: &PathBuf| json!({"path":p, "ids":t.tags_of(p), "favorite":t.is_favorite(p)});
         let result = match self {
             Self::List { offset, limit } => page(&t.tree(), *offset, *limit, |(d, depth, _)| {
                 json!({"id":d.id, "name":d.name, "label":crate::i18n::td(&d.name), "color":format!("#{:06X}", d.color), "parent":t.parent(d.id), "depth":depth})
@@ -101,14 +148,25 @@ impl Command {
             Self::Files { id, direct, offset, limit } => {
                 tag(t, *id)?;
                 let paths = if *direct { t.paths_with(*id) } else { t.paths_in_group(*id) };
-                page(&paths, *offset, *limit, |p| json!({"path":p, "ids":t.tags_of(p)}))?
+                page(&paths, *offset, *limit, describe)?
             }
-            Self::Get { paths } => json!({"items":paths.iter().map(|p| json!({"path":p, "ids":t.tags_of(p)})).collect::<Vec<_>>()}),
+            Self::Favorites { id, direct, offset, limit } => {
+                let group = if let Some(id) = *id {
+                    tag(t, id)?;
+                    Some(if *direct { std::collections::BTreeSet::from([id]) } else { t.group_ids(id) })
+                } else {
+                    if *direct { return Err("direct requires a tag id".into()); }
+                    None
+                };
+                let items: Vec<_> = t.items.values().filter(|f| f.favorite &&
+                    group.as_ref().is_none_or(|ids| f.tags.iter().any(|id| ids.contains(id)))).collect();
+                page(&items, *offset, *limit, |f| json!({"path":f.path, "ids":f.tags, "favorite":true}))?
+            }
+            Self::Get { paths } => json!({"items":paths.iter().map(describe).collect::<Vec<_>>()}),
             _ => {
                 let mut changed = t.clone();
                 let data = self.edit(&mut changed)?;
-                let different = changed.defs != t.defs || changed.items != t.items
-                    || changed.defs.iter().any(|d| changed.parent(d.id) != t.parent(d.id));
+                let different = changed != *t;
                 return Ok((data, different.then_some(changed)));
             }
         };
@@ -117,6 +175,13 @@ impl Command {
 
     fn edit(&self, t: &mut TagStore) -> Result<Value, String> {
         let id = match self {
+            Self::Batch { commands } => {
+                let mut results = Vec::with_capacity(commands.len());
+                for (i, cmd) in commands.iter().enumerate() {
+                    results.push(cmd.edit(t).map_err(|e| format!("commands[{i}]: {e}"))?);
+                }
+                return Ok(json!({"results":results}));
+            }
             Self::Create { name: label, parent, color: rgb } => {
                 let label = name(label)?;
                 if let Some(p) = *parent { tag(t, p)?; }
@@ -144,6 +209,40 @@ impl Command {
                 };
                 if !t.move_tag(*id, to) { return Err("Unknown tag or cyclic move".into()); }
                 *id
+            }
+            Self::Favorite { paths } | Self::Unfavorite { paths } => {
+                let add = matches!(self, Self::Favorite { .. });
+                let mut count = 0;
+                for p in paths {
+                    if t.tags_of(p).is_empty() { return Err(format!("Not tagged: {}", p.display())); }
+                    if t.is_favorite(p) != add {
+                        t.set_favorite(std::slice::from_ref(p), add);
+                        count += 1;
+                    }
+                }
+                return Ok(json!({"favorite":add, "affected":count}));
+            }
+            Self::Delete { id, allow_nonempty } => {
+                let label = tag(t, *id)?.name.clone();
+                let affected = t.items.values().filter(|item| item.tags.contains(id)).count();
+                let children = t.defs.iter().filter(|d| t.parent(d.id) == Some(*id)).count();
+                let folders = t.folders(*id).len();
+                let smart = t.smart.iter().filter(|f| f.terms.iter().any(|term| term.1 == *id)).count();
+                if !*allow_nonempty && (affected != 0 || children != 0 || folders != 0 || smart != 0) {
+                    return Err(format!("Tag {id} has {affected} assignments, {children} children, {folders} folder links and {smart} smart folders. Merge it or explicitly set allow_nonempty."));
+                }
+                t.remove(*id);
+                return Ok(json!({"id":id, "name":label, "affected":affected, "children":children, "folders":folders,"smart_folders":smart}));
+            }
+            Self::Merge { id, into } => {
+                let label = tag(t, *id)?.name.clone();
+                let target = tag(t, *into)?.name.clone();
+                if t.group_ids(*id).contains(into) { return Err("Cannot merge a tag into itself or a descendant".into()); }
+                let folders = t.folders(*id).len();
+                let smart = t.smart.iter().filter(|f| f.terms.iter().any(|term| term.1 == *id)).count();
+                let (affected, duplicates, children) = super::bulk::merge(t, *id, *into)?;
+                return Ok(json!({"id":id, "name":label, "into":into, "target_name":target, "affected":affected,
+                    "duplicates":duplicates, "children":children, "folders":folders, "smart_folders":smart}));
             }
             Self::Assign { id, paths } | Self::Unassign { id, paths } => {
                 tag(t, *id)?;
@@ -191,17 +290,44 @@ pub fn serve(cx: &mut App) {
     });
     cx.spawn(async move |cx| {
         while let Some((reply, request)) = rx.next().await {
-            if let Err(e) = cx.update(super::db::refresh).await {
+            if let Err(e) = cx.update(|cx| super::db::check(cx, request.command.needs_refresh())).await {
                 respond(reply, error(e));
                 continue;
             }
-            let _ = cx.update(|cx| {
-                let answer = request.command.query(&cx.global::<super::Tags>().0);
+            if let Command::Maintenance { check_paths, offset, limit } = &request.command {
+                let (paths, offset, limit) = (*check_paths, *offset, *limit);
+                let snapshot = cx.update(|cx| cx.global::<super::Tags>().0.clone());
+                cx.background_spawn(async move {
+                    let rows = super::maintenance::report(&snapshot, paths);
+                    respond(reply, match page(&rows, offset, limit, Value::clone) {
+                        Ok(data) => json!({"ok":true,"changed":false,"applied":false,"data":data}).to_string(),
+                        Err(e) => error(e),
+                    });
+                }).detach();
+                continue;
+            }
+            // A batch may touch thousands of assignments. Only publication
+            // belongs on the window thread, and only if the plan is still fresh.
+            let snapshot = cx.update(|cx| cx.global::<super::Tags>().0.clone());
+            let apply = request.apply;
+            let (snapshot, answer) = cx.background_spawn(async move {
+                let answer = request.command.query(&snapshot);
+                (snapshot, answer)
+            }).await;
+            cx.update(|cx| {
+                if !std::sync::Arc::ptr_eq(&snapshot, &cx.global::<super::Tags>().0) {
+                    respond(reply, error("Tags changed during lookup. Read again."));
+                    return;
+                }
                 let result = match answer {
                     Ok((data, changed)) => {
-                        let out = json!({"ok":true, "changed":changed.is_some(), "applied":request.apply && changed.is_some(), "data":data}).to_string();
-                        if request.apply && let Some(store) = changed {
-                            super::update_then(cx, |t| *t = store, move |saved| {
+                        let out = json!({"ok":true, "changed":changed.is_some(), "applied":apply && changed.is_some(), "data":data}).to_string();
+                        if out.len() > LIMIT {
+                            respond(reply, error("Response too large. Reduce limit, commands or paths."));
+                            return;
+                        }
+                        if apply && let Some(store) = changed {
+                            super::commit(cx, store, Some("--tags"), move |saved| {
                                 respond(reply, match saved { Ok(()) => out, Err(e) => error(e) });
                             });
                             return;
@@ -252,9 +378,113 @@ mod tests {
 
     fn run(store: &mut TagStore, input: Value) -> Result<Value, String> {
         let cmd: Command = serde_json::from_value(input).map_err(|e| e.to_string())?;
+        cmd.validate(false)?;
         let (data, next) = cmd.query(store)?;
         if let Some(t) = next { *store = t; }
         Ok(data)
+    }
+
+    #[test]
+    fn batch_is_one_edit_and_invalid_commands_do_not_publish_partial_changes() {
+        let mut t = TagStore::default();
+        let p = r"C:\one.jpg";
+        let assign = json!({"op":"assign","id":1,"paths":p});
+        for invalid in [json!({"op":"list"}), json!({"op":"batch","commands":[assign]}),
+            json!({"op":"delete","id":1})] {
+            assert!(run(&mut t, json!({"op":"batch","commands":[assign,invalid]})).is_err());
+            assert!(t.items.is_empty());
+        }
+        let ok = json!({"op":"batch","commands":[assign,{"op":"favorite","paths":p}]});
+        let plan: Command = serde_json::from_value(ok.clone()).unwrap();
+        assert!(plan.query(&t).unwrap().1.is_some());
+        assert!(t.items.is_empty());
+        assert_eq!(run(&mut t,ok).unwrap()["results"][1]["affected"],1);
+        assert!(t.is_favorite(p.as_ref()));
+    }
+
+    #[test]
+    fn queries_guard_deletion_and_follow_merges() {
+        use rf_core::tags::{Join, SmartFolder};
+        let mut t = TagStore::default();
+        t.smart.push(SmartFolder { name:"test".into(), terms:vec![(Join::Or,1)], favorites:false, days:None });
+        assert!(run(&mut t,json!({"op":"delete","id":1})).is_err());
+        run(&mut t,json!({"op":"merge","id":1,"into":2})).unwrap();
+        assert_eq!(t.smart[0].terms,[(Join::Or,2)]);
+        let result = run(&mut t,json!({"op":"delete","id":2,"allow_nonempty":true})).unwrap();
+        assert_eq!(result["smart_folders"],1);
+        assert!(t.smart.is_empty());
+    }
+
+    #[test]
+    fn favorites_are_shared_paginated_idempotent_and_atomic() {
+        let mut t = TagStore::default();
+        let (a, b) = (r"C:\a.txt", r"C:\b.txt");
+        t.set_parent(2, Some(1));
+        t.assign(&[a.into(), b.into()], 2);
+        let star = json!({"op":"favorite","paths":[a,b,a]});
+        let cmd: Command = serde_json::from_value(star.clone()).unwrap();
+        assert!(cmd.query(&t).unwrap().1.is_some());
+        assert!(!t.is_favorite(a.as_ref()));
+        assert_eq!(run(&mut t, star.clone()).unwrap()["affected"], 2);
+        assert_eq!(run(&mut t, star).unwrap()["affected"], 0);
+        let first = run(&mut t, json!({"op":"favorites","id":1,"limit":1})).unwrap();
+        assert_eq!(first["next"], 1);
+        assert_eq!(first["total"], 2);
+        assert_eq!(run(&mut t, json!({"op":"favorites","id":1,"direct":true})).unwrap()["total"], 0);
+        assert_eq!(run(&mut t, json!({"op":"files","id":2})).unwrap()["items"][0]["favorite"], true);
+        assert!(run(&mut t, json!({"op":"unfavorite","paths":[a,r"C:\missing"]})).is_err());
+        assert_eq!(run(&mut t, json!({"op":"get","paths":a})).unwrap()["items"][0]["favorite"], true);
+        assert_eq!(run(&mut t, json!({"op":"unfavorite","paths":a})).unwrap()["affected"], 1);
+        assert_eq!(run(&mut t, json!({"op":"favorites"})).unwrap()["total"], 1);
+        assert_eq!(t.tags_of(a.as_ref()), [2]);
+    }
+
+    #[test]
+    fn merge_keeps_children_stars_and_tag_order_and_delete_is_empty_by_default() {
+        let mut t = TagStore::default();
+        let (a, b) = (r"C:\a.txt", r"C:\b.txt");
+        t.set_parent(3, Some(1));
+        t.assign(&[a.into(), b.into()], 1);
+        t.assign(&[b.into()], 2);
+        t.set_favorite(&[a.into()], true);
+        for cmd in [json!({"op":"merge","id":1,"into":1}), json!({"op":"merge","id":1,"into":3}),
+            json!({"op":"delete","id":1}), json!({"op":"delete","id":999})] {
+            assert!(run(&mut t, cmd).is_err());
+        }
+        let merge = json!({"op":"merge","id":1,"into":2});
+        let plan: Command = serde_json::from_value(merge.clone()).unwrap();
+        assert_eq!(plan.query(&t).unwrap().0["duplicates"], 1);
+        assert_eq!(t.tags_of(b.as_ref()), [1, 2]);
+        assert_eq!(run(&mut t, merge).unwrap()["affected"], 2);
+        assert_eq!(t.parent(3), Some(2));
+        assert!(t.def(1).is_none() && t.is_favorite(a.as_ref()));
+        assert_eq!(t.tags_of(a.as_ref()), [2]);
+        assert_eq!(t.tags_of(b.as_ref()), [2]);
+        assert_eq!(run(&mut t, json!({"op":"delete","id":3})).unwrap()["affected"], 0);
+        assert!(t.def(3).is_none());
+        assert_eq!(run(&mut t, json!({"op":"delete","id":2,"allow_nonempty":true})).unwrap()["affected"], 2);
+        assert!(t.items.is_empty());
+    }
+
+    #[test]
+    fn single_path_and_one_element_array_have_the_same_contract() {
+        let file = r"C:\写真 1.png";
+        for paths in [json!(file), json!([file])] {
+            let mut store = TagStore::default();
+            let id = store.defs[0].id;
+            let assign = json!({"op":"assign","id":id,"paths":paths});
+            let req: Request = serde_json::from_value(json!({"command":assign,"apply":false})).unwrap();
+            req.command.validate(false).unwrap();
+            assert_eq!(run(&mut store, assign).unwrap()["affected"], 1);
+            let get = json!({"op":"get","paths":paths});
+            assert_eq!(run(&mut store, get.clone()).unwrap()["items"], json!([{"path":file,"ids":[id],"favorite":false}]));
+            assert_eq!(run(&mut store, json!({"op":"unassign","id":id,"paths":paths})).unwrap()["affected"], 1);
+            assert_eq!(run(&mut store, get).unwrap()["items"][0]["ids"], json!([]));
+        }
+        for paths in [json!(null), json!(1), json!({}), json!([null]), json!([]), json!(""), json!("relative"), json!(r"C:\x\..\y"), json!(vec![file; 201])] {
+            let get = serde_json::from_value::<Command>(json!({"op":"get","paths":paths}));
+            assert!(get.is_err() || get.unwrap().validate(false).is_err());
+        }
     }
 
     #[test]
@@ -264,6 +494,8 @@ mod tests {
         let cmd: Command = serde_json::from_value(json!({"op":"create","name":"観賞","parent":tag.id})).unwrap();
         assert!(cmd.query(&store).unwrap().1.is_some());
         assert!(store.defs.iter().all(|d| d.name != "観賞"));
+        // Delete is supported now, but still refuses a tag in use.
+        store.assign(&[r"C:\one.txt".into()], tag.id);
         for bad in [
             json!({"op":"edit","id":tag.id,"name":"different","color":"#FF"}),
             json!({"op":"move","id":tag.id,"target":{"into":tag.id}}),

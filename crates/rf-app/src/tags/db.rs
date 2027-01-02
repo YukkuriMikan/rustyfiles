@@ -43,6 +43,53 @@ CREATE TABLE tag_folders (
 );
 PRAGMA user_version = 2;";
 
+const FAVORITES: &str = "
+ALTER TABLE items ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0 CHECK(favorite IN (0,1));
+PRAGMA user_version = 3;";
+
+const SMART: &str = "
+CREATE TABLE smart_folders(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, favorites INTEGER NOT NULL, days INTEGER);
+CREATE TABLE smart_terms(folder INTEGER NOT NULL REFERENCES smart_folders(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL, op TEXT NOT NULL, tag INTEGER NOT NULL REFERENCES tags(id) DEFERRABLE INITIALLY DEFERRED,
+    PRIMARY KEY(folder,position));
+PRAGMA user_version = 4;";
+
+fn write_smart(tx: &Transaction<'_>, store: &TagStore) -> Result<()> {
+    use rf_core::tags::Join;
+    tx.execute("DELETE FROM smart_folders", [])?;
+    for (i, s) in store.smart.iter().enumerate() {
+        tx.execute("INSERT INTO smart_folders VALUES(?1,?2,?3,?4)", params![i as i64, s.name, s.favorites, s.days])?;
+        for (j, (op, id)) in s.terms.iter().enumerate() {
+            let op = match op { Join::Or => "or", Join::And => "and", Join::Not => "not" };
+            tx.execute("INSERT INTO smart_terms VALUES(?1,?2,?3,?4)", params![i as i64, j as i64, op, id])?;
+        }
+    }
+    Ok(())
+}
+
+// SQLite writes a consistent standalone copy even with a WAL. A partial
+// export is never counted as a daily backup or used to expire older ones.
+fn backup(db: &Connection, dir: &Path, date: chrono::NaiveDate) -> Result<()> {
+    let root = dir.join("tag-backups");
+    std::fs::create_dir_all(&root)?;
+    let dest = root.join(format!("tags-{date}.sqlite3"));
+    if dest.is_file() { return Ok(()); }
+    let temp = root.join(format!(".tags-{date}-{}-{}.tmp", std::process::id(), chrono::Utc::now().timestamp_micros()));
+    db.execute("VACUUM INTO ?1", [temp.to_str().context("Invalid backup path")?])?;
+    let copy = Connection::open_with_flags(&temp, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    ensure!(copy.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))? == "ok", "Invalid backup");
+    drop(copy);
+    std::fs::rename(&temp, &dest)?;
+    let mut owned: Vec<_> = std::fs::read_dir(&root)?.flatten().filter_map(|entry| {
+        let name = entry.file_name().into_string().ok()?;
+        let day = name.strip_prefix("tags-")?.strip_suffix(".sqlite3")?.parse::<chrono::NaiveDate>().ok()?;
+        (day <= date && name == format!("tags-{day}.sqlite3") && entry.file_type().ok()?.is_file()).then_some((day, entry.path()))
+    }).collect();
+    owned.sort_unstable();
+    for (_, path) in owned.into_iter().rev().skip(7) { std::fs::remove_file(path)?; }
+    Ok(())
+}
+
 type Ids = BTreeMap<String, Identity>;
 
 struct Catalog {
@@ -63,8 +110,8 @@ fn legacy(dir: &Path) -> Result<TagStore> {
 fn write_item(tx: &Transaction<'_>, key: &str, item: &Tagged, id: Option<Identity>) -> Result<()> {
     // Store the bit pattern of the unsigned NTFS index in SQLite's signed INTEGER.
     let path = item.path.to_str().context("Invalid Unicode in tagged path")?;
-    tx.prepare_cached("INSERT INTO items VALUES (?1,?2,?3,?4)")?.execute(params![
-        key, path, id.map(|i| i.volume), id.map(|i| i.index as i64),
+    tx.prepare_cached("INSERT INTO items(path_key,path,volume,file_id,favorite) VALUES (?1,?2,?3,?4,?5)")?.execute(params![
+        key, path, id.map(|i| i.volume), id.map(|i| i.index as i64), item.favorite,
     ])?;
     let mut add = tx.prepare_cached("INSERT INTO assignments VALUES (?1,?2,?3)")?;
     for (position, tag) in item.tags.iter().enumerate() {
@@ -92,16 +139,21 @@ impl Catalog {
         let mut db = Connection::open(dir.join("tags.sqlite3"))?;
         db.busy_timeout(std::time::Duration::from_secs(3))?;
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;")?;
+        let old: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if (1..4).contains(&old) { backup(&db, dir, chrono::Local::now().date_naive())?; }
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        ensure!((0..=2).contains(&version), "Unsupported tag database version {version}");
+        ensure!((0..=4).contains(&version), "Unsupported tag database version {version}");
         if version == 0 { tx.execute_batch(SCHEMA)?; }
         if version < 2 { tx.execute_batch(FOLDERS)?; }
+        if version < 3 { tx.execute_batch(FAVORITES)?; }
+        if version < 4 { tx.execute_batch(SMART)?; }
         if version == 0 {
             // The schema and the import commit together. Never modify or re-import
             // the old JSON, including after all tags have intentionally been removed.
             let old = legacy(dir)?;
             write_defs(&tx, &old)?;
+            write_smart(&tx, &old)?;
             let mut volumes = Volumes::default();
             for (key, item) in &old.items {
                 write_item(&tx, key, item, volumes.identity(&item.path))?;
@@ -132,9 +184,27 @@ impl Catalog {
                 ensure!(store.link_folder(r.get(0)?, PathBuf::from(r.get::<_, String>(1)?)), "Invalid tag folder");
             }
         }
+        {
+            use rf_core::tags::{Join, SmartFolder};
+            let mut folders = tx.prepare("SELECT id,name,favorites,days FROM smart_folders ORDER BY id")?;
+            let mut terms = tx.prepare("SELECT op,tag FROM smart_terms WHERE folder=?1 ORDER BY position")?;
+            let mut rows = folders.query([])?;
+            while let Some(row) = rows.next()? {
+                let mut s = SmartFolder { name: row.get(1)?, favorites: row.get(2)?, days: row.get(3)?, terms: Vec::new() };
+                let mut query = terms.query([row.get::<_, i64>(0)?])?;
+                while let Some(t) = query.next()? {
+                    let op = match t.get::<_, String>(0)?.as_str() {
+                        "and" => Join::And, "or" => Join::Or, "not" => Join::Not,
+                        _ => anyhow::bail!("Invalid smart folder operator"),
+                    };
+                    s.terms.push((op, t.get(1)?));
+                }
+                store.smart.push(s);
+            }
+        }
         let mut ids = Ids::new();
         {
-            let mut stmt = tx.prepare("SELECT path_key,path,volume,file_id,tag_id
+            let mut stmt = tx.prepare("SELECT path_key,path,volume,file_id,tag_id,favorite
                 FROM items JOIN assignments USING(path_key) ORDER BY path_key, position")?;
             let mut rows = stmt.query([])?;
             while let Some(r) = rows.next()? {
@@ -144,7 +214,8 @@ impl Catalog {
                 }
                 let path = PathBuf::from(r.get::<_, String>(1)?);
                 ensure!(norm(&path) == key, "Invalid tag path key");
-                store.items.entry(key).or_insert_with(|| Tagged { path, tags: Vec::new() }).tags.push(r.get(4)?);
+                let favorite = r.get(5)?;
+                store.items.entry(key).or_insert_with(|| Tagged { path, tags: Vec::new(), favorite }).tags.push(r.get(4)?);
             }
         }
         tx.commit()?;
@@ -155,7 +226,9 @@ impl Catalog {
         let mut volumes = Volumes::default();
         let mut changes = Vec::new();
         for (key, item) in &store.items {
-            if self.store.items.get(key) != Some(item) {
+            // A star changes neither the identity nor the assignments. Do not
+            // reopen a network file or lose an offline drive's existing ID.
+            if !self.store.items.get(key).is_some_and(|old| old.path == item.path && old.tags == item.tags) {
                 changes.push((key, item, volumes.identity(&item.path)));
             }
         }
@@ -168,10 +241,17 @@ impl Catalog {
         ) {
             write_defs(&tx, &store)?;
         }
+        if store.smart != self.store.smart { write_smart(&tx, &store)?; }
         {
             let mut delete = tx.prepare_cached("DELETE FROM items WHERE path_key=?1")?;
+            let mut star = tx.prepare_cached("UPDATE items SET favorite=?1 WHERE path_key=?2")?;
             for (key, old) in &self.store.items {
-                if store.items.get(key) != Some(old) { delete.execute([key])?; }
+                match store.items.get(key) {
+                    Some(item) if old.path == item.path && old.tags == item.tags => {
+                        if old.favorite != item.favorite { star.execute(params![item.favorite, key])?; }
+                    }
+                    _ => { delete.execute([key])?; }
+                }
             }
         }
         for (key, item, id) in &changes { write_item(&tx, key, item, *id)?; }
@@ -188,10 +268,14 @@ impl Catalog {
 
     // Only look up tagged objects. Resolve an entire snapshot before moving any
     // entry: two objects may have traded names while the manager was closed.
-    fn resolve(&self) -> Option<TagStore> {
+    #[cfg(test)]
+    fn resolve(&self) -> Option<TagStore> { self.resolve_while(|| true) }
+
+    fn resolve_while(&self, requested: impl Fn() -> bool) -> Option<TagStore> {
         let mut volumes = Volumes::default();
         let mut updates = Vec::new();
         for (key, id) in &self.ids {
+            if !requested() { return None; }
             let original = &self.store.items[key].path;
             match volumes.resolve(original, *id) {
                 Lookup::At(path) if path != *original => updates.push((key, Some(path))),
@@ -216,8 +300,8 @@ impl Catalog {
 type Saved = Box<dyn FnOnce(Result<(), String>) + Send>;
 
 enum Job {
-    Save(TagStore, Saved),
-    Resolve(oneshot::Sender<Result<Option<TagStore>, String>>),
+    Save(std::sync::Arc<TagStore>, Saved),
+    Resolve(bool, oneshot::Sender<Result<Option<TagStore>, String>>),
     Drain(oneshot::Sender<()>),
 }
 
@@ -237,28 +321,44 @@ pub fn start() -> (Tags, Service) {
         if let Err(e) = &db { log::error!("Cannot open tag catalog: {e:#}"); }
         let _ = ready.send(db.as_ref().map(|db| db.store.clone()).unwrap_or_default());
         let mut error = db.as_ref().err().map(|e| e.to_string());
-        for job in rx {
+        let mut last_backup = None;
+        loop {
+            let today = chrono::Local::now().date_naive();
+            if last_backup != Some(today) && let Ok(db) = &db
+                && let Some(path) = super::path() && let Some(dir) = path.parent()
+            {
+                if let Err(e) = backup(&db.db, dir, today) { log::warn!("Tag backup: {e:#}"); }
+                last_backup = Some(today);
+            }
+            let job = match rx.recv_timeout(std::time::Duration::from_secs(3600)) {
+                Ok(job) => job,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            };
             match job {
                 Job::Save(store, done) => {
                     let result = match &mut db {
-                        Ok(db) => db.save(store).map_err(|e| e.to_string()),
+                        Ok(db) => db.save((*store).clone()).map_err(|e| e.to_string()),
                         Err(e) => Err(e.to_string()),
                     };
                     error = result.as_ref().err().cloned();
                     if let Err(e) = &result { log::error!("Cannot persist tags: {e}"); }
                     done(result);
                 }
-                Job::Resolve(reply) => {
-                    let _ = reply.send(match &error {
+                Job::Resolve(paths, reply) => {
+                    if reply.is_canceled() { continue; }
+                    let resolved = match &error {
                         Some(e) => Err(e.clone()),
-                        None => Ok(db.as_ref().ok().and_then(Catalog::resolve)),
-                    });
+                        None if !paths => Ok(None),
+                        None => Ok(db.as_ref().ok().and_then(|catalog| catalog.resolve_while(|| !reply.is_canceled()))),
+                    };
+                    let _ = reply.send(resolved);
                 }
                 Job::Drain(reply) => { let _ = reply.send(()); }
             }
         }
     });
-    (Tags(load.recv().unwrap_or_default()), Service { tx, generation: 0 })
+    (Tags(load.recv().unwrap_or_default().into()), Service { tx, generation: 0 })
 }
 
 pub fn install((tags, service): (Tags, Service), cx: &mut App) {
@@ -271,7 +371,7 @@ pub fn install((tags, service): (Tags, Service), cx: &mut App) {
     }).detach();
 }
 
-pub fn save(cx: &mut App, store: TagStore, done: Saved) {
+pub fn save(cx: &mut App, store: std::sync::Arc<TagStore>, done: Saved) {
     let service = cx.global_mut::<Service>();
     service.generation += 1;
     if let Err(mpsc::SendError(Job::Save(_, done))) = service.tx.send(Job::Save(store, done)) {
@@ -280,10 +380,15 @@ pub fn save(cx: &mut App, store: TagStore, done: Saved) {
 }
 
 pub fn refresh(cx: &mut App) -> gpui::Task<Result<(), String>> {
+    check(cx, true)
+}
+
+// Metadata-only commands must see write failures but need no identity lookups.
+pub(super) fn check(cx: &mut App, paths: bool) -> gpui::Task<Result<(), String>> {
     let (tx, rx) = oneshot::channel();
     let service = cx.global::<Service>();
     let generation = service.generation;
-    let _ = service.tx.send(Job::Resolve(tx));
+    let _ = service.tx.send(Job::Resolve(paths, tx));
     cx.spawn(async move |cx| {
         let changes = rx.await.map_err(|_| "Tag worker unavailable".to_string())??;
         let saved = cx.update(|cx| {
@@ -292,7 +397,7 @@ pub fn refresh(cx: &mut App) -> gpui::Task<Result<(), String>> {
             }
             let Some(store) = changes else { return Ok(None) };
             let (tx, rx) = oneshot::channel();
-            super::update_then(cx, |current| *current = store, move |result| { let _ = tx.send(result); });
+            super::commit(cx, store, None, move |result| { let _ = tx.send(result); });
             Ok(Some(rx))
         })?;
         if let Some(saved) = saved { saved.await.map_err(|_| "Tag writer unavailable".to_string())??; }
@@ -318,6 +423,75 @@ mod tests {
 
     impl Drop for Fixture {
         fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    }
+
+    #[test]
+    fn smart_folders_keep_order_and_terms_after_reopen_and_delete() -> Result<()> {
+        use rf_core::tags::{Join, SmartFolder};
+        let dir = Fixture::new("smart");
+        let mut db = Catalog::open(&dir.0)?;
+        let mut store = db.store.clone();
+        store.smart.push(SmartFolder { name: "A".into(), terms: vec![(Join::Or,1), (Join::And,2), (Join::Not,3)], favorites:true, days:Some(30) });
+        store.smart.push(SmartFolder { name: "B".into(), terms: vec![], favorites:true, days:None });
+        db.save(store.clone())?;
+        store.rename(1, "new");
+        db.save(store.clone())?;
+        drop(db);
+        let mut db = Catalog::open(&dir.0)?;
+        assert_eq!(db.store.smart, store.smart);
+        store.remove(2);
+        db.save(store)?;
+        drop(db);
+        let db = Catalog::open(&dir.0)?;
+        assert_eq!(db.store.smart.len(), 1);
+        assert_eq!(db.store.smart[0].name, "B");
+        Ok(())
+    }
+
+    #[test]
+    fn backups_are_daily_rotate_seven_and_keep_unrelated_files() -> Result<()> {
+        let dir = Fixture::new("backup");
+        let root = dir.0.join("tag-backups");
+        fs::create_dir(&root)?;
+        fs::write(root.join("tags-manual.sqlite3"), b"keep")?;
+        let db = Catalog::open(&dir.0)?;
+        for day in 1..=9 {
+            let date = chrono::NaiveDate::from_ymd_opt(2026,12,day).unwrap();
+            backup(&db.db, &dir.0, date)?;
+            backup(&db.db, &dir.0, date)?;
+        }
+        assert_eq!(fs::read_dir(&root)?.count(), 8);
+        assert!(!root.join("tags-2026-12-02.sqlite3").exists());
+        assert_eq!(fs::read(root.join("tags-manual.sqlite3"))?, b"keep");
+        let copy = Connection::open_with_flags(root.join("tags-2026-12-03.sqlite3"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        assert_eq!(copy.query_row("SELECT count(*) FROM tags", [], |r| r.get::<_, i64>(0))?, db.store.defs.len() as i64);
+        Ok(())
+    }
+
+    #[test]
+    fn upgrading_v2_and_starring_keeps_identity_and_tag_order() -> Result<()> {
+        let dir = Fixture::new("favorites");
+        let db = Connection::open(dir.0.join("tags.sqlite3"))?;
+        db.execute_batch(SCHEMA)?;
+        db.execute_batch(FOLDERS)?;
+        db.execute_batch("INSERT INTO tags VALUES(1,'first',1,NULL,0),(2,'other',2,NULL,1);
+                          UPDATE catalog SET next_id=3;")?;
+        let file = dir.0.join("offline.txt");
+        db.execute("INSERT INTO items VALUES(?1,?2,17,42)", params![norm(&file), file.to_str()])?;
+        db.execute("INSERT INTO assignments VALUES(?1,2,0),(?1,1,1)", [norm(&file)])?;
+        drop(db);
+        for favorite in [true, false] {
+            let mut db = Catalog::open(&dir.0)?;
+            assert_eq!(db.store.is_favorite(&file), !favorite);
+            let mut edit = db.store.clone();
+            edit.set_favorite(std::slice::from_ref(&file), favorite);
+            db.save(edit)?;
+        }
+        let db = Catalog::open(&dir.0)?;
+        assert!(!db.store.is_favorite(&file));
+        assert_eq!(db.store.tags_of(&file), [2, 1]);
+        assert_eq!(db.ids[&norm(&file)].index, 42);
+        Ok(())
     }
 
     #[test]

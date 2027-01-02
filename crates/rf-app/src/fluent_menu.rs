@@ -82,6 +82,8 @@ pub enum MenuIcon {
     Mask(Arc<rf_win::ctxmenu::ShellIcon>),
     /// A colored dot (tags).
     Dot(Hsla),
+    /// Separate hit targets for folding a branch and choosing the tag itself.
+    Tag(Hsla, crate::tags::tree::Node),
 }
 
 #[derive(Clone)]
@@ -153,6 +155,13 @@ impl Half {
 }
 
 impl Item {
+    fn tag_node(&self) -> Option<crate::tags::tree::Node> {
+        match self {
+            Item::Action { icon: MenuIcon::Tag(_, node), .. } => Some(*node),
+            _ => None,
+        }
+    }
+
     pub fn action(label: impl Into<SharedString>, icon: MenuIcon, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         Item::Action { label: label.into(), command: None, icon, hint: None, mnemonic: None, enabled: true, checked: false, run: Rc::new(run), side: None }
     }
@@ -389,6 +398,10 @@ pub struct MenuView {
     pub(crate) back_on_left: bool,
     quick: Vec<Quick>,
     root: Rc<Vec<Item>>,
+    tag_depth: usize,
+    tag_folds: crate::tags::tree::Folds,
+    // Layout, hit testing and keyboard navigation use the same visible indices.
+    tag_rows: RefCell<Option<(Rc<Vec<Item>>, Rc<Vec<Item>>)>>,
     /// Bumped by `set_root` (the root popup must be rebuilt).
     root_gen: u64,
     pos: Point<Pixels>,
@@ -564,6 +577,9 @@ fn show_ex(
         quick: menu.quick,
         // (rows the settings turn off leave their separators behind: two in a row, or one at an end, issue 4351)
         root: Rc::new(without_stray_separators(menu.items)),
+        tag_depth: crate::tags::tree::depth(cx),
+        tag_folds: Default::default(),
+        tag_rows: RefCell::new(None),
         root_gen: 0,
         pos,
         open: Vec::new(),
@@ -1584,7 +1600,7 @@ impl MenuView {
     fn note_open_levels(&mut self) {
         let levels = self.levels();
         let mut lvl = 0usize;
-        let mut items = self.root.clone();
+        let mut items = levels[0].clone();
         while let Some(&ix) = self.open.get(lvl) {
             let Some(item) = items.get(ix).cloned() else { break };
             if let Item::Sub { items: Sub::Pending { key, .. }, .. } = &item {
@@ -1596,17 +1612,38 @@ impl MenuView {
         }
     }
 
+    fn visible_items(&self, items: Rc<Vec<Item>>) -> Rc<Vec<Item>> {
+        // A picker may contain thousands of tags. Don't rebuild each action
+        // and its closure on every hover, layout or keyboard event.
+        if let Some((source, visible)) = &*self.tag_rows.borrow()
+            && Rc::ptr_eq(source, &items) { return visible.clone(); }
+        if !items.iter().any(|i| i.tag_node().is_some()) { return items; }
+        let mut visible = self.tag_folds.visible(self.tag_depth);
+        let rows: Rc<Vec<Item>> = Rc::new(items.iter().filter(|item| item.tag_node().is_none_or(&mut visible)).cloned().collect());
+        self.tag_rows.replace(Some((items, rows.clone())));
+        rows
+    }
+
     /// Items of every visible level: root, then each open submenu.
     fn levels(&self) -> Vec<Rc<Vec<Item>>> {
-        let mut out = vec![self.root.clone()];
+        let mut out = vec![self.visible_items(self.root.clone())];
         for &ix in &self.open {
             let Some(item) = out.last().and_then(|l| l.get(ix)).cloned() else { break };
             match self.sub_items(&item) {
-                Some(v) => out.push(v),
+                Some(v) => out.push(self.visible_items(v)),
                 None => break,
             }
         }
         out
+    }
+
+    fn fold_tag(&mut self, lv: usize, ix: usize, id: u32, open: bool, cx: &mut Context<Self>) {
+        self.tag_folds.set(id, open);
+        self.tag_rows.get_mut().take();
+        self.hover_gen += 1;
+        self.open.truncate(lv);
+        self.hl = Some((lv, ix));
+        cx.notify();
     }
 
     fn activate(&mut self, level: usize, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1733,14 +1770,34 @@ impl MenuView {
             }
             "right" => {
                 if let Some((lv, ix)) = self.hl {
-                    let is_sub = self.levels().get(lv).and_then(|l| l.get(ix)).is_some_and(|i| matches!(i, Item::Sub { .. }));
-                    if is_sub {
+                    let levels = self.levels();
+                    let item = levels.get(lv).and_then(|l| l.get(ix));
+                    if let Some(node) = item.and_then(Item::tag_node).filter(|n| n.branch) {
+                        if self.tag_folds.open(node, self.tag_depth) {
+                            self.skip_to_selectable(1, cx);
+                            self.scroll_of(lv).scroll_to_item(ix + 1 + usize::from(self.surface.glass()));
+                            cx.notify();
+                        } else {
+                            self.fold_tag(lv, ix, node.id, true, cx);
+                        }
+                    } else if matches!(item, Some(Item::Sub { .. })) {
                         self.activate_as(lv, ix, true, window, cx);
                     }
                 }
             }
             "left" => {
-                if let Some((lv, _)) = self.hl.filter(|(lv, _)| *lv > 0) {
+                if let Some((lv, ix)) = self.hl && let Some(items) = self.levels().get(lv)
+                    && let Some(node) = items.get(ix).and_then(Item::tag_node)
+                    && (node.depth > 0 || self.tag_folds.open(node, self.tag_depth))
+                {
+                    if self.tag_folds.open(node, self.tag_depth) {
+                        self.fold_tag(lv, ix, node.id, false, cx);
+                    } else if let Some(parent) = items[..ix].iter().rposition(|i| i.tag_node().is_some_and(|n| n.depth < node.depth)) {
+                        self.hl = Some((lv, parent));
+                        self.scroll_of(lv).scroll_to_item(parent + usize::from(self.surface.glass()));
+                        cx.notify();
+                    }
+                } else if let Some((lv, _)) = self.hl.filter(|(lv, _)| *lv > 0) {
                     let parent = self.open[lv - 1];
                     self.open.truncate(lv - 1);
                     self.hl = Some((lv - 1, parent));
@@ -1951,6 +2008,21 @@ impl MenuView {
                         cx,
                     )
                 };
+                let content = if let Some(node) = item.tag_node() {
+                    let open = self.tag_folds.open(node, self.tag_depth);
+                    h_flex().h_full().items_center().pl(px(node.depth.min(7) as f32 * 12.))
+                        .child(div().id(("menu-tag-fold", node.id as usize)).w(px(24.)).h_full()
+                            .flex_shrink_0().flex().items_center().justify_center()
+                            .when(node.branch, |d| d.role(Role::Button).aria_label(label).aria_expanded(open)
+                                .cursor_pointer().rounded(px(4.)).hover(|s| s.bg(p.hover))
+                                .child(Icon::new(if open { L::ChevronDown } else { L::ChevronRight }).size(icon::SM).text_color(p.text_secondary))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(move |m, _, _, cx| {
+                                    cx.stop_propagation();
+                                    m.fold_tag(level, ix, node.id, !open, cx);
+                                }))))
+                        .child(div().flex_1().min_w_0().h_full().child(content)).into_any_element()
+                } else { content };
                 div()
                     .id(("mr", level * 1000 + ix))
                     .h(px(m.row_h))
@@ -2191,7 +2263,7 @@ fn row_content(
                 None => div().into_any_element(),
             }
         }
-        MenuIcon::Dot(c) => div().size(px(sized(10.))).rounded_full().bg(c).into_any_element(),
+        MenuIcon::Dot(c) | MenuIcon::Tag(c, _) => div().size(px(sized(10.))).rounded_full().bg(c).into_any_element(),
     };
     // Compact menus: Windows' 12 px text, the label 36 px from the edge. A row's side button stands at its end, before the shortcut,
     // instead of in the leading column, which is then there only for the ticks of a level that has them.
