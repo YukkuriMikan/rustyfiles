@@ -452,6 +452,7 @@ fn localized(i: u16, id: u32) -> Option<&'static str> {
             translations.entry(key_id("Özel renk seç…")).or_insert("好きな色を選択…");
             translations.entry(key_id("Otomatik renk seç")).or_insert("色を自動で選択");
             translations.entry(key_id("Alt etiket ekle…")).or_insert("子タグを追加…");
+            translations.entry(key_id("Alt etiketleri Japonca okunuşa göre sırala")).or_insert("子タグを50音順に並べ替える");
             translations.entry(key_id("Etiket rengi")).or_insert("タグの色");
             translations.entry(key_id("Etiketi sil…")).or_insert("タグを削除…");
             translations.entry(key_id("Yeni etiket oluştur ve ata…")).or_insert("新しいタグを作成して付ける…");

@@ -11,6 +11,13 @@ pub struct Node {
     pub id: u32,
     pub depth: usize,
     pub branch: bool,
+    pub(super) reveal: bool,
+}
+
+impl Node {
+    pub(super) fn new(id: u32, depth: usize, branch: bool) -> Self {
+        Self { id, depth, branch, reveal: false }
+    }
 }
 
 #[derive(Default, Clone, PartialEq)]
@@ -18,7 +25,7 @@ pub(crate) struct Folds(BTreeMap<u32, bool>);
 
 impl Folds {
     pub fn open(&self, node: Node, limit: usize) -> bool {
-        node.branch && self.0.get(&node.id).copied().unwrap_or(node.depth < limit)
+        node.branch && self.0.get(&node.id).copied().unwrap_or(node.reveal || node.depth < limit)
     }
 
     pub fn set(&mut self, id: u32, open: bool) {
@@ -87,7 +94,7 @@ impl SidebarCache {
         let tree = store.sidebar_tree(folder);
         let rows: Rows = std::rc::Rc::new(if let Some(hits) = super::picker::matches(store, search) {
             tree.into_iter().filter(|(d,_,_)| hits.contains(&d.id)).map(|(d, depth, _)| {
-                (d.clone(), Node { id: d.id, depth, branch: false }, true)
+                (d.clone(), Node::new(d.id, depth, false), true)
             }).collect()
         } else {
             List::Sidebar.rows(tree, cx).into_iter().map(|(d, node, open)| (d.clone(), node, open)).collect()
@@ -124,7 +131,7 @@ impl List {
         let limit = depth(cx);
         let mut visible = folds.visible(limit);
         tree.into_iter().filter_map(|(d, depth, branch)| {
-            let node = Node { id: d.id, depth, branch };
+            let node = Node::new(d.id, depth, branch);
             visible(node).then(|| (d, node, folds.open(node, limit)))
         }).collect()
     }
@@ -176,7 +183,7 @@ mod tests {
         [(0, true), (1, true), (2, true), (3, false), (1, false), (0, true), (1, false)]
             .into_iter().enumerate().filter_map(|(i, (depth, branch))| {
                 let id = i as u32;
-                visible(Node { id, depth, branch }).then_some(id)
+                visible(Node::new(id, depth, branch)).then_some(id)
             }).collect()
     }
 
@@ -220,7 +227,7 @@ mod tests {
         let visible = |f: &Folds| {
             let mut show = f.visible(1);
             store.tree().into_iter().filter_map(|(d, depth, branch)| {
-                show(Node { id: d.id, depth, branch }).then_some(d.id)
+                show(Node::new(d.id, depth, branch)).then_some(d.id)
             }).collect::<Vec<_>>()
         };
         assert!(!visible(&folds).contains(&group));

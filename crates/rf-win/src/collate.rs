@@ -69,26 +69,81 @@ fn key(c: char) -> Rc<[u8]> {
 fn sort_key(locale: PCWSTR, c: char) -> Vec<u8> {
     let mut unit = [0u16; 2];
     let src = c.encode_utf16(&mut unit);
+    nls_key(locale, LCMAP_SORTKEY, src).unwrap_or_else(|| (c as u32).to_be_bytes().to_vec())
+}
+
+fn nls_key(locale: PCWSTR, flags: u32, src: &[u16]) -> Option<Vec<u8>> {
     // (a sort key is counted in bytes, the binding counts the slice it is handed: a u16 buffer as
     // long as the key is big holds twice the bytes, and the count it passes is the one NLS wants)
-    let need = unsafe { LCMapStringEx(locale, LCMAP_SORTKEY, src, None, None, None, LPARAM(0)) };
+    let need = unsafe { LCMapStringEx(locale, flags, src, None, None, None, LPARAM(0)) };
     if need <= 0 {
-        return (c as u32).to_be_bytes().to_vec();
+        return None;
     }
     let mut buf = vec![0u16; need as usize];
-    let written = unsafe { LCMapStringEx(locale, LCMAP_SORTKEY, src, Some(&mut buf), None, None, LPARAM(0)) };
+    let written = unsafe { LCMapStringEx(locale, flags, src, Some(&mut buf), None, None, LPARAM(0)) };
     if written <= 0 || written > need {
-        // (no key: the code point, so the order stays total and this shows up as itself)
-        return (c as u32).to_be_bytes().to_vec();
+        return None;
     }
     // SAFETY: the buffer holds `need` u16s, so `written` (at most `need`) bytes of it are there.
-    unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), written as usize) }.to_vec()
+    Some(unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), written as usize) }.to_vec())
+}
+
+fn reading(name: &str) -> Option<String> {
+    use windows::Globalization::JapanesePhoneticAnalyzer;
+    if !name.chars().any(|c| matches!(c, '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '々' | '\u{20000}'..='\u{323af}')) {
+        return None;
+    }
+    let words = JapanesePhoneticAnalyzer::GetWords(&name.into()).ok()?;
+    let mut text = String::new();
+    for i in 0..words.Size().ok()? {
+        let word = words.GetAt(i).ok()?;
+        let yomi = word.YomiText().ok()?;
+        if yomi.is_empty() {
+            text.push_str(&word.DisplayText().ok()?.to_string_lossy());
+        } else {
+            text.push_str(&yomi.to_string_lossy());
+        }
+    }
+    (!text.is_empty()).then_some(text)
+}
+
+/// Sort on a worker: loading the Japanese dictionary may take time. Equal readings
+/// preserve the user's manual order, even across kana scripts and character widths.
+pub fn sort_by_japanese_reading<T>(items: &mut [(T, String)]) {
+    use windows::Win32::Globalization::{NORM_IGNORECASE, NORM_IGNOREKANATYPE, NORM_IGNOREWIDTH};
+    use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
+    let initialized = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
+    let flags = LCMAP_SORTKEY | NORM_IGNORECASE.0 | NORM_IGNOREKANATYPE.0 | NORM_IGNOREWIDTH.0;
+    items.sort_by_cached_key(|(_, name)| {
+        let yomi = initialized.then(|| reading(name)).flatten();
+        let text = yomi.as_deref().unwrap_or(name);
+        nls_key(windows::core::w!("ja-JP"), flags, &text.encode_utf16().collect::<Vec<_>>())
+            .unwrap_or_else(|| text.as_bytes().to_vec())
+    });
+    if initialized { unsafe { RoUninitialize() }; }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use windows::core::w;
+
+    #[test]
+    fn japanese_reading_interleaves_kana_and_keeps_equal_names_in_order() {
+        let mut items = ["りんご", "カメ", "あお", "ｶﾒ", "かめ", "さくら", "アイ"]
+            .map(|s| (s, s.to_owned()));
+        sort_by_japanese_reading(&mut items);
+        assert_eq!(items.map(|(s, _)| s), ["アイ", "あお", "カメ", "ｶﾒ", "かめ", "さくら", "りんご"]);
+    }
+
+    #[test]
+    fn kanji_use_the_dictionary_when_available() {
+        let mut items = ["旅行", "さくら", "映画"].map(|s| (s, s.to_owned()));
+        sort_by_japanese_reading(&mut items);
+        let names = items.map(|(s, _)| s);
+        // Some Windows installations have the locale tables but no Japanese dictionary.
+        assert!(names == ["映画", "さくら", "旅行"] || names == ["さくら", "映画", "旅行"], "{names:?}");
+    }
 
     /// zh-CN's order, asked for by name: Windows carries every locale's tables, so the test says
     /// what it is about (pinyin) on whatever locale the machine running it has.

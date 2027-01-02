@@ -2,6 +2,7 @@
 use std::path::PathBuf;
 
 use gpui::*;
+use rf_core::tags::TagStore;
 use rf_ui::IconName as L;
 
 use super::{Tags, color, update};
@@ -25,6 +26,74 @@ pub fn move_tag(id: u32, target: rf_core::tags::TagDrop, cx: &mut App) {
     update(cx, |store| moved = store.move_tag(id, target));
     if moved {
         reveal(cx.global::<Tags>().0.parent(id), cx);
+    }
+}
+
+fn child_slots(store: &TagStore, parent: u32) -> Vec<usize> {
+    store.defs.iter().enumerate().filter_map(|(i, d)| (store.parent(d.id) == Some(parent)).then_some(i)).collect()
+}
+
+fn apply_child_order(store: &mut TagStore, before: &TagStore, parent: u32, order: &[(usize, String)]) {
+    // Definitions of other families can be interleaved. Reuse only the direct
+    // children's slots and never overwrite edits made while looking up readings.
+    let slots = child_slots(before, parent);
+    if store.defs != before.defs || slots != child_slots(store, parent) { return; }
+    for (to, &(from, _)) in slots.into_iter().zip(order) {
+        store.defs[to] = before.defs[from].clone();
+    }
+}
+
+pub(super) fn sort_children(id: u32, cx: &mut App) {
+    let before = cx.global::<Tags>().0.clone();
+    let mut order: Vec<_> = child_slots(&before, id).into_iter()
+        .map(|i| (i, crate::i18n::td(&before.defs[i].name))).collect();
+    if order.len() < 2 { return; }
+    cx.spawn(async move |cx| {
+        let order = cx.background_spawn(async move {
+            #[cfg(windows)]
+            rf_win::collate::sort_by_japanese_reading(&mut order);
+            #[cfg(not(windows))]
+            order.sort_by(|a,b| rf_core::sort::natural_cmp(&a.1, &b.1));
+            order
+        }).await;
+        let _ = cx.update(|cx| super::edit(cx, t!("Alt etiketleri Japonca okunuşa göre sırala"), |store| {
+            apply_child_order(store, &before, id, &order);
+        }));
+    }).detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TagStore, apply_child_order, child_slots};
+
+    #[test]
+    fn only_direct_children_change_slots_and_pending_edits_are_respected() {
+        let mut store = TagStore::default();
+        let parent = store.add("group", 0);
+        let b = store.add("もも", 1);
+        let leaf = store.add("leaf", 2);
+        let other = store.add("other", 3);
+        let a = store.add("いちご", 4);
+        store.set_parent(b, Some(parent));
+        store.set_parent(leaf, Some(b));
+        store.set_parent(a, Some(parent));
+        store.assign(&["one".into()], b);
+        let before = store.clone();
+        let [first, last] = child_slots(&store, parent)[..] else { panic!() };
+        let order = [(last, "いちご".into()), (first, "もも".into())];
+        apply_child_order(&mut store, &before, parent, &order);
+        let mut expected = before.clone();
+        expected.defs.swap(first, last);
+        assert_eq!(store, expected);
+        let mut moved = before.clone();
+        moved.set_parent(a, Some(other));
+        let mut renamed = before.clone();
+        renamed.rename(b, "new");
+        for mut edited in [moved, renamed] {
+            let untouched = edited.clone();
+            apply_child_order(&mut edited, &before, parent, &order);
+            assert_eq!(edited, untouched);
+        }
     }
 }
 
@@ -141,6 +210,7 @@ fn choose_parent(id: u32, parent: Option<u32>, cx: &mut App) {
 
 pub(super) fn parent_items(id: u32, store: &rf_core::tags::TagStore) -> Vec<Item> {
     let current = store.parent(id);
+    let selection = super::picker::Selection::parents(store, &[id]);
     let excluded = store.group_ids(id);
     let mut items = vec![Item::action(t!("Üst etiket yok"), MenuIcon::None, move |_, cx| {
         choose_parent(id, None, cx);
@@ -148,15 +218,16 @@ pub(super) fn parent_items(id: u32, store: &rf_core::tags::TagStore) -> Vec<Item
     let mut candidates = store.tree();
     candidates.retain(|(d, _, _)| !excluded.contains(&d.id));
     if !candidates.is_empty() {
+        let initial = selection.clone();
         items.push(Item::action(t!("Etiket ara"), MenuIcon::Lucide(rf_ui::IconName::Search), move |w, cx| {
-            super::picker::show(excluded.clone(), current.into_iter().collect(),
+            super::picker::show(excluded.clone(), initial.clone(),
                 move |parent, _, cx| choose_parent(id, Some(parent), cx), w, cx);
         }));
     }
     for (i, &(d, depth, _)) in candidates.iter().enumerate() {
         let parent = d.id;
         let branch = candidates.get(i + 1).is_some_and(|(_, next, _)| *next > depth);
-        let node = super::tree::Node { id: parent, depth, branch };
+        let node = selection.node(parent, depth, branch);
         items.push(Item::action(crate::i18n::td(&d.name), MenuIcon::Tag(color(d.color), node), move |_, cx| {
             choose_parent(id, Some(parent), cx);
         }).checked(current == Some(parent)));

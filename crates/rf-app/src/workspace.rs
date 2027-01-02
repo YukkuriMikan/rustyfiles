@@ -2083,6 +2083,13 @@ fn is_device_folder(loc: &Location) -> bool {
     matches!(loc, Location::Shell { parsing, .. } if parsing.starts_with("::") && !loc.is_this_pc())
 }
 
+fn supports_preview_pane(loc: &Location) -> bool {
+    // Search and tag results carry their own paths even without a common folder
+    // (issues 377, 2351). Device files are previewed from a copy, see device_preview.rs.
+    loc.path().is_some() || loc.cloud_address().is_some()
+        || matches!(loc, Location::Search { .. } | Location::Tag(_) | Location::Shell { .. })
+}
+
 /// Drives appear in This PC under a localized label. Keep the root as the key for that row.
 pub(crate) fn selection_for(p: &Path) -> Option<(Location, String)> {
     if let (Some(dir), Some(name)) = (p.parent(), p.file_name()) {
@@ -15652,13 +15659,7 @@ impl Render for Workspace {
                 }
             }
         };
-        // (a search started on Home has no folder (`Location::path` is None, issue 377), but its results are files like any other:
-        // the pane shows them too, issue 2351; a phone's folder is a shell folder with no path, and its files are previewed from a
-        // copy, see device_preview.rs)
-        let previewable = {
-            let loc = self.active_tab().read(cx).location();
-            loc.path().is_some() || loc.cloud_address().is_some() || matches!(loc, Location::Search { .. } | Location::Shell { .. })
-        };
+        let previewable = supports_preview_pane(self.active_tab().read(cx).location());
         let content_left_border_w = if windows_theme { 0. } else { CONTENT_BORDER_W };
         let content_right_inset_w = if !windows_theme && !compact { CONTENT_BORDER_W + CONTENT_CARD_RIGHT_MARGIN_W } else { 0. };
         let main_row_width = (self.viewport_w - content_side_used - content_left_border_w - content_right_inset_w).max(0.);
@@ -16441,6 +16442,14 @@ mod tests {
         assert!(!super::is_drive_root(Path::new("/mnt/data/photos"), &drives));
         // the root counts before the drives have been read, as it did
         assert!(super::is_drive_root(Path::new("/"), &[]));
+    }
+
+    #[test]
+    fn tag_results_support_the_preview_pane_without_a_folder() {
+        use super::{Location, supports_preview_pane};
+        assert!(supports_preview_pane(&Location::Tag(17)));
+        assert!(supports_preview_pane(&Location::Search { root: Default::default(), query: "photo".into() }));
+        assert!(!supports_preview_pane(&Location::Settings));
     }
 
     #[test]

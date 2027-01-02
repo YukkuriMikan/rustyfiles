@@ -7,6 +7,50 @@ use rf_core::tags::TagStore;
 use crate::{prompt, t, theme::Palette};
 use super::Tags;
 
+// A mixed selection reveals every assigned tag, but only common tags are
+// checked: clicking a partial assignment still adds it to the remaining files.
+#[derive(Default, Clone)]
+pub(super) struct Selection {
+    pub checked: BTreeSet<u32>,
+    expanded: BTreeSet<u32>,
+}
+
+impl Selection {
+    fn reveal(&mut self, store: &TagStore, id: u32) {
+        let mut parent = store.parent(id);
+        while let Some(p) = parent {
+            if !self.expanded.insert(p) { break; }
+            parent = store.parent(p);
+        }
+    }
+
+    pub fn files(store: &TagStore, paths: &[PathBuf]) -> Self {
+        let mut s = Self::default();
+        for (i, path) in paths.iter().enumerate() {
+            let tags = store.tags_of(path);
+            for &id in tags { s.reveal(store, id); }
+            if i == 0 { s.checked.extend(tags); }
+            else { s.checked.retain(|id| tags.contains(id)); }
+        }
+        s
+    }
+
+    pub fn parents(store: &TagStore, ids: &[u32]) -> Self {
+        let mut s = Self::default();
+        for &id in ids {
+            if let Some(p) = store.parent(id) {
+                s.reveal(store, p);
+                if ids.len() == 1 { s.checked.insert(p); }
+            }
+        }
+        s
+    }
+
+    pub fn node(&self, id: u32, depth: usize, branch: bool) -> super::tree::Node {
+        super::tree::Node { id, depth, branch, reveal: self.expanded.contains(&id) }
+    }
+}
+
 pub fn matches(store: &TagStore, text: &str) -> Option<BTreeSet<u32>> {
     let text = text.trim().to_lowercase();
     if text.is_empty() { return None; }
@@ -26,14 +70,14 @@ type Pick = Rc<dyn Fn(u32, &mut Window, &mut App)>;
 struct Picker {
     input: Entity<InputState>,
     exclude: BTreeSet<u32>,
-    checked: BTreeSet<u32>,
+    selection: Selection,
     pick: Pick,
     folds: super::tree::Folds,
     scroll: ScrollHandle,
     _sub: Subscription,
 }
 
-pub fn show(exclude: BTreeSet<u32>, checked: BTreeSet<u32>, pick: impl Fn(u32, &mut Window, &mut App) + 'static,
+pub(super) fn show(exclude: BTreeSet<u32>, selection: Selection, pick: impl Fn(u32, &mut Window, &mut App) + 'static,
     window: &mut Window, cx: &mut App) {
     let owner = window.window_handle();
     let pick = Rc::new(pick);
@@ -49,7 +93,7 @@ pub fn show(exclude: BTreeSet<u32>, checked: BTreeSet<u32>, pick: impl Fn(u32, &
                     cx.notify();
                 }
             });
-            Picker { input, exclude, checked, folds: Default::default(), scroll: Default::default(), _sub: sub,
+            Picker { input, exclude, selection, folds: Default::default(), scroll: Default::default(), _sub: sub,
                 pick: Rc::new(move |id, window, cx| {
                     prompt::close(window, cx);
                     let pick = pick.clone();
@@ -60,16 +104,6 @@ pub fn show(exclude: BTreeSet<u32>, checked: BTreeSet<u32>, pick: impl Fn(u32, &
             enter: Rc::new(move |_, w, cx| w.focus(&focus, cx)) }
     });
     prompt::show_form(t!("Etiket ara"), None, body, vec![prompt::Button::cancel()], window, cx);
-}
-
-pub(super) fn common(store: &TagStore, paths: &[PathBuf]) -> BTreeSet<u32> {
-    let mut ids: BTreeSet<_> = paths.first().into_iter().flat_map(|p| store.tags_of(p)).copied().collect();
-    for p in paths.iter().skip(1) {
-        if ids.is_empty() { break; }
-        let tags = store.tags_of(p);
-        ids.retain(|id| tags.contains(id));
-    }
-    ids
 }
 
 pub fn preview(path: &std::path::Path, p: &Palette, cx: &App) -> Option<AnyElement> {
@@ -104,8 +138,8 @@ pub fn preview(path: &std::path::Path, p: &Palette, cx: &App) -> Option<AnyEleme
 
 pub fn files(paths: Vec<PathBuf>, window: &mut Window, cx: &mut App) {
     let store = &cx.global::<Tags>().0;
-    let checked = common(store, &paths);
-    show(Default::default(), checked, move |id, _, cx| {
+    let selection = Selection::files(store, &paths);
+    show(Default::default(), selection, move |id, _, cx| {
         if cx.global::<Tags>().0.def(id).is_some() {
             super::update(cx, |t| t.toggle(&paths, id));
         }
@@ -126,7 +160,7 @@ impl Render for Picker {
         for (i, &(d, depth, _)) in tree.iter().enumerate() {
             let id = d.id;
             let branch = tree.get(i+1).is_some_and(|(_,next,_)| *next > depth);
-            let node = super::tree::Node { id, depth, branch };
+            let node = self.selection.node(id, depth, branch);
             if hits.is_none() && !visible(node) { continue; }
             let open = hits.is_some() || self.folds.open(node, limit);
             let pick = self.pick.clone();
@@ -140,7 +174,7 @@ impl Render for Picker {
                     .cursor_pointer().rounded(px(4.)).hover(|s| s.bg(p.hover))
                     .child(div().size(px(9.)).rounded_full().flex_shrink_0().bg(super::color(d.color)))
                     .child(div().flex_1().overflow_hidden().text_ellipsis().whitespace_nowrap().child(crate::i18n::td(&d.name)))
-                    .when(self.checked.contains(&id), |b| b.child(Icon::new(L::Check).size(icon::SM)))
+                    .when(self.selection.checked.contains(&id), |b| b.child(Icon::new(L::Check).size(icon::SM)))
                     .on_click(move |_, w, cx| pick(id, w, cx))));
         }
         v_flex().w_full().gap_2().text_sm().text_color(p.text)
@@ -158,9 +192,45 @@ mod tests {
         store.set_parent(2, Some(1));
         store.assign(&paths, 2);
         store.assign(&paths[..1], 3);
-        assert!(super::common(&store, &[]).is_empty());
-        assert_eq!(super::common(&store, &paths), std::collections::BTreeSet::from([2]));
-        assert_eq!(super::common(&store, &paths[..1]), std::collections::BTreeSet::from([2,3]));
+        assert!(super::Selection::files(&store, &[]).checked.is_empty());
+        assert_eq!(super::Selection::files(&store, &paths).checked, std::collections::BTreeSet::from([2]));
+        assert_eq!(super::Selection::files(&store, &paths[..1]).checked, std::collections::BTreeSet::from([2,3]));
+    }
+
+    #[test]
+    fn menu_expands_only_paths_to_assignments_and_allows_manual_closing() {
+        use super::super::tree::Folds;
+        use super::Selection;
+        let mut store = TagStore::default();
+        store.defs.clear();
+        let root = store.add("root", 0);
+        let a = store.add("a", 0);
+        let b = store.add("b", 0);
+        let c = store.add("c", 0);
+        let x = store.add("x", 0);
+        let y = store.add("y", 0);
+        let z = store.add("z", 0);
+        for (child, parent) in [(a, root), (b, root), (c, root), (x, a), (y, b), (z, c)] {
+            store.set_parent(child, Some(parent));
+        }
+        let paths = ["one".into(), "two".into()];
+        store.assign(&paths[..1], x);
+        store.assign(&paths[1..], y);
+        let mut folds = Folds::default();
+        let shown = |s: &Selection, folds: &Folds| {
+            let mut visible = folds.visible(0);
+            store.tree().into_iter().filter_map(|(d, depth, branch)| {
+                visible(s.node(d.id, depth, branch)).then_some(d.id)
+            }).collect::<Vec<_>>()
+        };
+        let files = Selection::files(&store, &paths);
+        assert!(files.checked.is_empty());
+        assert_eq!(shown(&files, &folds), [root, a, x, b, y, c]);
+        assert_eq!(shown(&Selection::files(&store, &paths[..1]), &folds), [root, a, x, b, c]);
+        assert_eq!(shown(&Selection::parents(&store, &[x]), &folds), [root, a, b, c]);
+        assert_eq!(shown(&Selection::default(), &folds), [root]);
+        folds.set(a, false);
+        assert_eq!(shown(&files, &folds), [root, a, b, y, c]);
     }
 
     #[test]

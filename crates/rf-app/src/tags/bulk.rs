@@ -122,7 +122,8 @@ pub fn menu(ids: &[u32], here: Option<&Path>, pos: Point<Pixels>, window: &mut W
         Item::action(format!("{}  ({})", t!("Etiketler"), ids.len()), MenuIcon::None, |_,_| {}).enabled(false),
         Item::action(t!("Üst etiket"), MenuIcon::Lucide(L::FolderTree), move |w, cx| {
             let ids = children.clone();
-            picker::show(skip.clone(), Default::default(), move |to, _, cx| parent(&ids, Some(to), cx), w, cx);
+            let selection = picker::Selection::parents(&cx.global::<Tags>().0, &ids);
+            picker::show(skip.clone(), selection, move |to, _, cx| parent(&ids, Some(to), cx), w, cx);
         }),
         Item::action(t!("Üst etiket yok"), MenuIcon::None, move |_, cx| parent(&root, None, cx)),
         Item::action(t!("Renk"), MenuIcon::Lucide(L::Palette), move |w, cx| editor::pick_many(colors.clone(), w, cx)),

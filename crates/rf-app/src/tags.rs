@@ -343,11 +343,11 @@ pub fn menu_items(paths: &[PathBuf], cx: &App) -> Vec<crate::fluent_menu::Item> 
     items.push(Item::action(t!("Etiket ara"), MenuIcon::Lucide(rf_ui::IconName::Search), move |w, cx| {
         picker::files(search.to_vec(), w, cx);
     }));
-    let common = picker::common(store, &paths);
+    let selection = picker::Selection::files(store, &paths);
     for (d, depth, branch) in store.tree() {
-        let all = common.contains(&d.id);
+        let all = selection.checked.contains(&d.id);
         let (paths, id) = (paths.clone(), d.id);
-        let node = tree::Node { id, depth, branch };
+        let node = selection.node(id, depth, branch);
         items.push(Item::action(crate::i18n::td(&d.name), MenuIcon::Tag(color(d.color), node), move |_, cx| {
             if cx.global::<Tags>().0.def(id).is_some() {
                 update(cx, |t| t.toggle(&paths, id));
@@ -496,6 +496,7 @@ fn sidebar_menu_at(id: u32, store: &TagStore, here: Option<&Path>) -> Option<Vec
     let (shown, now) = (crate::i18n::td(&def.name), def.color);
     let name = menu_name(&def.name);
     let has_items = !store.paths_with(id).is_empty();
+    let can_sort = store.defs.iter().filter(|d| store.parent(d.id) == Some(id)).nth(1).is_some();
     Some(vec![
         Item::action(t!("Yeniden adlandır"), MenuIcon::Lucide(L::Pencil), move |window, cx| {
             name_dialog(Some((id, shown.to_string())), |_| {}, window, cx)
@@ -503,6 +504,8 @@ fn sidebar_menu_at(id: u32, store: &TagStore, here: Option<&Path>) -> Option<Vec
         Item::sub(t!("Renk"), MenuIcon::Dot(color(now)), editor::colors(id, now)),
         Item::action(t!("Alt etiket ekle…"), MenuIcon::Lucide(L::Plus), move |w, cx| editor::create(Some(id), &[], w, cx)),
         Item::sub(t!("Üst etiket"), MenuIcon::Lucide(L::FolderTree), editor::parent_items(id, store)),
+        Item::action(t!("Alt etiketleri Japonca okunuşa göre sırala"), MenuIcon::Lucide(L::ArrowUpDown),
+            move |_, cx| editor::sort_children(id, cx)).enabled(can_sort),
         Item::sub(t!("Gösterileceği klasörler"), MenuIcon::Lucide(L::Folder), editor::folder_items(id, store, here)),
         Item::Separator,
         Item::action(t!("Tüm öğelerden “{name}” etiketini kaldır…").replace("{name}", &name), MenuIcon::Lucide(L::X), move |window, cx| {
@@ -670,14 +673,14 @@ mod sidebar_tests {
         assert!(matches!(
             &menu[..],
             [Item::Action { .. }, Item::Sub { .. }, Item::Action { .. }, Item::Sub { .. },
-                Item::Sub { .. }, Item::Separator, Item::Action { enabled: false, .. }, Item::Action { .. }]
+                Item::Action { enabled: false, .. }, Item::Sub { .. }, Item::Separator, Item::Action { enabled: false, .. }, Item::Action { .. }]
         ));
         store.toggle(&[std::path::PathBuf::from(r"C:\Work\a.txt")], id);
         let with_items = sidebar_menu(id, &store).unwrap();
         assert!(matches!(
             &with_items[..],
             [Item::Action { .. }, Item::Sub { .. }, Item::Action { .. }, Item::Sub { .. },
-                Item::Sub { .. }, Item::Separator, Item::Action { enabled: true, .. }, Item::Action { .. }]
+                Item::Action { enabled: false, .. }, Item::Sub { .. }, Item::Separator, Item::Action { enabled: true, .. }, Item::Action { .. }]
         ));
         let Item::Sub { items: Sub::Items(colors), .. } = &menu[1] else { panic!("the colours are a submenu") };
         let ticked: Vec<usize> = colors.iter().enumerate().filter(|(_, i)| matches!(i, Item::Action { checked: true, .. })).map(|(n, _)| n).collect();

@@ -509,6 +509,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Özel renk seç…", "Choose custom color…"),
     ("Otomatik renk seç", "Choose color automatically"),
     ("Alt etiket ekle…", "Add child tag…"),
+    ("Alt etiketleri Japonca okunuşa göre sırala", "Sort child tags by Japanese reading"),
     ("Etiketi sil…", "Delete tag…"),
     ("Yeni etiket oluştur ve ata…", "Create and apply tag…"),
     ("Etiketler", "Tags"),
